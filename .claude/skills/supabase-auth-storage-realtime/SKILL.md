@@ -1,0 +1,24 @@
+---
+name: supabase-auth-storage-realtime
+description: "Implement Supabase Auth, Storage and Realtime for CleanConnect with supabase-js and the publishable key. Use for sign-in flows, photo uploads, live booking updates or verifying users in functions."
+---
+
+# Supabase Auth, Storage, Realtime
+
+## Auth
+- Methods: email OTP / magic link and Google OAuth. Phone OTP comes later (needs an SMS provider).
+- Under Auth settings → URL configuration, list the production URL **and** `https://deploy-preview-*--<site>.netlify.app` patterns as redirect URLs.
+- Client: `createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)`. Keep the session in the default storage. Call `onAuthStateChange` to update the UI.
+- On first sign-in, create the `profiles` row (a trigger on `auth.users`, or the first-run flow).
+- Functions verify users with `supabase.auth.getUser(accessToken)` (using the secret-key client) or by checking the JWT against the project's JWKS. Then they act on `user.id`.
+
+## Storage
+- Bucket `job-photos` is private. Upload path `{booking_id}/{before|after}/{uuid}.jpg`. Resize on the client to ≤ 1600 px, JPEG quality ~0.8, to save the 1 GB Free storage.
+- Read with signed URLs that expire (≤ 1 h).
+
+## Realtime
+- Subscribe to `bookings` filtered by `customer_id=eq.<uid>` or `pro_id=eq.<uid>`. RLS still applies.
+- Unsubscribe on page hide, and resubscribe on focus (mobile battery).
+
+## Free-plan care
+- 50k MAU, 5 GB egress, and the project **pauses after 7 idle days**. A scheduled function makes a small real query daily.

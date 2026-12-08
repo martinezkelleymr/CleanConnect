@@ -2,7 +2,7 @@
 
 > **Decision (fixed):** CleanConnect is a PWA on Netlify: a static front end, plus Netlify Functions for the Claude and GitHub calls, and **no other servers**. Supabase (Free plan, publishable key in the browser, RLS on every table) is the database and auth.
 >
-> This roster defines the agent team that will live in `.claude/agents/`. Each agent file has the frontmatter `name`, `description`, `model` and `personality`, as described in [04-agent-console.md](04-agent-console.md).
+> **Built:** every agent below is a project subagent in `.claude/agents/<name>.md`, and every skill in §2 is a project skill in `.claude/skills/<skill-name>/SKILL.md`. Each agent preloads its skills (● and ○ in the matrix) through the `skills:` field. Skill folder names: A `planning-and-delegation`, B `agent-design`, C `system-architecture`, D `typescript-javascript`, E `static-frontend`, F `netlify-functions`, G `netlify-platform`, H `supabase-schema-migrations`, I `supabase-rls`, J `supabase-auth-storage-realtime`, K `pwa-core`, L `mobile-web`, M `claude-api-integration`, N `github-commits-api`, O `long-running-jobs`, P `threat-modeling`, Q `secrets-sessions-rate-limits`, R `llm-safety`, S `stripe-connect-payments`, T `design-system`, U `liquid-glass-ui`, V `interaction-design-hig`, W `accessibility-wcag`, X `bilingual-content`, Y `test-automation`, Z `definition-of-done`, AA `marketplace-business`, AB `agent-console-ops`, AC `release-and-incident`, AD `web-performance`. See [`CLAUDE.md`](../CLAUDE.md) for how the team works.
 
 ## 1. The roster
 

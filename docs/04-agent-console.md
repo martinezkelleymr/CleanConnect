@@ -1,6 +1,7 @@
 # 04 — Agent Console: Chat With the Agent Team and Approve Code Changes
 
 > Research date: 2026-12-08. Sources are at the bottom. This is a **design**; no code exists yet.
+> **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4).
 
 ## 1. What it does
 
@@ -56,7 +57,7 @@ You are the pricing analyst for CleanConnect... (system prompt)
 | **Path allow-list** | Enforced on the server, **before saving a proposal and again before committing**. Normalize each path, reject `..`, absolute paths, backslashes, NUL bytes and symlinks. **Allow:** `src/**`, `public/**` (except `public/sw.js` — see the deny list), `*.html`, `styles/**`, `docs/**`, `supabase/migrations/**` (new files only), `tests/**`. **Deny (always wins):** `.github/**`, `netlify.toml`, `_headers`, `_redirects`, `netlify/functions/console-*`, `netlify/functions/agent-*`, `netlify/functions/proposal-*`, `scripts/build-agents-json.mjs`, `.claude/**` (agents cannot rewrite their own or other agents' prompts), `package.json`, lock files, `.env*`, `public/sw.js`. Limits: ≤ 20 files and ≤ 200 KB per proposal, UTF-8 text only. |
 | **Human approval** | The model only *proposes*. Its tool writes a pending proposal to Blobs. It cannot commit. Approve is a separate POST that needs a valid session and CSRF token, and is idempotent (a proposal's status goes `pending` → `committed` exactly once, using strong consistency). |
 | **Stale-base check** | A proposal records the `main` commit SHA it was based on and each file's blob SHA. On approval, if any target file changed on `main` since then, the approval is rejected with "regenerate against the latest code". This avoids silent overwrites. |
-| **Rate limits** | Netlify functions support a `rateLimit` setting in `config` on supported plans; confirm availability for your plan. As a backup, keep counters in **Netlify Blobs (strong consistency)**, keyed by IP and session. Suggested limits: login 5 per 15 min per IP (then a 15 min lockout); chat 30 per hour per session; background jobs 10 per day; approvals 20 per day. Also set a **monthly spend limit on the Anthropic Console**, cap `max_tokens`, and keep a daily token budget counter in Blobs. |
+| **Rate limits** | The Netlify **Free plan allows 2 code-based `rateLimit` rules per project** (see [decisions.md](decisions.md), D3). Use them on `/api/console/login` and `/api/agent-chat`. Enforce every other limit with counters in **Netlify Blobs (strong consistency)**, keyed by IP and session. Suggested limits: login 5 per 15 min per IP (then a 15 min lockout); chat 30 per hour per session; background jobs 10 per day; approvals 20 per day. Also set a **monthly spend limit on the Anthropic Console**, cap `max_tokens`, and keep a daily token budget counter in Blobs. |
 | **Prompt-injection hygiene** | Repo content and user text given to the agent are *data*. The agent has no tools beyond `read_file` (allow-listed paths only), `list_files` and `propose_change`. There is no shell and no network. The UI renders model output as escaped text or sanitized Markdown, never raw `innerHTML`. |
 | **Kill switch and audit** | Set `CONSOLE_ENABLED=false` to turn off every console function. Each login, chat, job, proposal and approval is appended to an `audit` Blobs store (timestamp, IP hash, agent, files, commit SHA). |
 | **Indexing and caching** | `/console/*` sends `X-Robots-Tag: noindex` and `Cache-Control: no-store`. The service worker never caches `/api/*`. |
@@ -201,7 +202,8 @@ If jobs regularly need more than 15 min, move the agent loop to **Claude Managed
 - The commit message ends with a trailer such as `Approved-via: CleanConnect Agent Console (proposal <id>)`.
 - The push to `main` triggers **Netlify continuous deployment** automatically. A **build hook** POST [N4] is the fallback if auto-publishing is locked.
 - The console shows the commit link. It can also show deploy status, which needs a Netlify API token; leave that for later to keep the number of secrets small.
-- **Branch protection trade-off:** if `main` requires pull requests, step 6 fails. The alternative flow is: commit to `agent/<proposal-id>`, open a PR, and let a human merge it. Netlify builds a deploy preview for the PR. This is safer, and it is the recommended setting once there are paying users.
+- **Decided (D2 in [decisions.md](decisions.md)): Approve commits straight to `main`, with no PR step.** Do not turn on branch protection that requires PRs for `main`, or step 6 will fail. The Approve click is the only gate, so the allow-list, the stale-base check, the QA/security review before approval, and the audit log are mandatory.
+- **Deploy budget (Netlify Free, D3):** every commit to `main` that changes the site uses deploy credits. Batch changes into one proposal per feature. The console counts deploys this month, warns at 15 and blocks at 18 unless the human overrides.
 - **Rollback:** the console offers "Revert last agent commit", which creates a new commit restoring the parent's tree for those paths. It goes through the same approval flow.
 
 ## 7. Build checklist for the agent team

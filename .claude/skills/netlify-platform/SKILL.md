@@ -1,0 +1,30 @@
+---
+name: netlify-platform
+description: "Configure the Netlify platform for CleanConnect on the Free plan: netlify.toml, environment variables and scopes, Blobs, headers, deploy previews, build hooks, ignore builds, rollbacks and credit usage. Use for any build, deploy or hosting change."
+---
+
+# Netlify platform (Free plan)
+
+## netlify.toml essentials
+- `[build] command = "npm run build"`, `publish = "dist"`.
+- **Ignore builds** when only docs, agent definitions or CLAUDE.md changed (saves credits):
+  `ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)docs' ':(exclude).claude' ':(exclude)CLAUDE.md'"`
+- `[functions] directory = "netlify/functions"`, `node_bundler = "esbuild"`.
+- Headers: a CSP that allows only `self`, `*.supabase.co`/`wss://*.supabase.co` and Stripe; `nosniff`; `Referrer-Policy`; `frame-ancestors 'none'`; `/console/*` → `X-Robots-Tag: noindex` and `Cache-Control: no-store`; `manifest.webmanifest` → `application/manifest+json`.
+
+## Environment variables
+- Set secrets in the Netlify UI or CLI, **never** in `netlify.toml` or the repo. Scope secrets to **Functions** only.
+- Client-visible: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`.
+- Functions-only: `SUPABASE_SECRET_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `CONSOLE_PASSWORD_HASH`, `CONSOLE_SESSION_SECRET`, `JOB_SIGNING_SECRET`, `CONSOLE_ENABLED`.
+
+## Blobs
+- `getStore({ name, consistency: "strong" })` for job status, rate limits, proposals, approvals and the audit log. Eventual consistency (up to 60 s to propagate) only for caches.
+
+## Free-plan budget
+- 300 credits a month, hard limit. The site **pauses** when they run out. About 20 production deploys.
+- Each Approve in the Agent Console makes one production deploy, so batch changes. The console warns at 15 deploys and blocks at 18 deploys a month.
+- Deploy previews (from branches/PRs) also cost credits; use them deliberately.
+
+## Deploys and rollback
+- Continuous deployment from `main`. Keep a build hook URL (a secret) as a fallback trigger.
+- Rollback: in the Netlify UI, publish an earlier deploy (instant), then fix forward with a new commit.

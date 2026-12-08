@@ -1,0 +1,22 @@
+---
+name: threat-modeling
+description: "Threat-model and security-review CleanConnect features (STRIDE, OWASP Top 10) across the browser, Supabase RLS, Netlify Functions and third-party APIs. Use for every new feature, endpoint, table or dependency."
+---
+
+# Threat modeling and security review
+
+For each feature, list the assets (personal data, addresses and access notes, payments, tokens), the entry points (pages, `/api/*`, Supabase REST, webhooks), and the trust boundaries (browser ↔ function ↔ Supabase/Stripe/Claude/GitHub).
+
+## STRIDE quick pass
+- **Spoofing:** auth on every function; Stripe webhook signatures; HMAC on internal job triggers.
+- **Tampering:** prices and statuses computed on the server; RLS `with check`; the stale-base check on commits.
+- **Repudiation:** audit log entries for logins, approvals, payouts and admin actions.
+- **Information disclosure:** RLS; signed URLs; no secrets in the bundle (CI scan); safe error messages.
+- **Denial of service / cost:** rate limits; `max_tokens` caps; Netlify credit budget; Anthropic spend limit.
+- **Elevation of privilege:** roles from `profiles.roles`/`app_metadata`, never `user_metadata`; the console deny list.
+
+## Always check
+- CSP and security headers are present. No `innerHTML` with untrusted data.
+- Dependencies: `npm audit`; pin versions; review any new package (maintainers, downloads, install scripts).
+- Personal data: collect only what is needed. Access notes and lockbox codes are visible only to the assigned pro during the job window.
+- Output: a findings table (severity, issue, fix, owner). Block release on High or Critical.

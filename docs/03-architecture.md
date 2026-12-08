@@ -107,6 +107,8 @@ create policy "parties read bookings" on public.bookings
 
 ## 3. Netlify
 
+**Plan: Free** (decision D3 in [decisions.md](decisions.md)). Background functions are included. There are 2 code-based rate-limit rules per project, and 300 credits a month with a hard limit: when they run out, the site pauses. Keep production deploys few and batched, and skip builds for docs-only changes with the `ignore` command.
+
 ### Functions and their limits [N1][N2][N3]
 
 | Type | Limit | Use in CleanConnect |
@@ -136,8 +138,10 @@ Use the modern function signature: `export default async (req: Request, context:
 
 ```toml
 [build]
-  command = "npm run build"        # builds the static site and docs/agents.json
+  command = "npm run build"        # builds the static site and agents.json
   publish = "dist"
+  # Free plan: skip builds when only docs or agent definitions changed (saves deploy credits)
+  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)docs' ':(exclude).claude' ':(exclude)CLAUDE.md'"
 
 [functions]
   directory = "netlify/functions"
