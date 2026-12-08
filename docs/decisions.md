@@ -4,11 +4,14 @@ Decisions made by the project lead. Agents treat these as fixed. Changing one ne
 
 | # | Date | Decision | Status |
 |---|---|---|---|
-| D1 | 2026-12-08 | CleanConnect is a **PWA on Netlify**: a static front end, plus **Netlify Functions** for the Claude and GitHub calls (and other server-side work such as pricing and payments). **No other servers.** Supabase (Free plan) is the database and auth: the browser uses only the project URL and publishable key, and RLS is on for every table. | Accepted |
+| D1 | 2026-12-08 | CleanConnect is a **PWA on Netlify**: a static front end, plus **Netlify Functions** for the Claude and GitHub calls (and other server-side work such as pricing and payments). **No other servers.** Supabase (Free plan) is the database and auth: the browser uses only the project URL and publishable key, and RLS is on for every table. *Amended by D6: earlier docs gave Netlify Functions a Supabase secret key; D6 removes it, and Functions use the same publishable key as the browser.* | Accepted (amended by D6) |
 | D2 | 2026-12-08 | **Approve commits straight to `main`.** In the Agent Console, clicking Approve makes one atomic commit to `main`, and Netlify's continuous deployment publishes it. There is no pull-request step, and `main` has no branch protection that requires PRs. | Accepted |
 | D3 | 2026-12-08 | **Stay on the Netlify Free plan for now.** | Accepted |
 | D4 | 2026-12-08 | **GitHub access uses a fine-grained personal access token**: this one repository only, **Contents: Read and write**, Metadata: Read, **no Workflows permission**, expiration ≤ 90 days. It is stored as `GITHUB_TOKEN`, a Netlify environment variable with the Functions scope. | Accepted |
 | D5 | 2026-12-08 | The agent team is defined in [expert-roster.md](expert-roster.md). It is built as project subagents in `.claude/agents/` and project skills in `.claude/skills/`. The **orchestrator** runs experts in parallel, and experts hand work to each other **only through the orchestrator**. | Accepted |
+| D6 | 2026-12-08 | **No Supabase secret key anywhere.** There is no `SUPABASE_SECRET_KEY` and no `service_role`: not in Netlify, the repo, CI or the browser. The browser **and** the Netlify Functions use only `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Each function builds a client per request with the publishable key plus the caller's `Authorization: Bearer <access_token>`, verifies the caller (`getClaims()` for ordinary requests, `getUser()` for `super_admin` actions) and reads the role fresh from `public.profiles` under RLS. Writes run as the user under RLS, or through narrow `security definer` RPCs (`revoke execute ... from public, anon`; `auth.uid()` and the role checked inside; `set search_path = ''`). Only the signup trigger function lives in the non-exposed `private` schema. **Replaces the secret-key clause of D1.** See [ADR 0001](adr/0001-no-supabase-secret-key.md). | Accepted |
+| D7 | 2026-12-08 | **Supabase Auth** for sign-in: email + password (sign up with email confirmation, log in, log out with an explicit scope, forgot with `resetPasswordForEmail`, reset with `updateUser`) and **Continue with Google** (`signInWithOAuth`, PKCE, through `/auth/callback`). Roles live in `public.profiles.role` (`user`, `pro`, `host`, `super_admin`; default `user`), created by an `after insert on auth.users` trigger calling `private.handle_new_user()`. Users read only their own row and can never change `role` (no update grant on that column). Roles are granted **only by the lead in the Supabase dashboard SQL editor**, never through the API. Only `super_admin` can open the Agents page, chat with agents or Approve. Every Netlify Function verifies the token and the role on every request; the only exceptions are the Stripe webhook, scheduled functions and HMAC-triggered background functions (03 §5.5); how the webhook writes is open item O2. | Accepted |
+| D8 | 2026-12-08 | **The Agent Console keeps its password gate as a second factor** on top of a `super_admin` Supabase session. Conditions (06 §16): console login itself requires a `super_admin` session checked with `getUser()`; the `__Host-cc_console` cookie (`Path=/`, 30 min idle, 8 h absolute) carries the user id and must match `getUser()` on every request; the console password is at least 20 random characters and used nowhere else. | Provisional (TOTP addition open, below) |
 
 ## Consequences
 
@@ -17,17 +20,17 @@ Decisions made by the project lead. Agents treat these as fixed. Changing one ne
   - The server-side path allow/deny list, checked when a proposal is saved and again at commit.
   - The stale-base check: reject a commit if a target file changed on `main` since the proposal was made.
   - Idempotent approvals: a proposal can be committed only once.
-  - The audit log and the `CONSOLE_ENABLED` kill switch.
+  - The audit log, the `super_admin` gate (D7, D8) and the three-layer kill switch (provider revoke, Blobs flag, `CONSOLE_ENABLED` + redeploy; 04 §3.5).
+  - At most 5 approvals a day.
 - Before a proposal is shown for approval, the `qa-engineer` and `security-expert` agents must have reviewed it (see the Definition of Done in `.claude/skills/definition-of-done`).
 - **Rollback** is a new "revert" commit made through the same Approve flow, or Netlify's instant rollback to an earlier deploy.
 
 ### D3: Netlify Free plan
 - **Background functions are available on credit-based plans, including Free**, with the 15-minute limit [1]. Long agent jobs can run as designed.
-- **Code-based rate-limit rules: 2 per project on Free** [2]. Use them for `/api/console/login` and `/api/agent-chat`. All other limits (job starts, approvals, the daily token budget) use counters in Netlify Blobs with strong consistency.
+- **Code-based rate-limit rules: 2 per project on Free** [2]. Rule 1: `/api/agent-chat` at 10 requests per 60 s. Rule 2: the console router `/api/console/:action` at 30 per 60 s (06 §9.2). All other limits (password failures, job starts, 5 approvals a day, the daily token budget, the public quote route) use counters in Netlify Blobs with strong consistency.
 - **The Free plan is 300 credits a month, with a hard limit. When the credits run out, the site pauses** until the next cycle. Reports put this at roughly 20 production deploys, or ~15 GB of bandwidth [3][4]. Production deploys therefore cost real budget:
   - **Batch** agent changes, so one approval holds a whole feature, not one file.
-  - Add a Netlify **`ignore` build command** that skips builds when only `docs/`, `.claude/` or `CLAUDE.md` changed:
-    `ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)docs' ':(exclude).claude' ':(exclude)CLAUDE.md'"`
+  - Add a Netlify **`ignore` build command** in the exclusion form, which skips builds when only files that do not ship changed (`docs/`, `knowledge/`, `.claude/`, `CLAUDE.md`, `README.md`, `.env.example`, `tests/`, `supabase/`). The exact command is in [03 §3](03-architecture.md#deploys); an include-list would silently skip root `*.html` and config changes.
   - The console shows a **monthly deploy counter**, warns at 15 deploys, and blocks at 18 deploys unless the human overrides.
   - Watch credit usage in the Netlify UI. If the site is paused or close to the limit, upgrading is the human's decision.
 - Observability keeps 1 day of history on Free [4]. The console's own audit log (in Blobs) is the durable record.
@@ -36,6 +39,36 @@ Decisions made by the project lead. Agents treat these as fixed. Changing one ne
 - Without the Workflows permission, GitHub itself rejects any change under `.github/workflows/` [5]. This is a second layer on top of the deny list.
 - Renew the token before it expires. The console shows the expiry date (read from the `github-authentication-token-expiration` response header, when GitHub sends it) and warns 14 days ahead.
 - If the token leaks: revoke it in GitHub settings, create a new one, update the Netlify env var, and check the audit log.
+
+### D6: No Supabase secret key
+- A leaked function environment can no longer read or change every table; the worst it holds is third-party secrets (Stripe, Anthropic, GitHub), which are rotated per the release-and-incident skill.
+- Money, status and trust columns (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`, `role`) have no client write grant. Bookings are created only by `public.create_booking(...)`, which computes the price from `public.service_prices` in integer cents (03 §5.3).
+- Callers with no user token need their own trust path: the Stripe webhook (option B, open below), the scheduled keep-alive (`public.keepalive()`, reads no table), and later data jobs (one HMAC-checked RPC per job, each approved by the lead).
+- Supabase's "forward the real user IP" for Auth calls needs a secret key, so sign-up, log-in and reset run in the browser, never in a function.
+- Any document, skill or tool that mentions `SUPABASE_SECRET_KEY` or `service_role` as something to use is wrong; the CI secret scan fails on `sb_secret_`.
+
+### D7: Supabase Auth
+- Custom SMTP is required before real users: the built-in sender mails only project team members.
+- The production project's redirect allow-list is exact (`/auth/callback`, `/auth/reset`); deploy previews use a separate Supabase Free project (06 §4).
+- The role in the UI is cosmetic; functions and RPCs re-check it on every request.
+
+### D8: Console second factor
+- The console cookie is what gives the admin an idle and absolute session limit, which the Free plan cannot set on Supabase sessions.
+- Console secrets are set in the Production context only, so deploy previews have no console.
+
+## Open items for the project lead
+
+These are proposals, not decisions. Agents must not build them as if decided.
+
+| # | Item | Proposed by | Blocks |
+|---|---|---|---|
+| O1 | **D8 addition: Supabase TOTP MFA for `super_admin`** (the guard requires `aal2`). Free on every project; a real "something you have" factor | Argus (06 §16) | Nothing; the console works without it, but it is recommended before regular Approve use |
+| O2 | **Stripe webhook option B:** a `security definer` RPC verifies Stripe's signature in SQL (secret in Vault, pgcrypto, 300 s skew limit, each event id applied once). Fallback: option C, defer. A secret key for the webhook (option D) is rejected | Argus (06 §14), Lloyd (03 §5.5) | Payments go-live |
+| O3 | **Custom SMTP provider and sending domain** (SPF, DKIM, DMARC), and who pays for it | Argus (06 §6), Marco (spec Q8) | Sign-in for any real user |
+| O4 | **Spend numbers:** Anthropic monthly limit (proposed $50), daily token budget (proposed 1,000,000), approvals per day (5) | Argus (06 §12) | Console go-live |
+| O5 | **Leaked-password protection** is Pro plan only. Turn it on when Supabase moves to Pro (already required before real payments) | Argus (06 §5) | Nothing now; part of the Pro upgrade |
+| O6 | Add `docs/06-security.md` to the console deny list | Argus (06 §12) | Nothing |
+| O7 | Scheduled **data** jobs (reminders, nightly sync, the pre-visit Stripe hold): approve each one, with its own HMAC-checked RPC and `JOB_DB_SECRET` | Argus (06 §11.3) | Payments (the pre-visit hold) |
 
 ## Sources
 1. Netlify — Background Functions (availability): https://docs.netlify.com/build/functions/background-functions/

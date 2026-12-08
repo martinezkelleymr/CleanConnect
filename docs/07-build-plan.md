@@ -1,0 +1,198 @@
+# 07 — Build plan: sign-in, roles, the function guard, the console gate, payments
+
+> Owner: software-architect (Lloyd). Date: 2026-12-08. Status: plan; nothing is built yet.
+> Inputs: [decisions.md](decisions.md) (D1–D8 and open items O1–O7), [03-architecture.md](03-architecture.md), [04-agent-console.md](04-agent-console.md), [06-security.md](06-security.md), [specs/auth-requirements.md](specs/auth-requirements.md).
+> The orchestrator (Conrad) runs each phase. Each phase has one owner who answers for its exit test; helpers are listed after the owner. Experts hand work to each other only through the orchestrator.
+
+## How to read this plan
+
+- Phases run **in order**: each one's exit test is the next one's entry condition. Within a phase, tasks with no dependency run in parallel on separate files.
+- **Exit test** = what QA (Tessa) runs before saying "go" for the phase. Security (Argus) signs off on every phase, because all of them touch auth, data, functions, the console or money.
+- **Blocked by** lists the open questions that must be answered first. If one is still open, the phase starts only with the parts it does not block.
+- **Deploys** = expected production deploys (Netlify Free: about 20 a month, warn at 15, block at 18). Docs, `supabase/`, `tests/`, `knowledge/` and `.claude/` changes do not deploy (the `ignore` rule, 03 §3).
+
+## Overview
+
+```mermaid
+flowchart LR
+  P0["0. Accounts and setup<br/>lead + Vera + Nell"] --> P1["1. Schema and RLS<br/>Rowan + Vera"]
+  P1 --> P2["2. Auth UI<br/>Piper + Wren + Vera"]
+  P1 --> P3["3. Function guard,<br/>quote, booking create<br/>Vera + Nell"]
+  P2 --> P4["4. Console gate<br/>Linus"]
+  P3 --> P4
+  P3 --> P5["5. Payments<br/>Penny"]
+  P4 -.-> P5
+```
+
+Phases 2 and 3 can run in parallel once phase 1 passes: they touch different files (`src/auth/`, pages and i18n vs `netlify/functions/`).
+
+| Phase | Owner | Deploys | Blocked by (open) |
+|---|---|---|---|
+| 0. Accounts and setup | Project lead, with Vera (Supabase Auth settings) and Nell (Netlify) | 1 (headers + ignore rule) | O3 SMTP provider; Google Cloud ownership (spec Q9); password length |
+| 1. Schema and RLS | Rowan (schema), Vera (`profiles`, trigger, role guard) | 0 | Roles (spec Q1–Q3); price table values (Marco, Penny) |
+| 2. Auth UI | Piper (pages), with Wren (flows, EN/ES), Sable (visual), Vera (`src/auth/`) | 1–2 | Terms consent (spec Q6); OTP wording (spec Q5) |
+| 3. Function guard, quote, booking create | Vera (`_lib/guard.ts`), with Nell (`_lib/http.ts`, `_lib/ratelimit.ts`, function config) | 1 | None (payment part is phase 5) |
+| 4. Console gate | Linus, with Nell (rules, env vars) | 1–2 | O1 TOTP; O4 spend numbers; O6 |
+| 5. Payments | Penny, with Rowan (webhook RPC, Vault, pgcrypto) | 2–3 | O2 webhook option B; O7 scheduled data jobs; Supabase Pro; legal and tax advice |
+
+Total: about 6–9 production deploys across the phases. Batch each phase into as few approvals as possible.
+
+---
+
+## Phase 0. Accounts and setup
+
+**Owner:** the project lead (only the lead can open these accounts and dashboards). Vera prepares the exact settings; Nell prepares Netlify. Nothing here is code an agent can commit.
+
+**Tasks**
+1. **Two Supabase Free projects:** production, and a separate preview project with test data only (06 §4). Both on the new API keys (publishable key; **no secret key is created or copied anywhere**, D6).
+2. **Custom SMTP** (open item O3): pick a transactional provider; a sending domain with SPF, DKIM and DMARC; link tracking off; set the Auth email limit to 30 per hour. Built-in Supabase mail reaches only team members, so real users cannot sign up without this.
+3. **Google OAuth client** (type Web) in a Google Cloud project the lead owns: consent screen with the real name and logo, brand verification started; the only authorized redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`. The Google client secret goes into the Supabase dashboard only.
+4. **Redirect URLs** (Auth → URL Configuration), production project: Site URL = `https://<prod>`; allow-list exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcards, no previews, no `localhost`. The preview project gets its own list.
+5. **Supabase Auth settings** (06 §§5–10):
+   - Confirm email **on**; email OTP expiry **900 s**.
+   - Passwords: minimum **12** characters, lower + upper + digits; secure password change **on**; require current password **on**.
+   - Manual linking **off**; anonymous sign-ins **off**.
+   - CAPTCHA: **Cloudflare Turnstile** on sign-up, sign-in and reset (secret in the Supabase dashboard).
+   - Refresh-token rotation and reuse detection **on** (default); access-token lifetime 3600 s (default).
+   - Leaked-password protection: **not available on Free** (O5); turn on at the Pro upgrade.
+6. **Email templates** in EN and ES (confirmation, reset), copy by Wren, short, one button, plain link, "ignore if you didn't ask".
+7. **Netlify:** env vars per 03 §3 (the four public values with the Builds scope; secrets with the Functions scope only; console secrets in the Production context only); the exclusion-form `ignore` rule; the CSP with `connect-src` pinned to the project host; `Referrer-Policy: no-referrer` on `/auth/*`.
+
+**Exit test**
+- Sign up with an address that is **not** a project team member: the confirmation email arrives from the custom domain and passes SPF and DKIM.
+- A reset or OAuth request with a `redirectTo` outside the allow-list is sent to the Site URL, not to that address.
+- Continue with Google completes on the preview project.
+- `netlify env:list` shows no `SUPABASE_SECRET_KEY` and no `sb_secret_` value; the four public values are the only ones with the Builds scope.
+- A docs-only commit does not build; a root `*.html` change does.
+
+**Blocked by:** O3 (SMTP provider and who pays). Google Cloud ownership and brand verification (spec Q9). **Password length:** Argus requires 12 (06 §5); the spec's stories say 8 [A]. This plan uses 12; Marco and Wren update the copy.
+
+---
+
+## Phase 1. Schema and RLS
+
+**Owner:** Rowan (`supabase-integration-expert`) for the schema; Vera (`supabase-auth-engineer`) for `profiles`, the signup trigger and the role guard. Argus reviews every `security definer` function.
+
+**Tasks** (migrations in `supabase/migrations/`, tests in `supabase/tests/`; these paths are console-denied)
+1. `public.profiles` with `role`, the `private.handle_new_user()` trigger, column grants, the role guard trigger and the `private.role_changes` audit (03 §2, 06 §3).
+2. `public.service_prices` (reference data, integer cents; `select` for `anon` and `authenticated` on active rows; no API writes).
+3. `public.properties` and `public.bookings` with RLS; **no insert, update or delete grant on `bookings` for `authenticated`**.
+4. RPCs: `public.quote_price(...)` (`security invoker`, `stable`), `public.create_booking(...)` and `public.attach_payment(...)` (`security definer`, 03 §5.3), `public.accept_job` and `public.start_job` (pro only), `public.keepalive()` (`security invoker`, returns 1, reads no table, `anon` may execute).
+5. The catch-all pgTAP test over `pg_proc` (06 §13 item 11).
+
+**Exit test**
+- `supabase db reset && supabase test db` is green locally.
+- pgTAP covers: sign-up with `{"role":"super_admin"}` metadata still gets `user`; a user cannot change `role` (`42501`); user A cannot read user B's profile; direct insert into `bookings` and `update bookings set price_cents` fail with `42501`; `create_booking` refuses another user's property and its price equals `quote_price` for the same inputs; `anon` cannot execute `create_booking`; the catch-all test passes with only `keepalive` callable by `anon`.
+- Supabase Security Advisor shows no warnings.
+
+**Blocked by:** spec Q1–Q3 (keep `host` reserved; `pro` granted by hand; host who is also a pro). The price table values (Marco, with Penny for fees and rounding). Without them, seed test values only.
+
+---
+
+## Phase 2. Auth UI
+
+**Owner:** Piper (`pwa-mobile-expert`) for pages. Wren (`ux-designer-apple-hig`) for flows and EN/ES copy; Sable for the visual layer; Vera for `src/auth/` (client factory, callback, reset).
+
+**Tasks**
+1. `src/auth/client.ts`: the only `createClient` call (PKCE, `detectSessionInUrl: false`). Lives in `src/auth/`, which the console cannot edit.
+2. Pages: sign up, log in, forgot, `/auth/callback` (code exchange, `replaceState`, `next` guard), `/auth/reset` (exchange, new password, `signOut({ scope: "others" })`), account (log out with `scope: "local"`; "log out of all devices" with `scope: "global"`).
+3. The booking draft survives the sign-up detour (browser storage plus a draft id); the "email confirmed, please log in" fallback when the confirmation link opens in another browser or outside the installed iOS PWA.
+4. Turnstile widget on sign-up, log-in and forgot, with an EN/ES label.
+5. EN/ES strings for every message in spec §§4 and 6, with the neutral messages (sign-up with an existing email, forgot password, wrong email or password).
+
+**Exit test**
+- Playwright on iPhone, Pixel and desktop, in EN and ES, against the preview project (with a test mailbox), covers stories S1–S7: sign up → confirm → signed in as `user`; unconfirmed log-in shows the resend screen; wrong password shows the generic message; forgot → reset → old password fails and other devices are signed out; Google happy path and cancel; log out is local and Back shows no private data.
+- `/auth/callback?next=//evil.example` lands on Home.
+- axe: no serious or critical violations; VoiceOver and TalkBack smoke test of sign-up and log-in.
+- The CI scan finds no secret patterns in `dist/`.
+
+**Blocked by:** spec Q6 (terms and privacy consent, minimum age). Spec Q5 (remove "OTP" from the interaction-design skill wording; agent-builder). Offline log-out behaviour (spec S3) must be verified by Vera.
+
+---
+
+## Phase 3. Function guard, quote and booking create
+
+**Owner:** Vera for `netlify/functions/_lib/guard.ts` (`requireUser`, `requireRole`). Nell for `_lib/http.ts` (error mapping), `_lib/ratelimit.ts` (Blobs counters) and function config. Lloyd reviews against 03 §§4–5.
+
+**Tasks**
+1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request, `aud`/`iss` checks, role read fresh, 401 vs 403, 503 on Auth outage.
+2. `quote.ts`: public, Blobs throttle per hashed IP, calls `quote_price` as `anon`.
+3. `bookings-create.ts`: guard → Blobs limit → validate → `create_booking` RPC → (Stripe part left as a stub for phase 5). Production flag **off** until phase 5, unless Marco wants unpaid booking requests at launch.
+4. `keepalive.ts`: `@daily`, calls `public.keepalive()`.
+
+**Exit test** (Vitest, Supabase local, no real Stripe)
+- Guard: missing token → 401 `no_token`; tampered token → 401 `invalid_token`; expired → 401; token of a session deleted in `auth.sessions` → 401 on a `getUser` route; `user` on a `super_admin` route → 403; Auth unreachable → 503.
+- **Warm-instance test:** one process, two requests from two different users; each sees only its own role and rows.
+- `bookings-create` with a body that includes `price_cents` ignores it; the stored price equals `/api/quote` for the same property and service.
+- An RPC that touches 0 rows is returned as 404, not success.
+- Over the Blobs limit → 429 with `Retry-After`.
+
+**Blocked by:** nothing for the code. Nell confirms whether a scheduled function can be called by URL (06 §11.3 gap); the keep-alive is harmless either way.
+
+---
+
+## Phase 4. Console gate
+
+**Owner:** Linus (`agent-console-engineer`). Nell sets the two Netlify rules and the Production-only env vars. Argus signs off before the first real Approve.
+
+**Checklist** (moved here from the old 04 §7, updated for D6–D8)
+- [ ] `scripts/build-agents-json.mjs` + `personality` frontmatter on every agent; the summary is served only to a verified `super_admin`.
+- [ ] `_lib/console-session.ts`: the gate in 04 §3 (kill switch → `getUser` → role → `__Host-cc_console` cookie bound to `sub` with 30 min idle / 8 h absolute → CSRF with Origin, `Sec-Fetch-Site` and `X-Console-CSRF`).
+- [ ] Console login: requires a `super_admin` session first; scrypt (`N=2^17, r=8, p=1`) verify in constant time; 5 failures per 15 min per user and per IP; audit.
+- [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily token budget.
+- [ ] Netlify **rule 1** on `agent-chat` (10 per 60 s) and **rule 2** on the `console` router (30 per 60 s).
+- [ ] `_lib/paths.ts`: the canonical allow/deny lists from 04 §3.6 (with `src/auth/**` denied) + unit tests (traversal, `%2e`, backslashes, NUL, length, deny wins, ≤ 20 files, ≤ 200 KB).
+- [ ] `agent-chat.ts` (streaming, `max_tokens` 4,000), the `agent-job` action + `agent-job-background.ts` (HMAC trigger, 13-minute checkpoint, `max_tokens` 16,000), `job/:id`, `proposal/:id`.
+- [ ] `approve/:id` (Git Data API, stale-base check, idempotency, audit), `reject/:id`, `logout`, `session`.
+- [ ] Three-layer kill switch: provider revoke, Blobs `console-flags`, `CONSOLE_ENABLED` + redeploy; each tested.
+- [ ] `/console` UI: Agents list, chat pane, job progress, escaped diff viewer with the risky-pattern flags (06 §16), Approve/Reject, the deploy and approval counters, EN/ES.
+- [ ] Netlify env vars set (Functions scope, Production only); fine-grained PAT created (D4); Anthropic spend limit set (O4).
+
+**Exit test** (function tests with mocked Claude and GitHub; no real calls in CI)
+- Every console action and `agent-chat`: no token → 401; `user`/`pro` token → 403; `super_admin` without the console cookie → 401 `console_session_required`; cookie whose `sub` differs from the token's user → 401; idle over 30 min or past 8 h → 401; POST without CSRF token, with a foreign `Origin` or `Sec-Fetch-Site: cross-site` → 403.
+- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401.
+- Sixth approval in a day → 429 `approvals_exhausted`. Stale proposal → 409. Second approve of the same proposal → 409 `already_committed`.
+- A proposal touching `src/auth/client.ts`, `netlify/functions/x.ts`, `supabase/migrations/x.sql`, `docs/decisions.md` or `public/sw.js` is refused at save and at commit.
+- Kill switch: Blobs flag off → every console route 503 within seconds, without a deploy.
+- Deploy previews: the console returns 503 (no console secrets there).
+
+**Blocked by:** O1 (TOTP for `super_admin`; if approved, add the `aal2` check and its test here). O4 (spend numbers). O6 (deny `docs/06-security.md`).
+
+---
+
+## Phase 5. Payments
+
+**Owner:** Penny (`payments-engineer`). Rowan writes the webhook RPC (Vault, pgcrypto); Argus signs off; Marco confirms the business rules.
+
+**Tasks** (Penny designs the details; constraints from D6 and 03 §5.3)
+1. The Stripe step of `bookings-create`, using the amounts **returned by `create_booking`**, `metadata.booking_id`, and an idempotency key per booking.
+2. `public.apply_stripe_event(raw, sig)` (option B): signature verified in SQL with the secret from Vault, 300 s skew, each event id once, forward-only status changes, `metadata.booking_id` and amount checked against the booking.
+3. Fee rules in SQL: rounding, the 7% booking fee with the $5 minimum, the 13% / 10% commission, the Plus 3% fee.
+4. Cancellation, completion and capture; pro onboarding (Account Link) and `stripe_account_id` written by a narrow RPC.
+5. The pre-visit hold (a scheduled data job) and any other scheduled data job, each with its own HMAC-checked RPC (O7).
+
+**Exit test**
+- pgTAP for `apply_stripe_event`: bad signature, timestamp older than 300 s, replayed event id, unknown intent, a disallowed status jump, mismatched `metadata.booking_id` or amount: all refused, no row changed.
+- Function tests with a mocked Stripe: amounts in the Stripe call equal the RPC's; retries reuse the idempotency key.
+- End-to-end in Stripe test mode on the preview project (manual, once): quote → book → hold → complete → capture.
+
+**Blocked by:** O2 (webhook option B; fallback C keeps payments off). O7 (scheduled data jobs). The Supabase Pro upgrade and legal and tax advice before real money (README key decision 8). Leaked-password protection (O5) turns on with Pro.
+
+---
+
+## Open questions by phase (summary)
+
+| Open item | Phase it blocks | Who answers |
+|---|---|---|
+| O3 Custom SMTP provider and sending domain | 0 (and every real sign-up) | Lead |
+| Google Cloud project owner and brand verification (spec Q9) | 0 | Lead |
+| Password minimum 12 (Argus) vs 8 (spec) | 0, 2 (copy) | Lead; this plan uses 12 |
+| Roles: `host` reserved, `pro` by hand, host who is also a pro (spec Q1–Q3) | 1 | Lead |
+| Price table values and fee rounding | 1 (seed), 5 | Marco, Penny, lead |
+| Terms and privacy consent, minimum age (spec Q6) | 2 | Lead (legal) |
+| O1 TOTP for `super_admin` | 4 | Lead |
+| O4 Spend numbers | 4 | Lead |
+| O6 Deny `docs/06-security.md` to the console | 4 | Lead |
+| O2 Stripe webhook option B | 5 | Lead |
+| O7 Scheduled data jobs | 5 | Lead, per job |
+| O5 Leaked-password protection (Pro only) | Pro upgrade | Lead |

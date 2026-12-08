@@ -1,26 +1,38 @@
 # 04 — Agent Console: Chat With the Agent Team and Approve Code Changes
 
 > Research date: 2026-12-08. Sources are at the bottom. This is a **design**; no code exists yet.
-> **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4).
+> **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4), no Supabase secret key (D6), Supabase Auth with `profiles.role` (D7), the console password as a second factor on top of a `super_admin` session (D8, provisional).
+> Security rules this doc follows: [06-security.md](06-security.md) §§9, 11, 12, 16. Function routes and error codes: [03-architecture.md](03-architecture.md) §4. Build order and checklist: [07-build-plan.md](07-build-plan.md) phase 4.
 
 ## 1. What it does
 
-A password-protected page at `/console` in the deployed app:
+A page at `/console` in the deployed app, **only for `super_admin`**:
 
-1. **Lists every agent** in `.claude/agents/*.md`, with its name, model and personality.
+1. **Lists every agent** in `.claude/agents/*.md`, with its name, model and personality (the Agents page).
 2. **Chat with any agent.** Claude is called **only from a Netlify Function**; the Anthropic API key is an environment variable and never reaches the browser.
 3. **An agent can propose code changes** (a set of file edits). The user sees a diff and clicks **Approve** or **Reject**. Only on Approve does a function commit the change to GitHub `main`. Netlify's continuous deployment then rebuilds and redeploys the site.
 
+Two functions serve the console, so the two Netlify Free rate-limit rules cover all of it (06 §9.2):
+
 ```
-Browser /console ──(HttpOnly session cookie)──> Netlify Functions
-   ├─ POST /api/console/login            password → signed session cookie
-   ├─ GET  /api/agents                   agents.json (generated at build time)
-   ├─ POST /api/agent-chat               streams Claude's reply (≤ 60 s)
-   ├─ POST /api/agent-job                starts a background job (≤ 15 min) → 202 + jobId
-   ├─ GET  /api/jobs/:id                 polls job status/events from Netlify Blobs
-   ├─ GET  /api/proposals/:id            proposal + diff
-   └─ POST /api/proposals/:id/approve    commits to GitHub → Netlify redeploys
+Browser /console ── Authorization: Bearer <Supabase access token>  (every request)
+                 ── Cookie: __Host-cc_console=…                     (every request after console login)
+                 ── X-Console-CSRF: …                                (every POST after console login)
+   │
+   ├─ POST /api/agent-chat                       agent-chat.ts (streaming, ≤ 60 s)   Netlify rule 1: 10 / 60 s
+   └─ /api/console/:action[/:id]                 console.ts (router)                 Netlify rule 2: 30 / 60 s
+        ├─ POST login            password → signed console cookie + CSRF token
+        ├─ POST logout           revoke the console session
+        ├─ GET  session          expiry times, approvals left today, deploys this month
+        ├─ GET  agents           agents.json (generated at build time)
+        ├─ POST agent-job        starts agent-job-background (≤ 15 min) → 202 + jobId
+        ├─ GET  job/:id          job status and events from Netlify Blobs
+        ├─ GET  proposal/:id     proposal + diff
+        ├─ POST approve/:id      commits to GitHub → Netlify redeploys
+        └─ POST reject/:id
 ```
+
+Request and response shapes for each action are in [03 §4](03-architecture.md#function-inventory).
 
 ## 2. Agent files and the agent list
 
@@ -36,7 +48,7 @@ personality: Numbers-first, blunt, always shows the math and the assumption behi
 You are the pricing analyst for CleanConnect... (system prompt)
 ```
 
-- At build time, `scripts/build-agents-json.mjs` parses the frontmatter. It writes a **public summary** (name, description, model, personality) to a JSON file that `/api/agents` serves, and it **bundles the full prompts into the functions only**. Use `included_files` in `netlify.toml`, or import a generated module.
+- At build time, `scripts/build-agents-json.mjs` parses the frontmatter. It writes a **summary** (name, description, model, personality) that the `agents` action serves to a verified `super_admin` only, and it **bundles the full prompts into the functions only**. Use `included_files` in `netlify.toml`, or import a generated module. The summary is not a public static file.
 - **Map Claude Code model aliases to API model IDs** on the server:
 
 | Frontmatter `model` | API model ID |
@@ -46,21 +58,115 @@ You are the pricing analyst for CleanConnect... (system prompt)
 | `haiku` | `claude-haiku-5-5` |
 | A full ID (e.g. `claude-fable-5-2`) | Used as-is, if it is on the server's allow-list |
 
-## 3. Security design
+## 3. Who can use the console: the `super_admin` gate
+
+The gate covers **the Agents page data, chat, jobs, proposals and Approve**. Every console request passes all of these, in this order (03 §5.2, 06 §11.2):
+
+1. **Kill switch** (§3.5). Off → `503 disabled`, nothing else runs.
+2. **Supabase session, checked with `getUser()`.** The Bearer access token is verified by Supabase Auth on every console request, not just its signature: a signed-out, deleted or banned user is refused at once even though their JWT has not expired. A new Supabase client is built per request with the publishable key and the caller's token. No secret key exists (D6).
+3. **Role read fresh:** `select role from public.profiles where id = <user id>` with the caller's client, under RLS, on **this** request. Anything but `super_admin` → `403 forbidden`. No role from the request body, `user_metadata`, a JWT claim or a cache. Demoting the role in the SQL editor stops console access on the next request (06 §3).
+4. **Console cookie** (D8, every action except `login`): valid signature, not past `exp`, not idle too long, `sid` not revoked, and **`cookie.sub` equals the user id from `getUser()`**. Missing or expired → `401 console_session_required`.
+5. **CSRF** on every POST (§3.2). Failure → `403 csrf_failed`.
+6. **Rate limits** (Blobs counters keyed by the verified user id, §3.4).
+7. **Input validation**, then the work.
+
+The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8).
+
+### 3.1 D8: the console password, a second factor on a `super_admin` session
+
+**Kept, with Argus's conditions (06 §16):**
+
+- **Console login requires a `super_admin` session first.** `POST /api/console/login` runs steps 1–3 above before it even looks at the password, so the password form is never reachable from the open internet.
+- **The cookie is bound to the user.** Its signed payload is `{ sid, sub, iat, last, exp }`. On every request `sub` must equal the `getUser()` result. Neither the cookie alone nor the Supabase session alone reaches Approve.
+- **The password is at least 20 random characters and unique**: different from the lead's Supabase and Google passwords, generated by a password manager. Otherwise D8 adds nothing.
+- **Storage:** `CONSOLE_PASSWORD_HASH` is a scrypt hash (`N=2^17, r=8, p=1`, random salt), compared with `crypto.timingSafeEqual`. Functions scope, **Production context only**.
+- **Failures:** 5 per 15 minutes per user **and** per IP (Blobs), then a 15-minute lockout. Every success and failure goes to the audit log.
+
+**Open question for the lead (not decided):** require **Supabase TOTP MFA** for `super_admin`, so the guard also checks the access token's `aal` claim is `aal2`. TOTP is free on every Supabase project and is a true second factor (something you have); the console password is something you know. If approved, a token at `aal1` gets `403 mfa_required` and the console UI sends the lead to the TOTP step. See [decisions.md](decisions.md), open items.
+
+### 3.2 Console cookie and CSRF
+
+| Item | Setting |
+|---|---|
+| Name and flags | `__Host-cc_console`; `Secure; HttpOnly; SameSite=Strict; Path=/`; **no `Domain`** (the `__Host-` prefix requires `Path=/` and no domain) |
+| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_SESSION_SECRET, payload)>`; payload `{ sid, sub, iat, last, exp }` |
+| Idle limit | **30 minutes**: `now - last > 30 min` → `401 console_session_required`. Each accepted request re-signs the cookie with a new `last` |
+| Absolute limit | **8 hours** from `iat` (`exp`), never extended |
+| Logout | `POST /api/console/logout` adds `sid` to the revoked list (Blobs `console-sessions`, strong consistency) and clears the cookie. The UI then signs out of Supabase with an explicit scope |
+| CSRF on POST | All three: **`Origin`** must equal the site URL (reject if missing); **`Sec-Fetch-Site`** must be `same-origin` when present; header **`X-Console-CSRF`** = HMAC(`CONSOLE_SESSION_SECRET`, `"csrf." + sid`), returned by `login` and kept in page memory only (never in storage) |
+
+Bearer-token routes are not CSRF-prone on their own (a browser never adds the `Authorization` header by itself), and every console request also needs the Bearer token, so a forged cross-site request already fails at step 2. The cookie defences are there because the cookie is the one ambient credential.
+
+### 3.3 Other controls
 
 | Control | Design |
 |---|---|
-| **Password gate** | `CONSOLE_PASSWORD_HASH` (scrypt hash with a salt; Node `crypto.scrypt`) is stored as a Netlify env var with the **Functions** scope. `/api/console/login` compares hashes with `crypto.timingSafeEqual`. On success it sets a cookie `cc_console=<payload>.<HMAC-SHA256>` with the flags **`HttpOnly; Secure; SameSite=Strict; Path=/api; Max-Age=28800`** (8 h), signed with `CONSOLE_SESSION_SECRET`. Every console function verifies the cookie first. For a second factor, also require a Supabase session whose `profiles.roles` contains `admin`. |
-| **CSRF** | `SameSite=Strict` cookie, plus a double-submit token header (`X-Console-CSRF`) on every POST, plus a check that the `Origin` header equals the site URL. |
-| **No secrets in the browser** | The browser only ever receives agent summaries, streamed text, diffs and job status. `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, the Supabase secret key and the console secrets have the Functions scope only. Responses never echo env values. Logs redact the `Authorization` header and token patterns. |
+| **No secrets in the browser** | The browser only receives agent summaries, streamed text, diffs and job status. `ANTHROPIC_API_KEY`, `GITHUB_TOKEN` and the console secrets have the Functions scope and the **Production context only**, so deploy previews have no console (it returns 503 there). Responses never echo env values. Logs redact the `Authorization` header, cookies and token patterns. There is no Supabase secret key to leak (D6). |
 | **GitHub token** | A **fine-grained personal access token**: **Only select repositories → this one repository**, **Contents: Read and write**, Metadata: Read (mandatory), **no Workflows permission**, expiration ≤ 90 days, renewed on a calendar reminder [G1][G2]. Without the Workflows permission, GitHub itself refuses changes to `.github/workflows/*`: updating workflow files needs Contents **and** Workflows write [G2]. |
-| **Path allow-list** | Enforced on the server, **before saving a proposal and again before committing**. Normalize each path, reject `..`, absolute paths, backslashes, NUL bytes and symlinks. **Allow:** `src/**`, `public/**` (except `public/sw.js` — see the deny list), `*.html`, `styles/**`, `docs/**`, `supabase/migrations/**` (new files only), `tests/**`. **Deny (always wins):** `.github/**`, `netlify.toml`, `_headers`, `_redirects`, `netlify/functions/console-*`, `netlify/functions/agent-*`, `netlify/functions/proposal-*`, `scripts/build-agents-json.mjs`, `.claude/**` (agents cannot rewrite their own or other agents' prompts), `package.json`, lock files, `.env*`, `public/sw.js`. Limits: ≤ 20 files and ≤ 200 KB per proposal, UTF-8 text only. |
-| **Human approval** | The model only *proposes*. Its tool writes a pending proposal to Blobs. It cannot commit. Approve is a separate POST that needs a valid session and CSRF token, and is idempotent (a proposal's status goes `pending` → `committed` exactly once, using strong consistency). |
-| **Stale-base check** | A proposal records the `main` commit SHA it was based on and each file's blob SHA. On approval, if any target file changed on `main` since then, the approval is rejected with "regenerate against the latest code". This avoids silent overwrites. |
-| **Rate limits** | The Netlify **Free plan allows 2 code-based `rateLimit` rules per project** (see [decisions.md](decisions.md), D3). Use them on `/api/console/login` and `/api/agent-chat`. Enforce every other limit with counters in **Netlify Blobs (strong consistency)**, keyed by IP and session. Suggested limits: login 5 per 15 min per IP (then a 15 min lockout); chat 30 per hour per session; background jobs 10 per day; approvals 20 per day. Also set a **monthly spend limit on the Anthropic Console**, cap `max_tokens`, and keep a daily token budget counter in Blobs. |
-| **Prompt-injection hygiene** | Repo content and user text given to the agent are *data*. The agent has no tools beyond `read_file` (allow-listed paths only), `list_files` and `propose_change`. There is no shell and no network. The UI renders model output as escaped text or sanitized Markdown, never raw `innerHTML`. |
-| **Kill switch and audit** | Set `CONSOLE_ENABLED=false` to turn off every console function. Each login, chat, job, proposal and approval is appended to an `audit` Blobs store (timestamp, IP hash, agent, files, commit SHA). |
-| **Indexing and caching** | `/console/*` sends `X-Robots-Tag: noindex` and `Cache-Control: no-store`. The service worker never caches `/api/*`. |
+| **Path policy** | §3.6. Checked on the server when a proposal is saved **and** again at commit. |
+| **Human approval** | The model only *proposes*. Its tool writes a pending proposal to Blobs. It cannot commit. Approve is a separate POST that passes the whole gate (§3) and is idempotent: a proposal's status goes `pending` → `committed` exactly once, using strong consistency. |
+| **Stale-base check** | A proposal records the `main` commit SHA it was based on and each file's blob SHA. On approval, if any target file changed on `main` since then, the approval is rejected (`409 stale_proposal`, "regenerate against the latest code"). This avoids silent overwrites. |
+| **Prompt-injection hygiene** | Repo content and user text given to the agent are *data*. The agent has no tools beyond `read_file` (allow-listed paths only), `list_files` and `propose_change`. There is no shell and no network. The UI renders model output as escaped text or sanitized Markdown, never raw `innerHTML`. The diff view flags new `localStorage`, `fetch(`, `sb-` key access and new external URLs (06 §16). |
+| **Audit** | Each console login (ok and fail), chat start, job, proposal, approve/reject, commit SHA and kill-switch change is appended to the `audit` Blobs store (timestamp, user id, IP hash, agent, files) and kept 12 months. Never secrets, tokens or personal data. |
+| **Indexing and caching** | `/console/*` sends `X-Robots-Tag: noindex` and `Cache-Control: no-store`, and a tighter CSP (no Stripe, no Turnstile, `frame-src 'none'`). The service worker never caches `/api/*`. |
+
+### 3.4 Rate limits and budgets
+
+| Limit | Where | Value |
+|---|---|---|
+| **Netlify rule 1** | `agent-chat` function config, `/api/agent-chat` | **10 requests per 60 s** per IP + domain |
+| **Netlify rule 2** | `console` router config, `/api/console/:action` | **30 requests per 60 s** per IP + domain |
+| Console password failures | Blobs | 5 per 15 min per user and per IP, then 15 min lockout |
+| Chat messages | Blobs | 30 per hour per user |
+| Background agent jobs | Blobs | 10 per day |
+| **Approvals** | Blobs | **At most 5 per day** (America/New_York day) → `429 approvals_exhausted` |
+| Deploys | Blobs | Warn at 15, block at 18 per month (`429 deploy_budget_blocked` unless the lead overrides) |
+| Anthropic tokens | Blobs + Anthropic Console | Daily token budget (proposed 1,000,000); monthly spend limit in the Anthropic Console (proposed $50; the lead sets both). `max_tokens` 4,000 for chat, 16,000 for proposals |
+
+The two Netlify rules run before the function, so floods cost no function time. Blobs counters run after auth, so they count verified users and an attacker cannot burn someone else's budget. All return `429` with `Retry-After`.
+
+```ts
+// rate-limit rule in code (one per function; the Free plan allows two in total)
+export const config: Config = {
+  path: ["/api/console/:action", "/api/console/:action/:id"],
+  rateLimit: { windowLimit: 30, windowSize: 60, aggregateBy: ["ip", "domain"] },
+};
+```
+
+### 3.5 Kill switch: three layers (fastest first)
+
+1. **Provider revoke** (seconds, no deploy): revoke the GitHub PAT in GitHub; disable the Anthropic API key in the Anthropic Console. Approve and chat then fail closed.
+2. **Blobs flag** (seconds, no deploy): set `console-flags` → `enabled = false` with the Netlify CLI. Every console function reads it first (strong consistency) and returns `503 disabled`.
+3. **Env + redeploy** (minutes, costs one deploy): `CONSOLE_ENABLED=false` in the Production context, then redeploy.
+
+A fourth lever is always available: demote the lead's role or delete their sessions in the SQL editor (06 §3). After an incident, follow the release-and-incident skill.
+
+### 3.6 Canonical path policy
+
+Deny always wins. Checked when a proposal is saved **and** again at commit. Normalize each path first and reject `..`, absolute paths, backslashes, NUL bytes, `%2e`/`%2f` encodings, symlinks, paths over 300 characters and non-UTF-8 content. Limits: **≤ 20 files and ≤ 200 KB per proposal**.
+
+**Allow:**
+- `src/**`
+- `public/**`
+- top-level `*.html`
+- `styles/**`
+- `docs/**`
+- `tests/**`
+
+**Deny:**
+- Repo and agent files: `.github/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, `docs/decisions.md`, `docs/adr/**`, `.env*`.
+- Netlify and server code: `netlify.toml`, `netlify/**`, `**/_headers`, `**/_redirects`, `public/sw.js`.
+- Console and shared code: `console.html`, `src/console/**`, `shared/**`.
+- Build and dependencies:
+  - `vite.config.*` and every `*.config.{js,mjs,cjs,ts}`, `tsconfig*.json`;
+  - `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`;
+  - `scripts/**`.
+- Database: `supabase/**`.
+- Sign-in code: **`src/auth/**`** (decided by Argus, 06 §16).
+
+**The Supabase client setup lives in `src/auth/`** (the client factory with `flowType: 'pkce'`, storage and redirect URLs, plus the callback and reset logic). That is what gives the `src/auth/**` deny rule its meaning: an agent cannot switch the flow to implicit, change a `redirectTo`, or send a password somewhere new. Other `src/**` code imports the client from there and never calls `createClient` itself.
+
+Open: Argus recommends also denying `docs/06-security.md`, because it defines this policy. That needs the lead's approval; until then it is allowed like the rest of `docs/**`.
 
 ## 4. Calling Claude (Messages API)
 
@@ -77,60 +183,71 @@ You are the pricing analyst for CleanConnect... (system prompt)
 // netlify/functions/agent-chat.ts  (sketch)
 import Anthropic from "@anthropic-ai/sdk";
 import type { Config, Context } from "@netlify/functions";
-import { requireConsoleSession, rateLimit } from "./_lib/console-auth";
+import { consoleGuard } from "./_lib/console-session"; // kill switch → getUser → role → cookie → CSRF
+import { take, spendCheck } from "./_lib/ratelimit";
 import { getAgent } from "./_lib/agents";
+import { http, toResponse } from "./_lib/http";
 
-const client = new Anthropic(); // reads ANTHROPIC_API_KEY from the environment
+const client = new Anthropic(); // reads ANTHROPIC_API_KEY; holds no per-user state
 
 export default async (req: Request, _ctx: Context) => {
-  await requireConsoleSession(req);           // throws a 401 Response if invalid
-  await rateLimit(req, "chat", 30, 3600);
-  const { agent: agentName, messages } = await req.json();
-  const agent = getAgent(agentName);          // allow-listed; includes system prompt + model id
+  try {
+    const caller = await consoleGuard(req, { csrf: true });           // throws 503/401/403
+    if (!(await take("chat", caller.userId, 30, 3600))) throw http(429, "rate_limited");
+    await spendCheck();                                               // daily token budget
+    const { agent: agentName, messages } = parseChat(await req.json()); // schema: roles, length, total size
+    const agent = getAgent(agentName);                                // allow-listed; prompt + model id
 
-  const stream = client.beta.messages.stream({
-    model: agent.modelId,                     // e.g. "claude-opus-5-5"
-    max_tokens: 8000,                         // keep chat turns well inside 60 s
-    thinking: { type: "adaptive" },
-    output_config: { effort: "low" },         // chat is latency-sensitive
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    system: [{ type: "text", text: agent.systemPrompt, cache_control: { type: "ephemeral" } }],
-    messages,                                 // validated: roles, length, total size
-  });
+    const stream = client.beta.messages.stream({
+      model: agent.modelId,                     // e.g. "claude-opus-5-5"
+      max_tokens: 4000,                         // chat cap (06 §12)
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },         // chat is latency-sensitive
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      system: [{ type: "text", text: agent.systemPrompt, cache_control: { type: "ephemeral" } }],
+      messages,
+    });
 
-  const encoder = new TextEncoder();
-  const body = new ReadableStream({
-    async start(controller) {
-      try {
-        for await (const event of stream) {
-          if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`));
+    const encoder = new TextEncoder();
+    const body = new ReadableStream({
+      async start(controller) {
+        try {
+          for await (const event of stream) {
+            if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`));
+            }
           }
+          const final = await stream.finalMessage();
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true, stop_reason: final.stop_reason })}\n\n`));
+        } catch {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: "agent_error" })}\n\n`)); // never leak details
+        } finally {
+          controller.close();
         }
-        const final = await stream.finalMessage();
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true, stop_reason: final.stop_reason })}\n\n`));
-      } catch (err) {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: "agent_error" })}\n\n`)); // never leak details
-      } finally {
-        controller.close();
-      }
-    },
-  });
-  return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+      },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+  } catch (err) {
+    return toResponse(err);                     // { error: "<code>" } with the right status
+  }
 };
 
-export const config: Config = { path: "/api/agent-chat", method: "POST" };
+export const config: Config = {
+  path: "/api/agent-chat",
+  method: "POST",
+  rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ["ip", "domain"] }, // Netlify rule 1
+};
 ```
 
-Note: the browser cannot set custom headers on `EventSource`, and EventSource only does GET. Use `fetch()` with a `ReadableStream` reader to consume this POST stream.
+Note: the browser cannot set custom headers on `EventSource`, and EventSource only does GET. Use `fetch()` with a `ReadableStream` reader to consume this POST stream (it also carries the Bearer token and CSRF header).
 
 ### The `propose_change` tool (strict schema)
 
 ```json
 {
   "name": "propose_change",
-  "description": "Propose file changes for human review. Nothing is committed until a human approves. Only paths under src/, public/, docs/, tests/, supabase/migrations/ and top-level *.html are accepted.",
+  "description": "Propose file changes for human review. Nothing is committed until a human approves. Only paths under src/, public/, styles/, docs/, tests/ and top-level *.html are accepted, and the server denies src/auth/, src/console/, public/sw.js, docs/decisions.md, docs/adr/ and other protected paths.",
   "strict": true,
   "input_schema": {
     "type": "object",
@@ -156,7 +273,7 @@ Note: the browser cannot set custom headers on `EventSource`, and EventSource on
 }
 ```
 
-The function **validates the input itself** (allow-list, sizes, UTF-8, `stop_reason` not `max_tokens`) before it stores anything. It returns an `is_error: true` `tool_result` when validation fails, so the agent can correct itself.
+The function **validates the input itself** (the path policy in §3.6, sizes, UTF-8, `stop_reason` not `max_tokens`) before it stores anything. It returns an `is_error: true` `tool_result` when validation fails, so the agent can correct itself. The tool description is a hint to the model; the server-side policy is the control.
 
 ## 5. Long agent jobs within Netlify's limits
 
@@ -167,19 +284,23 @@ The function **validates the input itself** (allow-list, sizes, UTF-8, `stop_rea
 
 **Pattern: job + polling**
 
-1. `POST /api/agent-job` (synchronous): checks the session and rate limits, creates `jobId`, writes `{status:"queued"}` to the `agent-jobs` Blobs store, then `fetch`es the background function `/api/agent-job-background` with the jobId and an **internal HMAC signature**, so that only the job starter can trigger it. Returns `{ jobId }`.
-2. `agent-job-background.ts` (`config.background = true`):
+1. `POST /api/console/agent-job` (in the console router): runs the full gate (§3) and the Blobs job limit, creates `jobId`, writes `{status:"queued"}` to the `agent-jobs` Blobs store, then `fetch`es the background function `agent-job-background` with the jobId and an **internal HMAC signature** (`x-job-sig` = HMAC(`JOB_SIGNING_SECRET`, jobId)), so that only the job starter can trigger it. Returns `202 { job_id }`.
+2. `agent-job-background.ts` (file name ends in `-background`):
+   - Verifies the signature first; an unsigned call does nothing.
    - Runs the manual tool loop: `read_file`, `list_files`, `propose_change`.
-   - Streams each Claude call and uses `finalMessage()`.
+   - Streams each Claude call and uses `finalMessage()`; `max_tokens` 16,000 per call.
    - Uses a **task budget** (`output_config.task_budget`, beta `task-budgets-2026-03-13`) or a hard cap of N iterations, to finish well inside 15 min.
    - After each step it writes progress events to Blobs with `consistency: "strong"`, e.g. `{status:"running", events:[...], updatedAt}`.
    - It stops by about **13 min** of wall-clock time and saves a "continue" checkpoint (the message history) so the user can resume the job in a new run.
-3. The client polls `GET /api/jobs/:id` every 2–3 s, or uses exponential backoff, and renders the events. When the job ends with `status:"proposal_ready"`, the diff view opens.
-4. Background functions are fire-and-forget and give no automatic retry guarantee to the client. The job record is the source of truth: if `updatedAt` is older than 2 min while the status is `running`, mark it `stalled`.
+3. The client polls `GET /api/console/job/:id` every 2–3 s, or uses exponential backoff up to 10 s, and renders the events. When the job ends with `status:"proposal_ready"`, the diff view opens (`GET /api/console/proposal/:id`).
+4. Background functions are fire-and-forget and give no automatic retry guarantee to the client. The job record is the source of truth: if `updatedAt` is older than 2 min while the status is `running`, report `stalled` and offer a resume from the checkpoint.
+5. Polling counts against Netlify rule 2 (30 per 60 s). Polling every 3 s uses 20 of them; keep it at that pace or slower.
 
-If jobs regularly need more than 15 min, move the agent loop to **Claude Managed Agents** (Anthropic hosts the loop and sandbox; sessions stream events). The Netlify function then only starts the session and relays events, and the approval and commit step stays in Netlify.
+If jobs regularly need more than 15 min, move the agent loop to **Claude Managed Agents** (Anthropic hosts the loop and sandbox; sessions stream events). The Netlify function then only starts the session and relays events, and the approval and commit step stays in Netlify. That would be a new ADR.
 
 ## 6. Approve → commit → redeploy
+
+`POST /api/console/approve/:id` runs the full gate (§3), the approvals counter (5 per day) and the deploy counter, re-checks the path policy, then commits.
 
 **One file:** `PUT /repos/{owner}/{repo}/contents/{path}` with `message`, base64 `content`, `branch: "main"`, and the current blob `sha` (required for updates) [G3].
 
@@ -188,7 +309,7 @@ If jobs regularly need more than 15 min, move the agent loop to **Claude Managed
 ```
 1. GET  /repos/{o}/{r}/git/ref/heads/main                       → headSha
 2. Compare headSha with proposal.baseSha; for every changed path, check its current blob sha
-   still matches → else 409 "stale proposal"
+   still matches → else 409 "stale_proposal"
 3. GET  /repos/{o}/{r}/git/commits/{headSha}                    → baseTreeSha
 4. POST /repos/{o}/{r}/git/trees  { base_tree: baseTreeSha,
        tree: [{ path, mode:"100644", type:"blob", content }...,   // create/update
@@ -199,23 +320,16 @@ If jobs regularly need more than 15 min, move the agent loop to **Claude Managed
 ```
 
 - Send the headers `Authorization: Bearer $GITHUB_TOKEN`, `Accept: application/vnd.github+json` and `X-GitHub-Api-Version` (the docs currently show `2026-03-10`) [G3].
-- The commit message ends with a trailer such as `Approved-via: CleanConnect Agent Console (proposal <id>)`.
+- The commit message ends with a trailer such as `Approved-via: CleanConnect Agent Console (proposal <id>, user <user id>)`.
 - The push to `main` triggers **Netlify continuous deployment** automatically. A **build hook** POST [N4] is the fallback if auto-publishing is locked.
 - The console shows the commit link. It can also show deploy status, which needs a Netlify API token; leave that for later to keep the number of secrets small.
-- **Decided (D2 in [decisions.md](decisions.md)): Approve commits straight to `main`, with no PR step.** Do not turn on branch protection that requires PRs for `main`, or step 6 will fail. The Approve click is the only gate, so the allow-list, the stale-base check, the QA/security review before approval, and the audit log are mandatory.
-- **Deploy budget (Netlify Free, D3):** every commit to `main` that changes the site uses deploy credits. Batch changes into one proposal per feature. The console counts deploys this month, warns at 15 and blocks at 18 unless the human overrides.
-- **Rollback:** the console offers "Revert last agent commit", which creates a new commit restoring the parent's tree for those paths. It goes through the same approval flow.
+- **Decided (D2 in [decisions.md](decisions.md)): Approve commits straight to `main`, with no PR step.** Do not turn on branch protection that requires PRs for `main`, or step 6 will fail. The Approve click is the only gate, so the `super_admin` gate, the path policy, the stale-base check, the QA/security review before approval, and the audit log are mandatory.
+- **Deploy budget (Netlify Free, D3):** every commit to `main` that changes shipped files uses deploy credits (docs-only commits are skipped by the `ignore` rule, 03 §3). Batch changes into one proposal per feature. The console counts deploys this month, warns at 15 and blocks at 18 unless the human overrides; approvals are capped at 5 a day.
+- **Rollback:** the console offers "Revert last agent commit", which creates a new commit restoring the parent's tree for those paths. It goes through the same approval flow. Netlify's instant rollback to an earlier deploy is the faster first step in an incident.
 
-## 7. Build checklist for the agent team
+## 7. Build checklist
 
-- [ ] `scripts/build-agents-json.mjs` + `personality` frontmatter on every agent
-- [ ] `_lib/console-auth.ts` (scrypt verify, HMAC cookie, CSRF, origin check, kill switch)
-- [ ] `_lib/ratelimit.ts` (Blobs, strong consistency) + `config.rateLimit` where supported
-- [ ] `_lib/paths.ts` allow/deny validator + unit tests (traversal, encoding, deny precedence)
-- [ ] `agent-chat.ts` (streaming), `agent-job.ts`, `agent-job-background.ts`, `job-status.ts`
-- [ ] `proposal-approve.ts` (Git Data API, stale-base check, idempotency, audit log)
-- [ ] `/console` UI: login, agent cards, chat pane, job progress, diff viewer (escaped), Approve/Reject
-- [ ] Netlify env vars set (Functions scope); fine-grained PAT created; Anthropic spend limit set
+The build checklist moved to [07-build-plan.md](07-build-plan.md), **phase 4 (console gate)**, where each item has an owner and an exit test.
 
 ## Sources
 
@@ -235,4 +349,6 @@ If jobs regularly need more than 15 min, move the agent loop to **Claude Managed
 - [N4] Netlify — Build hooks: https://docs.netlify.com/build/configure-builds/build-hooks/
 - Netlify — Blobs (consistency): https://docs.netlify.com/build/data-and-storage/netlify-blobs/
 - Netlify — Environment variables: https://docs.netlify.com/build/environment-variables/overview/
+- Netlify — Rate limiting: https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/
+- Supabase — MFA (TOTP, `aal2`): https://supabase.com/docs/guides/auth/auth-mfa (fetched as raw `.mdx` for 06-security.md)
 - OWASP — Cross-Site Request Forgery Prevention Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
