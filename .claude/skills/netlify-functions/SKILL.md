@@ -19,6 +19,8 @@ description: "Write and configure Netlify Functions for CleanConnect: synchronou
 - Read secrets with `Netlify.env.get("NAME")` or `process.env.NAME`, inside the handler. Never return them.
 - Rate limits: the Free plan has **2 code-based `rateLimit` rules per project**, reserved for `/api/console/login` and `/api/agent-chat`. Everything else uses counters in Blobs (`rate-limits` store, strong consistency).
 - Background jobs: the starter function writes `{status:"queued"}` to Blobs and triggers the background function with an HMAC-signed internal request. The background function writes progress with `consistency: "strong"` and stops cleanly before 15 min.
+- Auth guard (`requireUser`): after the token check, verify the claims `aud`, `iss`, `role` (`authenticated`), a UUID `sub`, and `is_anonymous !== true`; any failure is `401 invalid_token`. Read the role from `public.profiles` under RLS: **any error from that query is `503 auth_unavailable`** (never "no role"); no row or the wrong role is `403 forbidden`.
+- Stripe webhook: cap the raw body at 64 KB **before any HMAC work** (over the cap: `413 payload_too_large`), then verify `Stripe-Signature`.
 - Return JSON errors in the form `{ error: "code" }` with the right status (400/401/403/404/409/429/500).
 - Test locally with `netlify dev`. Unit-test the handler logic by importing it directly.
 

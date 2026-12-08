@@ -12,10 +12,11 @@ description: "Write and review Row Level Security policies and grants for CleanC
 
 ## Rules
 - RLS is enabled on **every** table in exposed schemas. No exceptions.
+- Supabase grants everything on new `public` tables to `anon` and `authenticated`, so for **every table**: `revoke all on <table> from anon, authenticated` first, then add only the explicit table or column grants it needs.
 - Write one policy per action (`select`, `insert`, `update`, `delete`) and per role, with a clear name.
 - Use `(select auth.uid())` (wrapped in `select`, for performance), and index the compared columns.
 - `update` policies need both `using` and `with check`.
-- Clients get **no update grant** on columns that carry money or trust (`bookings.price_cents`, `pros.rating`, `background_check_status`); use column-level grants. Status changes and trusted writes go through a narrow `security definer` RPC: `revoke execute ... from public, anon`; check `auth.uid()` and the role inside; `set search_path = ''`. Only the signup trigger function lives in a non-exposed `private` schema.
+- Clients get **no update grant** on columns that carry money or trust (`bookings.price_cents`, `pros.rating`, `background_check_status`); use column-level grants. Status changes and trusted writes go through a narrow `security definer` RPC: `revoke execute ... from public, anon`; check `auth.uid()` and the role inside; `set search_path = ''`. Only trigger-only functions (the signup trigger, the role guard trigger, the `role_changes` audit trigger) live in the non-exposed `private` schema.
 - `profiles.role` is a single value (`user`, `pro`, `host`, `super_admin`), granted only by the lead through the dashboard SQL editor. Users have no update grant on it. Role and auth flows belong to `supabase-auth-engineer` (skill `auth-roles-rls`).
 - A write blocked by RLS returns HTTP 200 with `[]`: functions must treat an empty result as 404/403, not success.
 - Don't base authorization on `user_metadata` (users can edit it). Use `profiles.role` (read under RLS).

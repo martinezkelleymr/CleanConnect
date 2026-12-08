@@ -21,7 +21,7 @@ description: "CleanConnect system architecture: static Netlify front end + Netli
 | Netlify Blobs | Small server-side state not suited to Postgres: job status, rate-limit counters, proposals, audit log |
 
 ## Rules
-- Money, status and trust columns (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`) have no client write grant. They change only through a narrow `security definer` RPC (`revoke execute ... from public, anon`; it checks `auth.uid()` and the role inside; `set search_path = ''`) called by a function with the user's token.
+- Money, status and trust columns (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`) have no client write grant. They change only through a narrow `security definer` RPC (`revoke execute ... from public, anon`; it checks `auth.uid()` and the role inside; `set search_path = ''`) called by a function with the user's token. Only trigger-only functions (signup trigger, role guard trigger, `role_changes` audit trigger) live in the non-exposed `private` schema.
 - Functions verify the Supabase user from the `Authorization: Bearer` access token (`getClaims()` for ordinary requests; `getUser()` for super_admin actions) and read the role fresh from `public.profiles` under RLS; never trust IDs sent in the request body. Auth design belongs to `supabase-auth-engineer` (skill `auth-roles-rls`). Open question for the lead: the Stripe webhook and scheduled functions have no user.
 - The service worker never caches Supabase or `/api/*` responses.
 - Keep Free-plan budgets in mind: Supabase pauses after 7 idle days and holds 500 MB; Netlify has 300 credits/month (~20 deploys).

@@ -5,8 +5,11 @@ description: "Run multi-step agent work within Netlify limits: a starter functio
 
 # Long-running jobs on Netlify
 
-1. **Start** (`POST /api/agent-job`, synchronous): auth → rate limit (Blobs) → create `jobId` → write `{status:"queued", createdAt}` to the `agent-jobs` store (strong consistency) → `fetch("/api/agent-job-background", { body: {jobId}, headers: { "x-job-sig": HMAC(JOB_SIGNING_SECRET, jobId) } })` → return `{ jobId }`.
-2. **Run** (`config.background = true`, 15-minute limit): verify the signature → `status:"running"` → tool loop with streaming Claude calls → after each step append an event `{t, type, text}` and set `updatedAt`.
+1. **Start** (`POST /api/agent-job`, synchronous): auth → rate limit (Blobs) → create `jobId` → write `{status:"queued", createdAt}` to the `agent-jobs` store (strong consistency) → `fetch("/api/agent-job-background", { body: {jobId, ts}, headers: { "x-job-sig": HMAC(JOB_SIGNING_SECRET, `${jobId}.${ts}`) } })` → return `{ jobId }`.
+2. **Run** (`config.background = true`, 15-minute limit):
+   - Verify the signature: recompute the HMAC over `${jobId}.${ts}` and compare in constant time. Reject a `ts` more than 60 s in the past or more than 5 s in the future.
+   - Run only if `status` is `queued`: flip it to `running` once, with a strongly consistent Blobs conditional write (`onlyIfMatch` ETag). If the write fails, another run owns the job: stop.
+   - Then the tool loop with streaming Claude calls → after each step append an event `{t, type, text}` and set `updatedAt`.
    - Cap the work with a task budget or a maximum number of iterations.
    - **Stop by about 13 minutes:** save the message history as a checkpoint and set `status:"paused"` so the human can resume it.
    - On finish: `status:"proposal_ready"` (with `proposalId`), or `done`, or `error` (with a safe code).
