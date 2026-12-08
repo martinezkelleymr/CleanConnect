@@ -47,7 +47,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 1. **Two Supabase Free projects:** production, and a separate preview project with test data only (06 §4). Both on the new API keys (publishable key; **no secret key is created or copied anywhere**, D6).
 2. **Custom SMTP** (open item O3): pick a transactional provider; a sending domain with SPF, DKIM and DMARC; link tracking off; set the Auth email limit to 30 per hour. Built-in Supabase mail reaches only team members, so real users cannot sign up without this.
 3. **Google OAuth client** (type Web) in a Google Cloud project the lead owns: consent screen with the real name and logo, brand verification started; the only authorized redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`. The Google client secret goes into the Supabase dashboard only.
-4. **Redirect URLs** (Auth → URL Configuration), production project: Site URL = `https://<prod>`; allow-list exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcards, no previews, no `localhost`. The preview project gets its own list.
+4. **Redirect URLs** (Auth → URL Configuration), production project: Site URL = `https://<prod>`; allow-list exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcards, no previews, no `localhost`, no query strings. The preview project gets its own list, and the Netlify deploy-preview, branch and local contexts point `SUPABASE_URL`, the publishable key and the CSP `connect-src` at the preview project only (03 §2–§3).
 5. **Supabase Auth settings** (06 §§5–10):
    - Confirm email **on**; email OTP expiry **900 s**.
    - Passwords: minimum **12** characters, lower + upper + digits; secure password change **on**; require current password **on**.
@@ -60,7 +60,8 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Exit test**
 - Sign up with an address that is **not** a project team member: the confirmation email arrives from the custom domain and passes SPF and DKIM.
-- A reset or OAuth request with a `redirectTo` outside the allow-list is sent to the Site URL, not to that address.
+- The production project's Redirect URLs list has exactly two entries. A reset or OAuth request with a `redirectTo` outside the allow-list (including a deploy-preview URL) is sent to the Site URL, not to that address.
+- A deploy preview's CSP `connect-src` names the preview project's host, not the production host.
 - Continue with Google completes on the preview project.
 - `netlify env:list` shows no `SUPABASE_SECRET_KEY` and no `sb_secret_` value; the four public values are the only ones with the Builds scope.
 - A docs-only commit does not build; a root `*.html` change does.
@@ -74,18 +75,24 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 **Owner:** Rowan (`supabase-integration-expert`) for the schema; Vera (`supabase-auth-engineer`) for `profiles`, the signup trigger and the role guard. Argus reviews every `security definer` function.
 
 **Tasks** (migrations in `supabase/migrations/`, tests in `supabase/tests/`; these paths are console-denied)
-1. `public.profiles` with `role`, the `private.handle_new_user()` trigger, column grants, the role guard trigger and the `private.role_changes` audit (03 §2, 06 §3).
+1. `public.profiles` (`role`, `display_name`, `locale`), the `private.handle_new_user()` trigger, column grants, the **role guard trigger** (`private.guard_role()`) and the **`private.role_changes` audit** (`private.log_role_change()`), exactly as 03 §2 (06 §3).
 2. `public.service_prices` (reference data, integer cents; `select` for `anon` and `authenticated` on active rows; no API writes).
-3. `public.properties` and `public.bookings` with RLS; **no insert, update or delete grant on `bookings` for `authenticated`**.
-4. RPCs: `public.quote_price(...)` (`security invoker`, `stable`), `public.create_booking(...)` and `public.attach_payment(...)` (`security definer`, 03 §5.3), `public.accept_job` and `public.start_job` (pro only), `public.keepalive()` (`security invoker`, returns 1, reads no table, `anon` may execute).
-5. The catch-all pgTAP test over `pg_proc` (06 §13 item 11).
+3. `public.pros`, `public.properties`, `public.bookings` and `public.reviews` with RLS. Every table starts with `revoke all ... from anon, authenticated` and gets back only the grants in 03 §2: `pros` public columns only (no client grant on `stripe_account_id` or `background_check_status`); **no insert, update or delete grant on `bookings` for `authenticated`**; the partial unique slot index; `bookings.payment_secured_at`.
+4. RPCs: `public.quote_price(...)` (`security invoker`, `stable`, `set search_path = ''`, at most 10 add-ons), `public.create_booking(...)` (`security definer`, with the caller lock, the 30-minute stale-hold release and the cap of 3 open unpaid bookings, 03 §5.3) and `public.attach_payment(...)`, `public.accept_job` and `public.start_job` (pro only), `public.keepalive()` (`security invoker`, `set search_path = ''`, returns 1, reads no table, only `anon` may execute).
+5. The catch-all pgTAP tests: over `pg_proc` (06 §13 item 11; every function in `public`, invoker or definer, has `search_path=''`), and over `information_schema.role_table_grants` (RLS on every table in `public` and `private`; `anon` holds no insert, update or delete grant on any `public` table).
 
 **Exit test**
 - `supabase db reset && supabase test db` is green locally.
-- pgTAP covers: sign-up with `{"role":"super_admin"}` metadata still gets `user`; a user cannot change `role` (`42501`); user A cannot read user B's profile; direct insert into `bookings` and `update bookings set price_cents` fail with `42501`; `create_booking` refuses another user's property and its price equals `quote_price` for the same inputs; `anon` cannot execute `create_booking`; the catch-all test passes with only `keepalive` callable by `anon`.
+- pgTAP covers:
+  - `profiles`: sign-up with `{"role":"super_admin"}` metadata still gets `user`; `display_name` is capped at 80 and an unknown `locale` becomes `en`; a user cannot change `role` (`42501`); user A cannot read user B's profile.
+  - Role guard and audit: a `security definer` test function that sets a role inside a request with JWT claims fails with `42501`; a role change from the SQL editor (no claims) writes one row to `private.role_changes`.
+  - Grants: `anon` can read `pros` public columns but `select stripe_account_id from pros` fails with `42501`; a pro cannot update `rating` or `active`.
+  - Bookings: direct insert into `bookings` and `update bookings set price_cents` fail with `42501`; `create_booking` refuses another user's property, and its price equals `quote_price` for the same inputs; `anon` cannot execute `create_booking`.
+  - **Booking limits (M4):** a fourth open unpaid booking fails with `open_booking_limit`; after the oldest unpaid booking's `created_at` is moved back 31 minutes, it becomes `expired` on the next `create_booking`, which then succeeds, including on the expired booking's slot; 11 add-ons fail with `invalid_input`.
+  - The catch-all tests pass, with only `keepalive` (and `quote_price`) executable by `anon`.
 - Supabase Security Advisor shows no warnings.
 
-**Blocked by:** spec Q1–Q3 (keep `host` reserved; `pro` granted by hand; host who is also a pro). The price table values (Marco, with Penny for fees and rounding). Without them, seed test values only.
+**Blocked by:** spec Q1–Q3 (keep `host` reserved; `pro` granted by hand; host who is also a pro). The price table values (Marco, with Penny for fees and rounding). Without them, seed test values only. The booking limits (3 open unpaid, 30 minutes) are build-ready defaults; Penny and Marco confirm the numbers, and the SQL tests stay the same shape.
 
 ---
 
@@ -95,14 +102,14 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Tasks**
 1. `src/auth/client.ts`: the only `createClient` call (PKCE, `detectSessionInUrl: false`). Lives in `src/auth/`, which the console cannot edit.
-2. Pages: sign up, log in, forgot, `/auth/callback` (code exchange, `replaceState`, `next` guard), `/auth/reset` (exchange, new password, `signOut({ scope: "others" })`), account (log out with `scope: "local"`; "log out of all devices" with `scope: "global"`).
+2. Pages: sign up, log in, forgot, `/auth/callback` (code exchange, `replaceState`, then `next` from `sessionStorage` through the same-origin guard; never from the URL), `/auth/reset` (exchange, new password, `signOut({ scope: "others" })`), account (log out with `scope: "local"`; "log out of all devices" with `scope: "global"`).
 3. The booking draft survives the sign-up detour (browser storage plus a draft id); the "email confirmed, please log in" fallback when the confirmation link opens in another browser or outside the installed iOS PWA.
 4. Turnstile widget on sign-up, log-in and forgot, with an EN/ES label.
 5. EN/ES strings for every message in spec §§4 and 6, with the neutral messages (sign-up with an existing email, forgot password, wrong email or password).
 
 **Exit test**
 - Playwright on iPhone, Pixel and desktop, in EN and ES, against the preview project (with a test mailbox), covers stories S1–S7: sign up → confirm → signed in as `user`; unconfirmed log-in shows the resend screen; wrong password shows the generic message; forgot → reset → old password fails and other devices are signed out; Google happy path and cancel; log out is local and Back shows no private data.
-- `/auth/callback?next=//evil.example` lands on Home.
+- `next` never appears in a redirect URL. `/auth/callback?next=//evil.example` ignores the query and lands on Home; a `sessionStorage` `next` of `//evil.example`, `/\evil.example` or `https://evil.example/x` also lands on Home; a valid `/book?draft=…` is honoured once and then cleared.
 - axe: no serious or critical violations; VoiceOver and TalkBack smoke test of sign-up and log-in.
 - The CI scan finds no secret patterns in `dist/`.
 
@@ -115,15 +122,15 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 **Owner:** Vera for `netlify/functions/_lib/guard.ts` (`requireUser`, `requireRole`). Nell for `_lib/http.ts` (error mapping), `_lib/ratelimit.ts` (Blobs counters) and function config. Lloyd reviews against 03 §§4–5.
 
 **Tasks**
-1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request, `aud`/`iss` checks, role read fresh, 401 vs 403, 503 on Auth outage.
+1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request; checks **in code** for `aud === 'authenticated'`, `iss === ${SUPABASE_URL}/auth/v1`, `role === 'authenticated'`, a UUID `sub` and `is_anonymous !== true` (plus `getUser()` matching `sub` on super_admin routes); role read fresh; 401 vs 403; 503 on an Auth outage **or any profile-query error**.
 2. `quote.ts`: public, Blobs throttle per hashed IP, calls `quote_price` as `anon`.
 3. `bookings-create.ts`: guard → Blobs limit → validate → `create_booking` RPC → (Stripe part left as a stub for phase 5). Production flag **off** until phase 5, unless Marco wants unpaid booking requests at launch.
 4. `keepalive.ts`: `@daily`, calls `public.keepalive()`.
 
 **Exit test** (Vitest, Supabase local, no real Stripe)
-- Guard: missing token → 401 `no_token`; tampered token → 401 `invalid_token`; expired → 401; token of a session deleted in `auth.sessions` → 401 on a `getUser` route; `user` on a `super_admin` route → 403; Auth unreachable → 503.
+- Guard: missing token → 401 `no_token`; tampered token → 401 `invalid_token`; expired → 401; a correctly signed token with `aud` ≠ `authenticated`, an `iss` from another project, `role: anon`, a non-UUID `sub` or `is_anonymous: true` → 401; token of a session deleted in `auth.sessions` → 401 on a `getUser` route; no profile row → 403; `user` on a `super_admin` route → 403; Auth unreachable → 503; the profile query returns an error → 503 (not 403, not success).
 - **Warm-instance test:** one process, two requests from two different users; each sees only its own role and rows.
-- `bookings-create` with a body that includes `price_cents` ignores it; the stored price equals `/api/quote` for the same property and service.
+- `bookings-create` with a body that includes `price_cents` ignores it; the stored price equals `/api/quote` for the same property and service. 11 add-ons → 400 `invalid_input` from the schema, before any RPC. A fourth open unpaid booking → 409 `open_booking_limit` (the RPC's error, mapped).
 - An RPC that touches 0 rows is returned as 404, not success.
 - Over the Blobs limit → 429 with `Retry-After`.
 
@@ -142,7 +149,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily token budget.
 - [ ] Netlify **rule 1** on `agent-chat` (10 per 60 s) and **rule 2** on the `console` router (30 per 60 s).
 - [ ] `_lib/paths.ts`: the canonical allow/deny lists from 04 §3.6 (with `src/auth/**` denied) + unit tests (traversal, `%2e`, backslashes, NUL, length, deny wins, ≤ 20 files, ≤ 200 KB).
-- [ ] `agent-chat.ts` (streaming, `max_tokens` 4,000), the `agent-job` action + `agent-job-background.ts` (HMAC trigger, 13-minute checkpoint, `max_tokens` 16,000), `job/:id`, `proposal/:id`.
+- [ ] `agent-chat.ts` (streaming, `max_tokens` 4,000), the `agent-job` action + `agent-job-background.ts` (trigger signed with HMAC over `jobId.ts`, `ts` at most 60 s old, runs only a `queued` job flipped once to `running` with a strongly consistent `onlyIfMatch` write; 13-minute checkpoint; `max_tokens` 16,000), `job/:id`, `proposal/:id`.
 - [ ] `approve/:id` (Git Data API, stale-base check, idempotency, audit), `reject/:id`, `logout`, `session`.
 - [ ] Three-layer kill switch: provider revoke, Blobs `console-flags`, `CONSOLE_ENABLED` + redeploy; each tested.
 - [ ] `/console` UI: Agents list, chat pane, job progress, escaped diff viewer with the risky-pattern flags (06 §16), Approve/Reject, the deploy and approval counters, EN/ES.
@@ -154,6 +161,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - Sixth approval in a day → 429 `approvals_exhausted`. Stale proposal → 409. Second approve of the same proposal → 409 `already_committed`.
 - A proposal touching `src/auth/client.ts`, `netlify/functions/x.ts`, `supabase/migrations/x.sql`, `docs/decisions.md` or `public/sw.js` is refused at save and at commit.
 - Kill switch: Blobs flag off → every console route 503 within seconds, without a deploy.
+- Background trigger: a bad signature, a `ts` older than 60 s, or a replay of a valid trigger for a job that is no longer `queued` → refused, and the job runs at most once.
 - Deploy previews: the console returns 503 (no console secrets there).
 
 **Blocked by:** O1 (TOTP for `super_admin`; if approved, add the `aal2` check and its test here). O4 (spend numbers). O6 (deny `docs/06-security.md`).
@@ -166,13 +174,14 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Tasks** (Penny designs the details; constraints from D6 and 03 §5.3)
 1. The Stripe step of `bookings-create`, using the amounts **returned by `create_booking`**, `metadata.booking_id`, and an idempotency key per booking.
-2. `public.apply_stripe_event(raw, sig)` (option B): signature verified in SQL with the secret from Vault, 300 s skew, each event id once, forward-only status changes, `metadata.booking_id` and amount checked against the booking.
+2. `public.apply_stripe_event(raw, sig)` (option B): `security definer`, `set search_path = ''`; raw body capped at 64 KB in the function (before the HMAC) and again in SQL; signature verified in SQL with the secret from Vault, 300 s skew, each event id once, forward-only status changes, `metadata.booking_id` and amount checked against the booking; sets `payment_secured_at`, and never revives an `expired` booking (it cancels or refunds that intent instead).
 3. Fee rules in SQL: rounding, the 7% booking fee with the $5 minimum, the 13% / 10% commission, the Plus 3% fee.
 4. Cancellation, completion and capture; pro onboarding (Account Link) and `stripe_account_id` written by a narrow RPC.
 5. The pre-visit hold (a scheduled data job) and any other scheduled data job, each with its own HMAC-checked RPC (O7).
 
 **Exit test**
-- pgTAP for `apply_stripe_event`: bad signature, timestamp older than 300 s, replayed event id, unknown intent, a disallowed status jump, mismatched `metadata.booking_id` or amount: all refused, no row changed.
+- pgTAP for `apply_stripe_event`: bad signature, timestamp older than 300 s, replayed event id, unknown intent, a disallowed status jump, mismatched `metadata.booking_id` or amount, a body over 64 KB, an event for an `expired` booking: all refused, no row changed.
+- Function test: a webhook body over 64 KB → 413 `payload_too_large` before any HMAC work.
 - Function tests with a mocked Stripe: amounts in the Stripe call equal the RPC's; retries reuse the idempotency key.
 - End-to-end in Stripe test mode on the preview project (manual, once): quote → book → hold → complete → capture.
 

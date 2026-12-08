@@ -166,7 +166,7 @@ Accessibility (Wren): check the widget with VoiceOver and TalkBack, and give it 
 
 What this means: one IP can try about **150 passwords every 5 minutes**, and Supabase does not lock accounts. That is why Turnstile on sign-in is a requirement, not a nice-to-have. Supabase's "forward the real user IP" feature needs a secret key, so it is not available under D6; it is also not needed, because sign-in now goes **directly from the browser** to Supabase.
 
-Verified in the Supabase Auth source: **`GET /auth/v1/user` (what `getUser()` calls) has no rate limit**; only `PUT /user` does. So calling `getUser()` from functions on admin requests does not eat into the sign-in bucket.
+The Supabase Auth source we read lists a rate limit on `PUT /user` but none on `GET /auth/v1/user` (what `getUser()` calls). That is not yet verified against the deployed Auth version, so **treat `GET /auth/v1/user` as rate limited until verified**: call `getUser()` only on admin requests, once per request, never in a loop.
 
 ### 9.2 Netlify's two code-based rules
 

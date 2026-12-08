@@ -66,110 +66,252 @@ flowchart LR
 - **Methods:** email + password (sign up, log in, log out, forgot with `resetPasswordForEmail`, reset with `updateUser`) and **Continue with Google** (`signInWithOAuth({ provider: 'google' })`, PKCE flow). Phone OTP comes later (it needs an SMS provider).
 - **Email confirmation is on.** A new account cannot sign in until the user confirms the email.
 - **Custom SMTP is required.** The default Supabase SMTP sends only to project team members, so real users would never get confirmation or reset emails. Set up a transactional provider before launch. Leaked-password protection is Pro plan only.
-- **Redirect URL allow-list** (Auth, URL configuration): the production URL and the deploy-preview pattern `https://deploy-preview-*--<site>.netlify.app`. Set the Site URL to production. Keep the list exact; no bare wildcards.
+- **Redirect URL allow-list** (Auth → URL Configuration) on the **production** project (06 §4, finding F1):
+  - Site URL: `https://<prod>`.
+  - Redirect URLs, exactly two entries: `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcard, no query string, nothing else.
+  - Deploy previews and local development never point at the production project. They use the **separate preview Supabase project** (test data only), which has its own redirect list. Netlify's deploy-preview and branch contexts set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to that project, and their CSP `connect-src` names that project's host (§3, the `netlify.toml` notes).
+  - Redirect URLs carry no `next` or other data. Where to go after sign-in is kept in `sessionStorage` (§5.1).
 - **Roles** live in `public.profiles.role` and are never read from `user_metadata` (users can edit it). Only the project lead sets a role, in the Supabase dashboard SQL editor, never through the API.
 
 ### Core schema (first draft)
 
+The `profiles` table, its grants and the signup trigger match `knowledge/supabase-auth-engineer/examples/01-profiles-auth.sql` exactly. On 2026-12-08, all the SQL in this section (tables, grants, policies, triggers) was run against Postgres 16 with that folder's Supabase shim, and 29 plain-SQL checks passed. They cover the cases in the test block below, plus the `pros` column grants, the `properties` ownership checks and the slot index. pgTAP itself was not run, because it is not installed here.
+
 ```sql
 -- role: user | pro | host | super_admin. Granted only by the lead (dashboard SQL editor).
 create table public.profiles (
-  id uuid primary key references auth.users on delete cascade,
-  role text not null default 'user' check (role in ('user','pro','host','super_admin')),
-  full_name text,
-  phone text,
-  preferred_lang text default 'en' check (preferred_lang in ('en','es')),
+  id           uuid primary key references auth.users (id) on delete cascade,
+  role         text not null default 'user' check (role in ('user', 'pro', 'host', 'super_admin')),
+  display_name text check (char_length(display_name) <= 80),
+  locale       text not null default 'en' check (locale in ('en', 'es')),
+  created_at   timestamptz not null default now()
+);
+-- No phone column: it is added by the feature that needs it (SMS sign-in or job alerts), with its own review.
+
+create table public.pros (
+  id                      uuid primary key references public.profiles (id) on delete cascade,
+  bio                     text check (char_length(bio) <= 2000),
+  service_zips            text[] not null default '{}' check (cardinality(service_zips) <= 50),
+  hourly_floor_cents      int check (hourly_floor_cents >= 0),
+  rating                  numeric(3,2) not null default 0,                 -- trust: no client write grant
+  background_check_status text not null default 'pending'
+    check (background_check_status in ('pending', 'passed', 'failed')),     -- trust: no client grant at all
+  stripe_account_id       text,                                            -- trust: no client grant at all
+  active                  boolean not null default false,                  -- trust: set by the lead or a super_admin RPC
+  created_at              timestamptz not null default now()
+);
+
+-- Reference prices (03 §5.3). The column shape is a placeholder: Marco and Penny own the pricing model.
+create table public.service_prices (
+  code        text primary key check (code ~ '^[a-z0-9_]{1,40}$'),
+  kind        text not null check (kind in ('service', 'addon')),
+  price_cents int  not null check (price_cents >= 0),
+  active      boolean not null default true,
+  created_at  timestamptz not null default now()
+);
+
+create table public.properties (
+  id           uuid primary key default gen_random_uuid(),
+  owner_id     uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  kind         text check (kind in ('home', 'str', 'rental', 'investment')),
+  address_line text, zip text, beds int, baths numeric, sq_ft int,
+  ical_url     text,
+  access_notes text,           -- the assigned pro reads it only through an RPC in the job window, never by a grant
+  created_at   timestamptz not null default now()
+);
+
+create table public.bookings (
+  id                    uuid primary key default gen_random_uuid(),
+  customer_id           uuid not null references public.profiles (id),
+  pro_id                uuid references public.pros (id),
+  property_id           uuid not null references public.properties (id),
+  service               text not null references public.service_prices (code),
+  addons                text[] not null default '{}' check (cardinality(addons) <= 10),
+  scheduled_at          timestamptz not null,
+  status                text not null default 'requested'
+    check (status in ('requested', 'accepted', 'in_progress', 'completed', 'cancelled', 'disputed', 'expired')),
+  price_cents           int not null check (price_cents >= 0),        -- money: set only by create_booking
+  booking_fee_cents     int not null check (booking_fee_cents >= 0),
+  commission_cents      int not null check (commission_cents >= 0),
+  stripe_payment_intent text,
+  payment_secured_at    timestamptz,  -- set only by apply_stripe_event (Penny); null = unpaid (§5.3 limits)
+  created_at            timestamptz not null default now()
+);
+
+create table public.reviews (
+  booking_id uuid primary key references public.bookings (id),
+  rating     int not null check (rating between 1 and 5),
+  body       text check (char_length(body) <= 2000),
   created_at timestamptz not null default now()
 );
-create table public.pros (
-  id uuid primary key references public.profiles on delete cascade,
-  bio text, service_zips text[], hourly_floor_cents int, rating numeric default 0,
-  background_check_status text default 'pending', stripe_account_id text,  -- protected: written only by security definer RPCs
-  active boolean default false
-);
-create table public.properties (
-  id uuid primary key default gen_random_uuid(),
-  owner_id uuid not null references public.profiles on delete cascade,
-  kind text check (kind in ('home','str','rental','investment')),
-  address_line text, zip text, beds int, baths numeric, sq_ft int,
-  ical_url text, access_notes text  -- access_notes visible to the assigned pro only (via a view or function)
-);
-create table public.bookings (
-  id uuid primary key default gen_random_uuid(),
-  customer_id uuid not null references public.profiles,
-  pro_id uuid references public.pros,
-  property_id uuid not null references public.properties,
-  service text not null, scheduled_at timestamptz not null,
-  status text not null default 'requested'
-    check (status in ('requested','accepted','in_progress','completed','cancelled','disputed')),
-  price_cents int not null, booking_fee_cents int not null, commission_cents int not null,  -- protected: set by a security definer RPC
-  stripe_payment_intent text, created_at timestamptz default now()
-);
-create table public.reviews (
-  booking_id uuid primary key references public.bookings,
-  rating int check (rating between 1 and 5), body text, created_at timestamptz default now()
-);
 
-alter table public.profiles   enable row level security;
-alter table public.pros       enable row level security;
-alter table public.properties enable row level security;
-alter table public.bookings   enable row level security;
-alter table public.reviews    enable row level security;
+create index on public.properties (owner_id);
+create index on public.bookings (customer_id);
+create index on public.bookings (pro_id);
+create index on public.bookings (property_id);
+-- One live booking per property and time. Cancelled and expired rows release the slot (§5.3).
+create unique index bookings_one_live_booking_per_slot on public.bookings (property_id, scheduled_at)
+  where status not in ('cancelled', 'expired');
+
+alter table public.profiles       enable row level security;
+alter table public.pros           enable row level security;
+alter table public.service_prices enable row level security;
+alter table public.properties     enable row level security;
+alter table public.bookings       enable row level security;
+alter table public.reviews        enable row level security;
 ```
 
-#### Signup trigger (creates the profile)
-The only function in a non-exposed schema. It inserts the `id` and nothing else, so `role` always comes from the column default (`'user'`). It never reads `raw_user_meta_data`, which the user controls.
+#### Grants: revoke everything, then grant only what is needed
+Supabase grants every privilege on new `public` tables to `anon` and `authenticated` by default. RLS is then the only wall, and a policy written for one action can silently open another. So **every table starts with `revoke all`**, and the grants below are the complete list. Postgres checks grants before RLS, so a missing grant is a hard `42501`, whatever the policies say.
 
 ```sql
-create schema private;
+revoke all on public.profiles, public.pros, public.service_prices,
+              public.properties, public.bookings, public.reviews
+  from anon, authenticated;
+
+-- profiles: read own row; edit two harmless columns. No insert (the trigger creates rows), no delete
+-- (cascade from auth.users), and never role.
+grant select on public.profiles to authenticated;
+grant update (display_name, locale) on public.profiles to authenticated;
+
+-- pros: the public sees the public columns only. stripe_account_id and background_check_status have no client
+-- grant at all, so `select *` fails (42501): clients name the columns. A pro reads their own private fields
+-- through a narrow RPC (Penny, Rowan). A pro edits bio and service area; rating, active and money columns
+-- change only through RPCs.
+grant select (id, bio, service_zips, hourly_floor_cents, rating, active) on public.pros to anon, authenticated;
+grant update (bio, service_zips) on public.pros to authenticated;
+
+-- service_prices: public reference data; written only by migrations.
+grant select on public.service_prices to anon, authenticated;
+
+-- properties: the owner manages their own rows; owner_id is set by default and never updated.
+grant select, insert, delete on public.properties to authenticated;
+grant update (kind, address_line, zip, beds, baths, sq_ft, ical_url, access_notes) on public.properties to authenticated;
+
+-- bookings: read only. Created and moved between statuses only by security definer RPCs (§5.3).
+grant select on public.bookings to authenticated;
+
+-- reviews: read only. Written by a future submit_review RPC that also updates pros.rating (Rowan).
+grant select on public.reviews to authenticated;
+```
+
+#### Policies (one per action and role)
+```sql
+create policy "profiles: read own row" on public.profiles
+  for select to authenticated using (id = (select auth.uid()));
+create policy "profiles: update own row" on public.profiles
+  for update to authenticated
+  using (id = (select auth.uid())) with check (id = (select auth.uid()));
+
+create policy "pros: public reads active pros" on public.pros
+  for select to anon, authenticated using (active);
+create policy "pros: a pro reads own row" on public.pros
+  for select to authenticated using (id = (select auth.uid()));
+create policy "pros: a pro updates own row" on public.pros
+  for update to authenticated
+  using (id = (select auth.uid())) with check (id = (select auth.uid()));
+
+create policy "service_prices: read active rows" on public.service_prices
+  for select to anon, authenticated using (active);
+
+create policy "properties: owner reads" on public.properties
+  for select to authenticated using (owner_id = (select auth.uid()));
+create policy "properties: owner inserts" on public.properties
+  for insert to authenticated with check (owner_id = (select auth.uid()));
+create policy "properties: owner updates" on public.properties
+  for update to authenticated
+  using (owner_id = (select auth.uid())) with check (owner_id = (select auth.uid()));
+create policy "properties: owner deletes" on public.properties
+  for delete to authenticated using (owner_id = (select auth.uid()));
+
+create policy "bookings: parties read" on public.bookings
+  for select to authenticated using ((select auth.uid()) in (customer_id, pro_id));
+
+create policy "reviews: booking parties read" on public.reviews
+  for select to authenticated using (exists (
+    select 1 from public.bookings b
+    where b.id = booking_id and (select auth.uid()) in (b.customer_id, b.pro_id)));
+```
+
+Public review display (for example, on a pro's page) is not designed yet. When it is, it uses a `security_invoker` view or an RPC that exposes only `pro_id`, `rating`, `body` and `created_at`, never a wider grant on `reviews` or `bookings` (Rowan, Marco).
+
+**Removed:** the earlier "update own profile" policy with a table-wide update grant. It let any user set their own `role` (rated Critical by Argus). The `full_name`, `phone` and `preferred_lang` columns are gone too (Argus ruling 2): `display_name` and `locale` replace them, and phone waits for a feature that needs it. Also removed: the `for all` policy on `properties`, now one policy per action, and the default grants on `pros`, which exposed `stripe_account_id` to `anon` (finding M2).
+
+#### Signup trigger (creates the profile)
+`private.handle_new_user()` is one of the **trigger-only functions** in the non-exposed `private` schema (D6, clarified). The others are the role guard and the role audit below. The trigger:
+- inserts the `id`;
+- copies a `display_name` from `full_name` or `name` in the metadata, cut to 80 characters (empty becomes `null`);
+- sets `locale` to `'es'` only if the metadata says exactly `'es'`, otherwise `'en'`;
+- **never copies a role.** `role` always comes from the column default (`'user'`), whatever `raw_user_meta_data` or `raw_app_meta_data` say. Users control their metadata.
+
+```sql
+create schema private;   -- NOT in the API's exposed schemas
 revoke all on schema private from public, anon, authenticated;
 
 create function private.handle_new_user() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
-  insert into public.profiles (id) values (new.id);
+  insert into public.profiles (id, display_name, locale)
+  values (
+    new.id,
+    nullif(left(coalesce(new.raw_user_meta_data ->> 'full_name', new.raw_user_meta_data ->> 'name', ''), 80), ''),
+    case when new.raw_user_meta_data ->> 'locale' = 'es' then 'es' else 'en' end
+  );
   return new;
 end $$;
 revoke all on function private.handle_new_user() from public, anon, authenticated;
 
-create trigger on_auth_user_created after insert on auth.users
+create trigger on_auth_user_created
+  after insert on auth.users
   for each row execute function private.handle_new_user();
 ```
 
-#### `profiles`: grants and RLS
-Supabase grants new `public` tables to `anon` and `authenticated` by default, so strip that first and add back only what is needed.
+#### Role guard trigger and `private.role_changes` audit (06 §3)
+These are layer 2 of the three role protections in 06 §3. They ship in **phase 1** of [07-build-plan.md](07-build-plan.md), in the same migration as `profiles`.
+- **Guard:** a role change (or an insert with a role other than `user`) is refused while the request carries JWT claims. API requests (PostgREST, Realtime, Storage) always carry claims; the dashboard SQL editor does not. This also stops a future `security definer` function that sets a role by mistake, because the function still runs inside the caller's request.
+- **Audit:** every real role change writes one row to `private.role_changes`. Only the lead can read it, in the SQL editor.
 
 ```sql
-revoke all on public.profiles from anon, authenticated;
-grant select on public.profiles to authenticated;
-grant update (full_name, phone, preferred_lang) on public.profiles to authenticated;  -- never role
-revoke insert, delete on public.profiles from anon, authenticated;  -- rows come from the trigger and cascade from auth.users
+create table private.role_changes (
+  id         bigint generated always as identity primary key,
+  user_id    uuid not null,                        -- no foreign key: the history outlives a deleted user
+  old_role   text,
+  new_role   text not null,
+  changed_by text not null default session_user,   -- 'postgres' from the SQL editor
+  changed_at timestamptz not null default now()
+);
+alter table private.role_changes enable row level security;   -- no policies: only the owner reads it
+revoke all on private.role_changes from public, anon, authenticated;
 
-create policy "profiles_select_own" on public.profiles
-  for select to authenticated using ((select auth.uid()) = id);
-create policy "profiles_update_own" on public.profiles
-  for update to authenticated
-  using ((select auth.uid()) = id) with check ((select auth.uid()) = id);
-```
+create function private.guard_role() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if coalesce(current_setting('request.jwt.claims', true), '') <> ''
+     and ((tg_op = 'INSERT' and new.role <> 'user')
+       or (tg_op = 'UPDATE' and new.role is distinct from old.role)) then
+    raise exception 'role_change_forbidden' using errcode = '42501';
+  end if;
+  return new;
+end $$;
 
-**Removed:** the earlier "update own profile" policy with a table-wide update grant. It let any user set their own `role` (rated Critical by Argus). The column-level grant above is what protects `role`; the policy only limits which row can be edited.
+create function private.log_role_change() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into private.role_changes (user_id, old_role, new_role) values (new.id, old.role, new.role);
+  return null;
+end $$;
+revoke all on function private.guard_role(), private.log_role_change() from public, anon, authenticated;
 
-#### Other tables (examples)
-```sql
-create policy "public active pros" on public.pros
-  for select to anon, authenticated using (active);
-
-create policy "owner manages properties" on public.properties
-  for all to authenticated using ((select auth.uid()) = owner_id) with check ((select auth.uid()) = owner_id);
-
-create policy "parties read bookings" on public.bookings
-  for select to authenticated using ((select auth.uid()) in (customer_id, pro_id));
--- No insert/update policy for bookings: they are created and moved between statuses
--- only through security definer RPCs, so prices and statuses cannot be forged.
+create trigger profiles_guard_role
+  before insert or update on public.profiles
+  for each row execute function private.guard_role();
+create trigger profiles_audit_role
+  after update of role on public.profiles
+  for each row when (old.role is distinct from new.role) execute function private.log_role_change();
 ```
 
 **Guidelines:**
-- Columns with money or trust signals (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`, `role`) are written **only** by `security definer` RPCs (or, for `role`, by the lead in the dashboard). No client policy or column grant covers them (D6).
+- Columns with money or trust signals (`price_cents`, `booking_fee_cents`, `commission_cents`, `status`, `payment_secured_at`, `rating`, `active`, `background_check_status`, `stripe_account_id`, `role`) are written **only** by `security definer` RPCs (or, for `role`, by the lead in the dashboard). No client policy or column grant covers them (D6).
 - Every such RPC: `revoke execute ... from public, anon`; check `auth.uid()` and the caller's role inside; `set search_path = ''`; schema-qualify every name. Functions call it with the caller's own token.
 - Wrap `auth.uid()` in `select` inside policies (better performance), and index columns used in policies.
 - Write RLS tests (see [05-testing-accessibility.md](05-testing-accessibility.md)).
@@ -180,25 +322,33 @@ Run as each role with `set local role` plus `set local request.jwt.claims`. The 
 
 ```sql
 begin;
-select plan(8);
+select plan(14);
 -- fixtures: two users; the trigger creates their profiles
 insert into auth.users (id, raw_user_meta_data) values
-  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '{"role":"super_admin"}'),  -- hostile metadata
-  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '{}');
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '{"role":"super_admin","full_name":"Mallory","locale":"es"}'),  -- hostile metadata
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', jsonb_build_object('name', repeat('x', 200), 'locale', 'pt'));
 
 select is((select role from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
   'user', 'trigger creates the row with role user and ignores metadata role');
+select is((select locale from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+  'es', 'trigger copies a whitelisted locale');
+select is((select char_length(display_name) from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),
+  80, 'trigger caps display_name at 80 characters');
+select is((select locale from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'),
+  'en', 'an unknown locale falls back to en');
 
 set local role authenticated;
-set local request.jwt.claims = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}';
+set local request.jwt.claims = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
 select is((select count(*) from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), 1::bigint,
   'a user reads their own row');
 select is((select count(*) from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'), 0::bigint,
   'a user cannot read another user''s row');
-select lives_ok($$update public.profiles set full_name = 'Ana' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
-  'a user can edit their own name');
+select lives_ok($$update public.profiles set display_name = 'Ana', locale = 'es' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
+  'a user can edit their own display_name and locale');
+select throws_ok($$update public.profiles set display_name = repeat('y', 81)$$,
+  '23514', null, 'display_name over 80 characters is refused');
 select throws_ok($$update public.profiles set role = 'super_admin' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
-  '42501', null, 'a user cannot change their role (permission denied)');
+  '42501', null, 'a user cannot change their role (no column grant)');
 select throws_ok($$delete from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
   '42501', null, 'a user cannot delete their profile');
 reset role;
@@ -207,6 +357,23 @@ select throws_ok($$select * from public.profiles$$, '42501', null, 'anon has no 
 reset role;
 select is((select role from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
   'user', 'role is still user after the attempts');
+
+-- Layer 2: the guard trigger stops a careless security definer function called inside an API request.
+create function public.test_oops_set_role(r text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin update public.profiles set role = r where id = auth.uid(); end $$;
+grant execute on function public.test_oops_set_role(text) to authenticated;
+set local role authenticated;
+select throws_ok($$select public.test_oops_set_role('super_admin')$$,
+  '42501', null, 'the guard trigger blocks a role change made through an RPC');
+reset role;
+set local request.jwt.claims = '';   -- the SQL editor: no claims
+
+-- The lead's change in the SQL editor is allowed and audited.
+update public.profiles set role = 'pro' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+select is((select count(*) from private.role_changes
+           where user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' and old_role = 'user' and new_role = 'pro'),
+  1::bigint, 'a role change from the SQL editor writes one audit row');
 select * from finish();
 rollback;
 ```
@@ -234,7 +401,7 @@ Use the modern function signature: `export default async (req: Request, context:
 
 Names come from [`.env.example`](../.env.example), which lists names only. Values are set in the Netlify UI or CLI, never in `netlify.toml`, the repo or the bundle.
 
-**Forbidden (D6): `SUPABASE_SECRET_KEY`, or any other Supabase key that bypasses RLS.** It must not exist in Netlify, the repo, CI or a developer's `.env`. The CI secret scan fails the build if a Supabase secret-key pattern (`sb_secret_`) appears anywhere.
+**Forbidden (D6): `SUPABASE_SECRET_KEY`, or any other Supabase key that bypasses RLS.** It must not exist in Netlify, the repo, CI or a developer's `.env`. The CI secret scan (§4) fails on any secret-key value anywhere, and on that variable name outside the paths that only forbid it.
 
 | Name | Reaches the browser? | Netlify scopes | Contexts | Secret |
 |---|---|---|---|---|
@@ -258,7 +425,7 @@ Not in `.env.example` yet: `JOB_DB_SECRET` (06 §11.3). It is added only when th
 - The build exposes **exactly four** values to the browser bundle: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `STRIPE_PUBLISHABLE_KEY`, `VAPID_PUBLIC_KEY`. All four are public by design: Stripe.js needs the publishable key, and `PushManager.subscribe()` needs the VAPID public key.
 - Mechanism: `vite.config.*` reads those four names **by name** and inlines them with `define`. Do not use a `VITE_` prefix or `envPrefix`, which would expose any future variable that happens to match the prefix. A new browser value needs a change to this list, which is a denied path for the Agent Console, plus an Argus review.
 - Why not a `/api/config` function: inlining costs nothing per request; a function would spend invocations on every page load.
-- Defence in depth: CI fails if `dist/` contains `sb_secret_`, `sk_live_`, `sk_test_`, `rk_live_`, `whsec_`, `sk-ant-`, `github_pat_` or `ghp_` (QA owns the scan). Secrets never get the **Builds** scope, so the build cannot read them even by mistake.
+- Defence in depth: the CI secret scan (§4) covers `dist/` as well as the repository. Secrets never get the **Builds** scope, so the build cannot read them even by mistake.
 
 ### Netlify Blobs [N7]
 - A key-value store you can use from functions with no setup: `getStore(name)`. Objects can be up to 5 GB and keys up to 600 bytes.
@@ -315,7 +482,7 @@ Not in `.env.example` yet: `JOB_DB_SECRET` (06 §11.3). It is added only when th
     # tighter CSP for the console: no Stripe, no Turnstile, frame-src 'none' (06 §10); Nell writes it
 ```
 
-The preview context points `connect-src` at the preview Supabase project. Nell decides how (a per-context `_headers` generated at build time, or a placeholder replaced in the build).
+**CSP per context.** Each context's `connect-src` and `img-src` name exactly **one** Supabase host, the project that context uses. Production names the production project. The deploy-preview, branch-deploy and local (`netlify dev`) contexts name the **preview** project, whose URL and publishable key are set for those contexts (§2, Auth). Never list both hosts, and never use `*.supabase.co`. Nell decides the mechanism: a per-context `_headers` file generated at build time, or a placeholder replaced in the build.
 
 ## 4. Repository layout and function inventory
 
@@ -347,19 +514,47 @@ The preview context points `connect-src` at the preview Supabase project. Nell d
 └── docs/
 ```
 
+### CI secret scan
+
+Owner: `qa-engineer` (Tessa) builds it; `security-expert` (Argus) signs off on the patterns. It runs on every push, over **every tracked file** in the repository and over the built `dist/`. It has two rules.
+
+**Rule 1: secret value shapes, everywhere, with no path exceptions.** The build fails if any file, including docs, agent files and knowledge, contains:
+
+| Shape | What it is |
+|---|---|
+| `sb_secret_` followed by key characters | Supabase secret key (forbidden by D6) |
+| `sk-ant-` | Anthropic API key |
+| `github_pat_`, `ghp_` | GitHub tokens |
+| `sk_live_`, `sk_test_`, `rk_live_` | Stripe secret and restricted keys |
+| `whsec_` | Stripe webhook signing secret |
+| `-----BEGIN ... PRIVATE KEY-----` | PEM private key |
+| JWT-like: three base64url parts, the first two starting with `eyJ` | Supabase legacy keys, access tokens, any signed token |
+
+- Each pattern requires the prefix **followed by key characters** (for example `sk_live_[A-Za-z0-9]{16,}`), so docs that name the bare prefix, as this one does, do not trip it. QA sets the exact lengths.
+- A test that needs a JWT-shaped value builds it at run time (for example, by signing a throwaway token in the test). It never commits one.
+
+**Rule 2: the forbidden variable name.** The build fails on the bare name `SUPABASE_SECRET_KEY` (and `SUPABASE_SERVICE_ROLE_KEY`) **outside this allow-list**, where the name appears only to forbid it:
+- `docs/**`
+- `.claude/**`
+- `knowledge/**`
+- `CLAUDE.md`
+- comment lines (starting with `#`) in `.env.example`
+
+Application code and tests under `src/`, `netlify/`, `tests/` or `scripts/` are **not** on the list. A runtime check that refuses to start when such a key is present (like `readConfig` in `knowledge/supabase-auth-engineer/examples/02-function-guard.mjs`) matches the name with a pattern, for example `/^SUPABASE_(SECRET|SERVICE_ROLE)/`, so it does not need the literal name.
+
 ### Function inventory
 
 Every route runs the guard in §5.2 unless the **Auth** column says otherwise. Bodies are JSON and validated with a schema before use. Money is integer cents.
 
 | Route | File (type) | Auth | Rate limit | Request | Success response |
 |---|---|---|---|---|---|
-| `POST /api/quote` | `quote.ts` (sync) | **None (public).** No sign-in (spec §3.1) | Blobs `rate-limits`: 20 per 10 min and 200 per day per hashed IP | `{ service, zip, beds, baths, addons: string[] }` | `200 { price_cents, booking_fee_cents, total_cents, currency: "usd", price_version }` |
-| `POST /api/bookings-create` | `bookings-create.ts` (sync) | `requireUser` (getClaims) | Blobs: 10 per hour per user | `{ property_id, service, scheduled_at, addons: string[], draft_id }` | `201 { booking_id, status: "requested", price_cents, booking_fee_cents, total_cents, stripe: {...} }` (the Stripe part is Penny's) |
+| `POST /api/quote` | `quote.ts` (sync) | **None (public).** No sign-in (spec §3.1) | Blobs `rate-limits`: 20 per 10 min and 200 per day per hashed IP | `{ service, zip, beds, baths, addons: string[] }`, with at most **10** unique add-on codes | `200 { price_cents, booking_fee_cents, total_cents, currency: "usd", price_version }` |
+| `POST /api/bookings-create` | `bookings-create.ts` (sync) | `requireUser` (getClaims) | Blobs: 10 per hour per user. **SQL:** at most 3 open unpaid bookings per user (§5.3) | `{ property_id, service, scheduled_at, addons: string[], draft_id }`, with at most **10** unique add-on codes | `201 { booking_id, status: "requested", price_cents, booking_fee_cents, total_cents, stripe: {...} }` (the Stripe part is Penny's) |
 | `POST /api/bookings-cancel` | `bookings-cancel.ts` (sync) | `requireUser` (getClaims) | Blobs: 10 per hour per user | `{ booking_id }` | `200 { booking_id, status: "cancelled", charge_cents }` (Penny) |
-| `POST /api/stripe-webhook` | `stripe-webhook.ts` (sync) | **Exception:** Stripe signature (§5.5) | None (Stripe is the caller) | Raw body + `Stripe-Signature` | `200 { received: true }` |
+| `POST /api/stripe-webhook` | `stripe-webhook.ts` (sync) | **Exception:** Stripe signature (§5.5) | None (Stripe is the caller) | Raw body, **at most 64 KB** (checked before any HMAC work; larger → `413 payload_too_large`), + `Stripe-Signature` | `200 { received: true }` |
 | `POST /api/agent-chat` | `agent-chat.ts` (streaming) | `requireUser` (**getUser**) + `requireRole('super_admin')` + console cookie + CSRF | **Netlify rule 1: 10 per 60 s** per IP+domain; Blobs: 30 per hour per user, daily token budget | `{ agent, messages[] }` | `200` `text/event-stream`: `data: {"text":...}` … `data: {"done":true,"stop_reason":...}` |
 | `/api/console/:action` and `/api/console/:action/:id` | `console.ts` (sync router) | `requireUser` (**getUser**) + `requireRole('super_admin')` + console cookie (except `login`) + CSRF on POST | **Netlify rule 2: 30 per 60 s** per IP+domain; Blobs counters per action (below) | See the console actions table | See below |
-| (internal) `agent-job-background` | `agent-job-background.ts` (background) | **Exception:** HMAC `x-job-sig` = HMAC(`JOB_SIGNING_SECRET`, jobId), only `console.ts` can mint it after its own guard | n/a | `{ jobId }` | `202` (progress in Blobs `agent-jobs`) |
+| (internal) `agent-job-background` | `agent-job-background.ts` (background) | **Exception:** signed trigger that only `console.ts` can mint, after its own full guard: headers `x-job-ts` (Unix seconds) and `x-job-sig` = hex HMAC-SHA256(`JOB_SIGNING_SECRET`, `` `${jobId}.${ts}` ``). The background function: (1) recomputes the HMAC and compares in constant time (`timingSafeEqual`); (2) rejects a `ts` more than **60 s** old, or more than 5 s in the future; (3) reads the job from Blobs `agent-jobs` with `consistency: "strong"` and runs it **only if `status` is `queued`**; (4) flips it to `running` **once**, with a strongly consistent conditional write (`onlyIfMatch` with the ETag it just read). If the write loses the race, it stops. So a replayed or duplicated trigger never runs a job twice | n/a | `{ jobId }` | `202` (progress in Blobs `agent-jobs`) |
 | (scheduled `@daily`) | `keepalive.ts` (scheduled) | **Exception:** no user; calls `public.keepalive()` as `anon` (§5.5) | n/a | none | logs ok / fail only |
 
 Planned for the payments phase (Penny designs): pro onboarding (Stripe Account Link), capture after completion, the pre-visit hold. Status changes that need **no** third-party call (pro accepts, pro starts the job) are plain RPC calls from the browser (`accept_job`, `start_job`); they need no function.
@@ -386,7 +581,8 @@ Planned for the payments phase (Penny designs): pro onboarding (Stripe Account L
 | 401 | `no_token`, `invalid_token`, `console_session_required` (+ `WWW-Authenticate: Bearer`) | Refresh the session once and retry once; then sign in (or console login) again |
 | 403 | `forbidden`, `csrf_failed` | Do not retry. Show "You don't have access" (EN/ES) |
 | 404 | `not_found` (also returned when RLS hides the row: an RPC or `PATCH` touching 0 rows is not success) | Show not found |
-| 409 | `invalid_transition`, `slot_unavailable`, `stale_proposal`, `already_committed` | Reload state |
+| 409 | `invalid_transition`, `slot_unavailable`, `open_booking_limit`, `stale_proposal`, `already_committed` | Reload state; for `open_booking_limit`, show "Finish or cancel a pending booking first" (EN/ES) |
+| 413 | `payload_too_large` (Stripe webhook body over 64 KB) | n/a (Stripe is the caller; the function logs it) |
 | 422 | `zip_not_served`, `service_unavailable` | Explain (EN/ES) |
 | 429 | `rate_limited`, `approvals_exhausted`, `deploy_budget_blocked` (+ `Retry-After`) | Wait |
 | 503 | `disabled` (kill switch), `auth_unavailable` (Supabase Auth unreachable: fail closed) | Show "temporarily unavailable" |
@@ -419,7 +615,7 @@ sequenceDiagram
   A-->>B: email link → Auth verifies → 302 /auth/callback?code=…
   B->>A: exchangeCodeForSession(code), then history.replaceState
   Note over B,G: Continue with Google (PKCE)
-  B->>A: signInWithOAuth({provider:'google', redirectTo:/auth/callback?next=…})
+  B->>A: signInWithOAuth({provider:'google', redirectTo:/auth/callback})
   A->>G: consent
   G-->>A: callback (Supabase URL only)
   A-->>B: 302 /auth/callback?code=…
@@ -431,11 +627,11 @@ sequenceDiagram
 
 | Flow | Browser call | Where it lands | Rules |
 |---|---|---|---|
-| **Sign up** | `signUp({ email, password, options: { emailRedirectTo: origin + "/auth/callback?next=…", captchaToken, data: { locale } } })` | "Check your email" screen; `session` is `null` | Never put a role in `data`; the trigger ignores it. Same screen for an existing email (no enumeration). Password: 12+ characters with lower, upper and digit (06 §5). Turnstile token required |
+| **Sign up** | `signUp({ email, password, options: { emailRedirectTo: origin + "/auth/callback", captchaToken, data: { locale } } })` | "Check your email" screen; `session` is `null` | Never put a role in `data`; the trigger ignores it. Same screen for an existing email (no enumeration). Password: 12+ characters with lower, upper and digit (06 §5). Turnstile token required |
 | **Confirm email** | The link goes through Supabase's verify step, then to `/auth/callback?code=…`; the page calls `exchangeCodeForSession(code)` and removes the code with `history.replaceState` | `next` (validated) or Home | The email is confirmed **before** the redirect. If the exchange fails because the link was opened in another browser (or in Safari instead of the installed iOS PWA, which has separate storage), show "Your email is confirmed. Log in to continue" (EN/ES), not an error. Expired link: "This link has expired" + resend |
 | **Log in** | `signInWithPassword({ email, password, options: { captchaToken } })` | `next` or the role's home | One generic message for wrong email or password. `email_not_confirmed` → the S6 screen with "Send the confirmation again" (`resend`). Map 429 / `over_*_rate_limit` to calm EN/ES text |
-| **Google (PKCE)** | `signInWithOAuth({ provider: "google", options: { redirectTo: origin + "/auth/callback?next=…" } })`; no extra scopes | `/auth/callback` exchanges the code as above | Code is single-use, valid 5 minutes, same browser. `?error=access_denied` → "You cancelled…" (EN/ES). Linking to an existing email account is Supabase's automatic linking on verified emails only (06 §7) |
-| **`/auth/callback` `next` guard** | — | — | Accept `next` only if it is a same-origin path starting with a single `/` (not `//`, not `/\`); else Home. Prevents open redirects |
+| **Google (PKCE)** | `signInWithOAuth({ provider: "google", options: { redirectTo: origin + "/auth/callback" } })`; no extra scopes | `/auth/callback` exchanges the code as above | Code is single-use, valid 5 minutes, same browser. `?error=access_denied` → "You cancelled…" (EN/ES). Linking to an existing email account is Supabase's automatic linking on verified emails only (06 §7) |
+| **Where to go next** | Before sign-up, log-in or Google, the page stores `next` in `sessionStorage` (and app memory). Never in a URL | After the code exchange or log-in, the app reads `next`, then deletes it | **Same-origin guard:** accept `next` only if it is a path that starts with a single `/` (not `//`, not `/\`), and `new URL(next, location.origin).origin === location.origin`; otherwise go Home (or the booking draft). `/auth/callback` **ignores** any `next` query parameter. Redirect URLs never carry `next` or other data, because the production allow-list is exact (§2) and URLs leak into logs and history ([specs/auth-flow.md](specs/auth-flow.md)). `sessionStorage` does not survive a link opened in another browser; the confirm-email fallback then sends the user to log in, then Home or the draft |
 | **Forgot** | `resetPasswordForEmail(email, { redirectTo: origin + "/auth/reset", captchaToken })` | Neutral "If that email has an account, we sent a link" | Same message for unknown and Google-only accounts. Email link lifetime 900 s (06 §6) |
 | **Reset** | `/auth/reset?code=…` → `exchangeCodeForSession(code)` → `replaceState` → form → `updateUser({ password })` → `signOut({ scope: "others" })` | Signed in, success message | Same-browser rule as above; on failure offer "Send a new link". No third-party scripts on `/auth/*` except Turnstile; `Referrer-Policy: no-referrer` |
 | **Refresh** | supabase-js refreshes the access token itself (`autoRefreshToken`) | — | Before each `/api` call take the token from `getSession()` (refreshes when expired). On a `401 invalid_token` from a function, call `refreshSession()` **once** and retry **once**; then send the user to log in. Functions never refresh tokens. Refresh-token rotation and reuse detection stay on |
@@ -447,32 +643,68 @@ sequenceDiagram
 
 Owner of the code: `supabase-auth-engineer` (Vera) for `_lib/guard.ts`, `agent-console-engineer` (Linus) for the console additions. Shape (from 06 §11.2):
 
+The reference implementation of these checks, with tests, is `knowledge/supabase-auth-engineer/examples/02-function-guard.mjs` (`isAuthenticatedUser`, `requireSuperAdmin`). The TypeScript version must make **every** check below in code. None of them may be left as a comment.
+
 ```ts
-// netlify/functions/_lib/guard.ts — shape only
+// netlify/functions/_lib/guard.ts — shape; Vera owns the real file
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Verify = "claims" | "user";
+
 export async function requireUser(req: Request, verify: Verify): Promise<Caller> {
-  const token = bearer(req);                                   // only from Authorization: Bearer
+  const { url, key } = readConfig();   // throws if a secret/service-role key is set (D6); url without a trailing "/"
+  const token = bearer(req);                               // only from Authorization: Bearer
   if (!token) throw http(401, "no_token");
-  const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {   // NEW client per request
+  const sb = createClient(url, key, {                      // NEW client per request
     global: { headers: { Authorization: `Bearer ${token}` } },
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  const who = verify === "user" ? await sb.auth.getUser(token) : await sb.auth.getClaims(token);
-  if (isNetworkError(who.error)) throw http(503, "auth_unavailable");   // fail closed
-  if (who.error) throw http(401, "invalid_token");
-  // also assert aud = "authenticated" and iss = `${SUPABASE_URL}/auth/v1`
-  const { data } = await sb.from("profiles").select("role").eq("id", userId(who)).maybeSingle();
-  return { sb, userId: userId(who), role: data?.role ?? null };       // role read fresh, under RLS
+
+  // 1. Signature and expiry. getClaims verifies locally against the JWKS (ES256).
+  const { data: cd, error: ce } = await sb.auth.getClaims(token);
+  if (isNetworkError(ce)) throw http(503, "auth_unavailable");          // JWKS fetch failed: fail closed
+  if (ce || !cd?.claims) throw http(401, "invalid_token");
+  const c = cd.claims;
+
+  // 2. Identity checks, all required, for both modes.
+  if (c.aud !== "authenticated") throw http(401, "invalid_token");      // not an array, not another audience
+  if (c.iss !== `${url}/auth/v1`) throw http(401, "invalid_token");     // token from THIS project only (url has no trailing /)
+  if (c.role !== "authenticated") throw http(401, "invalid_token");     // not anon, not any other role
+  if (typeof c.sub !== "string" || !UUID.test(c.sub)) throw http(401, "invalid_token");
+  if (c.is_anonymous === true) throw http(401, "invalid_token");        // anonymous sign-ins are off; refuse anyway
+
+  // 3. super_admin routes: also ask Auth, which catches signed-out, deleted and banned users.
+  if (verify === "user") {
+    const { data: ud, error: ue } = await sb.auth.getUser(token);
+    if (isNetworkError(ue) || (ue && ue.status >= 500)) throw http(503, "auth_unavailable");
+    if (ue || !ud?.user) throw http(401, "invalid_token");
+    const u = ud.user;
+    if (u.id.toLowerCase() !== c.sub.toLowerCase() || u.aud !== "authenticated" || u.is_anonymous === true)
+      throw http(401, "invalid_token");
+  }
+
+  // 4. Role, read fresh under RLS as the caller. A failed query is NOT "no role".
+  const { data: rows, error: pe } = await sb.from("profiles").select("role").eq("id", c.sub);
+  if (pe || !Array.isArray(rows) || rows.length > 1) throw http(503, "auth_unavailable");
+  if (rows.length === 0) throw http(403, "forbidden");                  // no profile row: fail closed
+  if (typeof rows[0].role !== "string") throw http(503, "auth_unavailable");
+  return { sb, userId: c.sub, role: rows[0].role };
 }
+
 export function requireRole(caller: Caller, role: "super_admin" | "pro"): void {
-  if (caller.role !== role) throw http(403, "forbidden");               // no row → null → 403
+  if (caller.role !== role) throw http(403, "forbidden");
 }
 ```
+
+Status mapping, as a checklist for the tests:
+- Missing token: `401 no_token`.
+- Bad signature, expired, wrong `aud`, `iss`, `role`, a `sub` that is not a UUID, `is_anonymous: true`, revoked session (on `getUser` routes): `401 invalid_token`.
+- Auth or JWKS unreachable, Auth 5xx, or **any error from the profile query**: `503 auth_unavailable`.
+- No profile row, or the wrong role: `403 forbidden`.
 
 **Order in every handler** (the same order everywhere, so reviews are mechanical):
 
 1. **Kill switch** (console routes only): Blobs `console-flags.enabled` and `CONSOLE_ENABLED`; off → `503 disabled`. No other work is done.
-2. **Auth:** `requireUser(req, "claims")` for ordinary routes; `requireUser(req, "user")` for every super_admin route (Agents data, chat, jobs, proposals, Approve, console login). `getUser()` asks Supabase Auth, so it catches signed-out, deleted and banned users that a still-valid JWT would hide for up to an hour.
+2. **Auth:** `requireUser(req, "claims")` for ordinary routes; `requireUser(req, "user")` for every super_admin route (Agents data, chat, jobs, proposals, Approve, console login). Both modes check the claims above. `"user"` also calls `getUser()`, which asks Supabase Auth, so it catches signed-out, deleted and banned users that a still-valid JWT would hide for up to an hour. Treat `GET /auth/v1/user` as **rate limited until verified** (06 §9.1): call it only on super_admin routes, once per request, never in a loop.
 3. **Role:** `requireRole(caller, "super_admin")` where needed. The role comes from `public.profiles`, read **on this request** with the caller's own client. Never from `user_metadata`, a JWT claim, the request body or a cache.
    - Console routes then verify the `__Host-cc_console` cookie: signature, `exp`, idle time, `sid` not revoked, and **`cookie.sub === caller.userId`**; then CSRF on POST. Missing or expired cookie → `401 console_session_required`; CSRF failure → `403 csrf_failed`.
 4. **Rate limit:** Blobs counters keyed by the **verified** user id (the Netlify rules already limit by IP before the function runs).
@@ -489,7 +721,11 @@ A browser that holds the user's token can call PostgREST directly with the same 
 
 - `authenticated` has **no insert, update or delete grant on `public.bookings`**, only `select` (with the "parties read bookings" policy). There is no insert policy. A direct `POST /rest/v1/bookings` fails with `42501`, whatever `price_cents` it carries.
 - Bookings are created only by **`public.create_booking(...)`**, a `security definer` RPC, which computes the price itself from a price table in integer cents.
-- Prices live in **`public.service_prices`** (reference data, public: anon and authenticated may `select` active rows; nobody may write through the API; the lead changes them by migration). **`public.quote_price(...)`** is a `security invoker`, `stable` SQL function that both the quote and `create_booking` use, so the quoted price and the charged price cannot drift.
+- Prices live in **`public.service_prices`** (reference data, public: anon and authenticated may `select` active rows; nobody may write through the API; the lead changes them by migration). **`public.quote_price(...)`** is a `security invoker`, `stable` SQL function with **`set search_path = ''`** and schema-qualified names, which both the quote and `create_booking` use, so the quoted price and the charged price cannot drift. It refuses more than **10** add-on codes, duplicates and unknown or inactive codes (`invalid_input`), so one call cannot do unbounded work.
+- **Abuse limits live in SQL, not only in Blobs** (finding M4), because a user's token can call `create_booking` straight through PostgREST and skip the function's Blobs counter:
+  - At most **3 open unpaid bookings** per user. An open unpaid booking has `status = 'requested'` and `payment_secured_at is null`. A fourth gets `open_booking_limit` (409).
+  - An unpaid booking **releases its slot after 30 minutes**. `create_booking` first marks the caller's own unpaid `requested` bookings older than 30 minutes as `expired`, which frees both the cap and the slot (the partial unique index in §2 ignores `expired` rows). This check runs inside the RPC, so it needs no scheduled data job (O7). A scheduled sweep can be added later for tidiness, but nothing depends on it.
+  - Both numbers (3 and 30 minutes) are suggestions. **Penny** confirms them with Marco, and makes `payment_secured_at` the column that the signed Stripe event (§5.5) sets when the hold or saved card is confirmed.
 
 ```mermaid
 sequenceDiagram
@@ -507,7 +743,7 @@ sequenceDiagram
   B->>C: POST {property_id, service, scheduled_at, addons, draft_id} + Bearer
   C->>C: guard: getClaims → role read → Blobs limit → validate
   C->>P: rpc create_booking(...) as the user
-  P->>P: auth.uid() not null; property owned by caller; read beds/baths from the property row; quote_price(); insert status 'requested'
+  P->>P: auth.uid() not null; lock caller; property owned by caller; expire own unpaid > 30 min; cap 3 open unpaid; read size from the property row; quote_price(); insert status 'requested'
   P-->>C: {booking_id, price_cents, booking_fee_cents, total_cents}
   C->>S: create the payment object with the amounts FROM THE RPC, metadata.booking_id, idempotency key = booking_id (Penny)
   C->>P: rpc attach_payment(booking_id, stripe_id) as the user
@@ -523,15 +759,21 @@ public.create_booking(p_property_id uuid, p_service text, p_scheduled_at timesta
 -- revoke all on function ... from public, anon, authenticated; grant execute ... to authenticated;
 ```
 1. `auth.uid()` null → raise `not_authenticated` (`28000`).
-2. The property must exist **and** `owner_id = auth.uid()`; else raise `not_found` (the same error for "not yours", so nothing leaks).
-3. `p_service` and every add-on must be active rows in `public.service_prices`; `p_scheduled_at` must be in the bookable window (rules from Marco/Penny); else `invalid_input`.
-4. **Size comes from the property row** (`beds`, `baths`, `sq_ft`), never from the caller.
-5. `price_cents := public.quote_price(...)`; `booking_fee_cents := greatest(round(price_cents * 0.07), 500)::int`; `commission_cents := round(price_cents * 0.13)`. All `int`; all `check (... >= 0)`. The exact rounding rule, the Plus 3% fee and the 10% top-rated commission (known only when a pro accepts) are **Penny's** to specify; `accept_job` may recompute the commission.
-6. Insert with `status = 'requested'`, `customer_id = auth.uid()`; return only the four values above.
+2. `p_addons` is not null, has at most **10** entries and no duplicates; else `invalid_input`.
+3. **Lock the caller:** `perform 1 from public.profiles where id = auth.uid() for update;`. This serialises one user's concurrent calls, so two parallel requests cannot both pass the cap in step 6.
+4. The property must exist **and** `owner_id = auth.uid()`; else raise `not_found` (the same error for "not yours", so nothing leaks).
+5. **Release stale holds:** `update public.bookings set status = 'expired' where customer_id = auth.uid() and status = 'requested' and payment_secured_at is null and created_at < now() - interval '30 minutes';`
+6. **Cap:** if the caller still has 3 or more bookings with `status = 'requested'` and `payment_secured_at is null`, raise `open_booking_limit`.
+7. `p_service` and every add-on must be active rows in `public.service_prices`; `p_scheduled_at` must be in the bookable window (rules from Marco/Penny); else `invalid_input`.
+8. **Size comes from the property row** (`beds`, `baths`, `sq_ft`), never from the caller.
+9. `price_cents := public.quote_price(...)`; `booking_fee_cents := greatest(round(price_cents * 0.07), 500)::int`; `commission_cents := round(price_cents * 0.13)`. All `int`; all `check (... >= 0)`. The exact rounding rule, the Plus 3% fee and the 10% top-rated commission (known only when a pro accepts) are **Penny's** to specify; `accept_job` may recompute the commission.
+10. Insert with `status = 'requested'`, `customer_id = auth.uid()`, the add-ons; a `unique_violation` on the slot index becomes `slot_unavailable`. Return only the four values above.
 
-**`attach_payment(booking_id, stripe_id)`:** callable by `authenticated`; only the booking's customer, only while `status = 'requested'` and no Stripe id is stored yet. A user can call it directly with a made-up id, so it must never be trusted alone: the webhook RPC (§5.5) only moves a booking forward when the **Stripe-signed** event's `metadata.booking_id` equals the booking and its amount equals `total_cents`. Penny may prefer to have the function write the id inside a different RPC; the invariant stays.
+Steps 2, 3, 5, 6 and 10 were checked as a plain-SQL sketch against Postgres 16 with the Supabase shim on 2026-12-08: same slot → `slot_unavailable`; fourth open unpaid booking → `open_booking_limit`; 11 add-ons → `invalid_input`; a 31-minute-old unpaid booking is expired, and its slot and cap place are free again; `anon` cannot execute.
 
-**pgTAP tests (Tessa):** direct insert into `bookings` → `42501`; direct `update bookings set price_cents` → `42501`; `create_booking` for someone else's property → `not_found`; `create_booking` ignores any price input (there is none) and matches `quote_price`; anon → `42501`.
+**`attach_payment(booking_id, stripe_id)`:** callable by `authenticated`; only the booking's customer, only while `status = 'requested'`, the booking is less than 30 minutes old and no Stripe id is stored yet. **For Penny:** a Stripe event that secures payment for a booking that has already expired must not revive it. Cancel or refund that intent instead. A user can call it directly with a made-up id, so it must never be trusted alone: the webhook RPC (§5.5) only moves a booking forward when the **Stripe-signed** event's `metadata.booking_id` equals the booking and its amount equals `total_cents`. Penny may prefer to have the function write the id inside a different RPC; the invariant stays.
+
+**pgTAP tests (Tessa):** direct insert into `bookings` → `42501`; direct `update bookings set price_cents` → `42501`; `create_booking` for someone else's property → `not_found`; `create_booking` ignores any price input (there is none) and matches `quote_price`; anon → `42501`; a fourth open unpaid booking → `open_booking_limit`; an unpaid booking aged past 30 minutes (fixture `created_at` moved back) no longer counts and its slot can be booked again; 11 add-ons → `invalid_input` (in both `create_booking` and `quote_price`).
 
 **What the quote route protects, honestly:** `quote_price` is executable by `anon`, so anyone can also call it straight through Supabase REST with the public key. The Blobs throttle on `/api/quote` protects our **function invocations and credits**, not the database. That is acceptable: the data is public, the function is read-only and cheap, and Supabase applies its own limits. If abuse shows up, revoke `anon` execute and require sign-in for exact quotes (a product decision for Marco).
 
@@ -544,10 +786,10 @@ Clients subscribe to `bookings` changes. RLS applies to Realtime as well, so a u
 
 | Function | How it is trusted instead | Database access | Status |
 |---|---|---|---|
-| **Stripe webhook** | **Option B (06 §14):** the function does an early check of the `Stripe-Signature` with `STRIPE_WEBHOOK_SECRET` (cheap rejection), then passes the **raw body** and the header to `public.apply_stripe_event(raw text, sig text)`. That `security definer` RPC reads the webhook secret from **Supabase Vault**, recomputes HMAC-SHA256 with **pgcrypto**, compares safely (HMAC both values under a random key), rejects timestamps more than **300 s** old, stores the event id so each event is applied **once**, and then makes only the allowed forward status change for the booking that already stores that Stripe id, after checking `metadata.booking_id` and the amount. It never trusts amounts from the payload to set money columns | `anon` executes that one RPC (on the named exception list of the 06 §13 catch-all test) | **OPEN: needs the lead's approval** (decisions.md). Fallback: option C, defer. A secret key for the webhook is rejected |
-| **Scheduled keep-alive** | Nothing to trust: it calls `public.keepalive()`, a `security invoker` function that returns `1` and reads no table; `execute` granted to `anon` | None beyond a trivial query, enough to keep the Free project from pausing | Decided |
+| **Stripe webhook** | **Option B (06 §14):** the function does an early check of the `Stripe-Signature` with `STRIPE_WEBHOOK_SECRET` (cheap rejection), first refuses a raw body over **64 KB** (`413 payload_too_large`, before any HMAC work), then passes the **raw body** and the header to `public.apply_stripe_event(raw text, sig text)`. That RPC is `security definer` with **`set search_path = ''`** and schema-qualified names (pgcrypto as `extensions.hmac`). It refuses `octet_length(raw) > 65536` again before hashing, reads the webhook secret from **Supabase Vault**, recomputes HMAC-SHA256 with **pgcrypto**, compares safely (HMAC both values under a random key), rejects timestamps more than **300 s** old, stores the event id so each event is applied **once**, and then makes only the allowed forward status change for the booking that already stores that Stripe id, after checking `metadata.booking_id` and the amount. It never trusts amounts from the payload to set money columns | `anon` executes that one RPC (on the named exception list of the 06 §13 catch-all test) | **OPEN: needs the lead's approval** (decisions.md). Fallback: option C, defer. A secret key for the webhook is rejected |
+| **Scheduled keep-alive** | Nothing to trust: it calls `public.keepalive()`, a `security invoker` SQL function with `set search_path = ''` that returns `1` and reads no table; `execute` revoked from `public` and `authenticated`, granted to `anon` only | None beyond a trivial query, enough to keep the Free project from pausing | Decided |
 | Scheduled data jobs (reminders, nightly sync, the pre-visit Stripe hold) | One narrow `security definer` RPC per job that checks HMAC(`JOB_DB_SECRET`, timestamp) from Vault and rejects timestamps older than 300 s (06 §11.3) | Only that job's action | **OPEN, per job:** the lead approves each one. Not built yet |
-| Background agent job | HMAC-signed trigger from `console.ts`, which ran the full super_admin guard | No Supabase access needed | Decided |
+| Background agent job | Signed trigger from `console.ts`, which ran the full super_admin guard: HMAC over `` `${jobId}.${ts}` ``, `ts` at most 60 s old, and the job runs only from status `queued`, flipped once with a strongly consistent conditional write (§4, function inventory) | No Supabase access needed | Decided |
 
 Nell must confirm whether a deployed scheduled function can also be called by URL; until confirmed, assume yes, which is why every data-job RPC checks its own secret and the keep-alive touches no data.
 

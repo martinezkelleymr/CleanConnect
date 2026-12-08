@@ -33,12 +33,12 @@ We will not create, store or use a Supabase secret key or the `service_role`, an
 
 **Costs and how we handle them**
 - **Prices via RPC.** Because a user's token works directly against PostgREST, a function is not a security boundary for data. Bookings have no insert or update grant for clients; they are created only by `public.create_booking(...)`, which computes `price_cents`, `booking_fee_cents` and `commission_cents` from `public.service_prices` in integer cents and reads the property size from the caller's own property row. The public quote uses the same SQL function (`public.quote_price`), so quote and charge cannot drift (03 §5.3).
-- **Roles via SQL.** No admin screen can grant roles. The lead uses the SQL editor; changes are audited in `private.role_changes` (06 §3). Self-service pro approval later needs a `super_admin`-only RPC (spec §2.3).
+- **Roles via SQL.** No admin screen can grant roles. The lead uses the SQL editor; a guard trigger refuses role changes made inside API requests, and changes are audited in `private.role_changes` (06 §3; SQL in 03 §2, built in phase 1). Self-service pro approval later needs a `super_admin`-only RPC (spec §2.3).
 - **Stripe webhook.** It carries no user token. Proposed (open item O2): the function passes the raw body and signature to `public.apply_stripe_event`, which verifies Stripe's signature in SQL with the secret from Vault (pgcrypto, 300 s skew, each event id once) and only moves a booking forward when the signed event matches it. Until the lead approves, payments stay off (option C).
 - **Scheduled jobs.** The keep-alive calls `public.keepalive()`, which reads no table. Data jobs (reminders, the pre-visit Stripe hold) each need an HMAC-checked RPC and the lead's approval (O7). This is more SQL than a privileged key would need.
 - **Auth calls stay in the browser.** Supabase's IP forwarding for server-side sign-in needs a secret key, so sign-up, log-in and reset run in the browser; Auth's per-IP limits then count the real user.
 - **More `security definer` functions to review.** Each is a small privilege escalation by design. Mitigation: the 06 §13 checklist, a catch-all pgTAP test over `pg_proc`, and Argus's sign-off.
-- **`getUser()` cost.** It is a network call to Auth on every `super_admin` request. Volume is tiny (one admin), and `GET /auth/v1/user` is not rate limited (06 §9.1).
+- **`getUser()` cost.** It is a network call to Auth on every `super_admin` request. Volume is tiny (one admin). The Auth source we read lists no rate limit for `GET /auth/v1/user`, but that is not yet verified against the deployed Auth version, so we **treat it as rate limited until verified** (06 §9.1): one call per `super_admin` request, never in a loop.
 - **Admin reporting** (cross-user queries) cannot be done from a function. It is done by the lead in the SQL editor, or later through `super_admin`-only RPCs.
 
 ## Alternatives considered
@@ -54,5 +54,9 @@ We will not create, store or use a Supabase secret key or the `service_role`, an
 ## Verification
 
 - pgTAP: `authenticated` cannot insert into or update `bookings` (`42501`); `create_booking` refuses another user's property; `anon` cannot execute `create_booking`; the catch-all test finds no `security definer` function in `public` without `search_path=''` or with `anon` execute outside the named exceptions (`keepalive` is `security invoker`; `apply_stripe_event` only if O2 is approved).
-- CI: the secret scan fails on `sb_secret_` anywhere in the repo or `dist/`.
-- Function tests: the guard rejects missing, tampered and revoked tokens; a non-`super_admin` gets 403 from every console route.
+- CI: the secret scan (03 §4) fails on secret value shapes (including `sb_secret_`) anywhere in the repo or `dist/`, and on the bare name `SUPABASE_SECRET_KEY` outside the paths that only forbid it.
+- Function tests: the guard rejects missing, tampered and revoked tokens, and tokens with the wrong `aud`, `iss` or `role`, a non-UUID `sub` or `is_anonymous: true`; a failed profile query gives 503; a non-`super_admin` gets 403 from every console route.
+
+## Revision notes
+
+- 2026-12-08 (security review W4, wording only; the decision is unchanged): the `getUser()` rate-limit claim is softened to "treat as limited until verified"; the role guard trigger and the 03 §2 SQL are referenced; the secret-scan wording matches 03 §4.
