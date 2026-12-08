@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ALLOW_GLOBS, DENY_GLOBS, checkPath, checkProposal } from './02-path-policy.mjs';
+import { ALLOW_GLOBS, DENY_GLOBS, checkPath, checkProposal, toTreeEntries } from './02-path-policy.mjs';
 
 const PROTECTED = 'path is protected';
 const OUTSIDE = 'path is outside the allow-list';
@@ -22,6 +22,7 @@ const CANONICAL_DENY = {
   'public/sw.js': ['public/sw.js'],
   'console.html': ['console.html', 'public/console.html'],
   'src/console/**': ['src/console/app.js', 'src/console/deep/x.css'],
+  'src/auth/**': ['src/auth/client.js', 'src/auth/login.js', 'src/auth/deep/callback.ts'],
   'shared/**': ['shared/path-policy.ts'],
   'vite.config.*': ['vite.config.ts', 'vite.config.mjs', 'src/vite.config.js'],
   '*.config.{js,mjs,cjs,ts}': ['eslint.config.js', 'playwright.config.mjs', 'postcss.config.cjs', 'vitest.config.ts', 'src/app.config.js'],
@@ -46,8 +47,25 @@ test('allows ordinary app paths', () => {
   for (const p of ok) assert.equal(checkPath(p), null, p);
 });
 
-test('src/auth/** is allowed for now (TODO: Argus decides)', () => {
-  assert.equal(checkPath('src/auth/login.js'), null);
+test('src/auth/** (sign-in code) is protected: the console cannot change flowType, redirectTo or the client factory', () => {
+  for (const p of ['src/auth/login.js', 'src/auth/client.js', 'SRC/AUTH/client.js', 'src/Auth/reset.js'])
+    assert.equal(checkPath(p), PROTECTED, p);
+  assert.equal(checkPath('src/authors/list.js'), null);       // only the directory itself, not a name prefix
+});
+
+test('commit tree entries always use mode 100644 (no symlink, executable or submodule)', () => {
+  const entries = toTreeEntries([
+    { path: 'src/a.js', content: 'x' },
+    { path: 'src/b.sh', content: '#!/bin/sh', mode: '100755' },     // client-supplied mode is ignored
+    { path: 'src/link', content: '../.claude/settings.json', mode: '120000', type: 'symlink' },
+    { path: 'src/sub', content: 'x', mode: '160000', type: 'commit' },
+    { path: 'src/old.js', action: 'delete', mode: '120000' },
+  ]);
+  assert.equal(entries.length, 5);
+  for (const e of entries) { assert.equal(e.mode, '100644'); assert.equal(e.type, 'blob'); }
+  assert.equal(entries[4].sha, null);
+  assert.equal(entries[0].content, 'x');
+  assert.throws(() => toTreeEntries([{ path: '.claude/a.md', content: 'x' }]), /path is protected/);
 });
 
 for (const [glob, samples] of Object.entries(CANONICAL_DENY)) {

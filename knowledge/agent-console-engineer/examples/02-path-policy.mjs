@@ -22,15 +22,14 @@ export const DENY_GLOBS = [
   'netlify.toml', 'netlify/**', '**/_headers', '**/_redirects', 'public/sw.js',
   // Console and shared code
   'console.html', 'src/console/**', 'shared/**',
+  // Sign-in code (decided by Argus: the Supabase client factory, PKCE flow, redirect URLs, callback and reset logic)
+  'src/auth/**',
   // Build and dependencies
   'vite.config.*', '*.config.{js,mjs,cjs,ts}', 'tsconfig*.json',
   'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'scripts/**',
   // Database (migrations, RLS and grants go through Git, never through the console)
   'supabase/**',
 ];
-
-// TODO(Argus decides): `src/auth/**` (sign-in code) is ALLOWED for now. The security-expert decides
-// whether to add it to DENY_GLOBS; if it moves, update this file, its test, llm-safety and docs/04 together.
 
 const MAX_PATH = 300, MAX_FILES = 20, MAX_BYTES = 200_000; // 200 KB per proposal
 
@@ -85,4 +84,15 @@ export function checkProposal({ files }) {
   }
   if (total > MAX_BYTES) errors.push('proposal too large (200 KB limit)');
   return errors;
+}
+
+// Git tree entries for a commit. The mode is ALWAYS 100644 (a regular, non-executable file): any
+// `mode` the model or client supplies is ignored, so a proposal can never create a symlink (120000),
+// an executable (100755) or a submodule (160000). Validates the whole proposal first.
+export function toTreeEntries(files) {
+  const errors = checkProposal({ files });
+  if (errors.length) throw new Error('Rejected: ' + errors.join('; '));
+  return files.map((f) => f.action === 'delete'
+    ? { path: f.path, mode: '100644', type: 'blob', sha: null }
+    : { path: f.path, mode: '100644', type: 'blob', content: f.content });
 }
