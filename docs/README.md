@@ -17,6 +17,7 @@ These docs give the expert agent team its context. The team itself lives in `.cl
 | — | [Agent knowledge](../knowledge/README.md) | Per-agent reference notes from the official docs (with source links) and tested worked examples |
 | — | [Agent brains](agent-brains.md) | Each agent's first name, model (and why), personality and knowledge folder |
 | 05 | [Testing and accessibility](05-testing-accessibility.md) | Test pyramid (Vitest, pgTAP RLS tests, Playwright mobile E2E, PWA checks, Lighthouse CI, secret scans) and WCAG 2.2 AA plan, including bilingual (EN/ES) needs |
+| 06 | [Security](06-security.md) | Sign-in and roles under D6/D7/D8: STRIDE threat model and findings, `super_admin` grant/audit/revoke, redirect allow-list, password policy on Free, email confirmation and PKCE reset, Google linking, Turnstile, rate limits, PWA sessions and CSP, CSRF, the per-request function guard, the security-definer RPC checklist, the Stripe webhook under D6 |
 
 ## Key decisions at a glance
 
