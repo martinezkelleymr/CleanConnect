@@ -12,6 +12,7 @@ These docs give the expert agent team its context. Research date: **2026-12-08**
 | 02 | [PWA installability](02-pwa-installability.md) | What makes the app installable on iPhone and Android, manifest and service worker strategy, iOS Web Push, when to wrap with Capacitor |
 | 03 | [Architecture](03-architecture.md) | Static Netlify + Functions + Supabase: keys, Free-plan limits, schema and RLS policies, function limits (60 s / 15 min), env vars, Blobs, `netlify.toml`, repo layout, data flows |
 | 04 | [Agent Console](04-agent-console.md) | A `/console` page that lists `.claude/agents`, chats through a Netlify Function, and commits agent-proposed changes to GitHub only after **Approve**. Covers the password gate, fine-grained token, path allow-list, rate limits, and long jobs via background functions + Blobs |
+| — | [Expert agent roster](expert-roster.md) | The 13 agents that design, build, test, deploy and run CleanConnect, with a skill matrix showing the owner and the sharers of each skill |
 | 05 | [Testing and accessibility](05-testing-accessibility.md) | Test pyramid (Vitest, pgTAP RLS tests, Playwright mobile E2E, PWA checks, Lighthouse CI, secret scans) and WCAG 2.2 AA plan, including bilingual (EN/ES) needs |
 
 ## Key decisions at a glance
