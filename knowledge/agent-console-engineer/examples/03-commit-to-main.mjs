@@ -1,10 +1,9 @@
 // Example 3: Approve → one atomic commit on main with the Git Data API.
 // Sources: https://docs.github.com/en/rest/git/refs , /git/commits , /git/trees
-import { checkProposal } from './02-path-policy.mjs';
+import { toTreeEntries } from './02-path-policy.mjs';   // one source for the path rules AND the mode-100644 rule
 
 export async function commitToMain({ owner, repo, token, message, files, fetchImpl = fetch }) {
-  const errors = checkProposal({ files });
-  if (errors.length) throw new Error('Rejected: ' + errors.join('; '));
+  const entries = toTreeEntries(files);   // validates the whole proposal (throws 'Rejected: ...') before any network call
   const api = async (method, path, body) => {
     const res = await fetchImpl(`https://api.github.com/repos/${owner}/${repo}${path}`, {
       method,
@@ -20,9 +19,7 @@ export async function commitToMain({ owner, repo, token, message, files, fetchIm
   const baseTree = (await api('GET', `/git/commits/${parent}`)).tree.sha;
   const tree = await api('POST', '/git/trees', {
     base_tree: baseTree,
-    tree: files.map((f) => f.action === 'delete'
-      ? { path: f.path, mode: '100644', type: 'blob', sha: null }
-      : { path: f.path, mode: '100644', type: 'blob', content: f.content }),
+    tree: entries,
   });
   const commit = await api('POST', '/git/commits', { message, tree: tree.sha, parents: [parent] });
   try {

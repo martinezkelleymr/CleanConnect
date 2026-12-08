@@ -33,7 +33,9 @@ insert into public.service_prices (code, kind, base_cents, per_bed_cents, per_ba
 insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents) values
   ('c0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '2 days', 'requested', 14500, 1015, 1885),
   ('c0000000-0000-0000-0000-000000000002', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '3 days', 'cancelled', 14500, 1015, 1885),
-  ('c0000000-0000-0000-0000-000000000003', '22222222-2222-2222-2222-222222222222', null,                                   'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'standard', now() + interval '4 days', 'requested',  9500,  665, 1235);
+  ('c0000000-0000-0000-0000-000000000003', '22222222-2222-2222-2222-222222222222', null,                                   'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'standard', now() + interval '4 days', 'requested',  9500,  665, 1235),
+  ('c0000000-0000-0000-0000-000000000004', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '5 days', 'accepted',  14500, 1015, 1885),
+  ('c0000000-0000-0000-0000-000000000005', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '6 days', 'in_progress', 14500, 1015, 1885);
 
 -- Structure: every security definer function pins search_path = '' and is not executable by public/anon.
 do $$ begin
@@ -41,13 +43,17 @@ do $$ begin
              and not (coalesce(proconfig, '{}')::text[] @> array['search_path=""'])) then
     raise exception 'a security definer function lacks set search_path = ''''';
   end if;
-  if (select count(*) from pg_proc where pronamespace = 'public'::regnamespace and prosecdef) <> 3 then
-    raise exception 'expected 3 security definer functions';
+  if (select count(*) from pg_proc where pronamespace = 'public'::regnamespace and prosecdef) <> 4 then
+    raise exception 'expected 4 security definer functions';
   end if;
   if has_function_privilege('anon', 'public.create_booking(uuid,text,timestamptz,text[])', 'execute')
      or has_function_privilege('anon', 'public.accept_job(uuid)', 'execute')
-     or has_function_privilege('anon', 'public.start_job(uuid)', 'execute') then
+     or has_function_privilege('anon', 'public.start_job(uuid)', 'execute')
+     or has_function_privilege('anon', 'public.cancel_booking(uuid)', 'execute') then
     raise exception 'anon must not execute the booking RPCs';
+  end if;
+  if not has_function_privilege('authenticated', 'public.cancel_booking(uuid)', 'execute') then
+    raise exception 'authenticated must execute cancel_booking';
   end if;
   if not has_function_privilege('authenticated', 'public.create_booking(uuid,text,timestamptz,text[])', 'execute') then
     raise exception 'authenticated must execute create_booking';
@@ -67,7 +73,7 @@ begin;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
 do $$ begin
-  if (select count(*) from public.bookings) <> 2 then raise exception 'A should see 2 bookings'; end if;
+  if (select count(*) from public.bookings) <> 4 then raise exception 'A should see 4 bookings'; end if;
 end $$;
 select pg_temp.throws($q$insert into public.bookings (customer_id, property_id, service, scheduled_at, price_cents, booking_fee_cents, commission_cents)
   values ('11111111-1111-1111-1111-111111111111', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '1 day', 1, 0, 0)$q$, '42501');
@@ -128,7 +134,7 @@ begin;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}';
 do $$ begin
-  if (select count(*) from public.bookings) <> 2 then raise exception 'P should see the 2 assigned bookings'; end if;
+  if (select count(*) from public.bookings) <> 4 then raise exception 'P should see the 4 assigned bookings'; end if;
 end $$;
 select pg_temp.throws($q$update public.bookings set status = 'accepted'$q$, '42501');   -- no direct update
 select pg_temp.throws($q$update public.bookings set price_cents = 99999$q$, '42501');
@@ -171,12 +177,54 @@ set local request.jwt.claims = '{"sub":"11111111-1111-1111-1111-111111111111","r
 select pg_temp.throws($q$select public.start_job('c0000000-0000-0000-0000-000000000001')$q$, 'P0002');
 rollback;
 
+-- cancel_booking: only the booking's customer, only while requested or accepted.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated"}';
+do $$ begin
+  if public.cancel_booking('c0000000-0000-0000-0000-000000000001') <> 'cancelled' then raise exception 'cancel of requested failed'; end if;
+  if public.cancel_booking('c0000000-0000-0000-0000-000000000004') <> 'cancelled' then raise exception 'cancel of accepted failed'; end if;
+  if (select count(*) from public.bookings where status = 'cancelled') <> 3 then raise exception 'expected 3 cancelled bookings'; end if;
+end $$;
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000001')$q$, '55000');   -- not twice
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000002')$q$, '55000');   -- already cancelled
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000005')$q$, '55000');   -- in progress: too late
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000003')$q$, 'P0002');   -- B's booking
+select pg_temp.throws($q$select public.cancel_booking('99999999-9999-9999-9999-999999999999')$q$, 'P0002');   -- no such booking
+select pg_temp.throws($q$update public.bookings set status = 'cancelled'$q$, '42501');                          -- still no direct write
+do $$ begin
+  if (select status from public.bookings where id = 'c0000000-0000-0000-0000-000000000005') <> 'in_progress' then
+    raise exception 'an in-progress booking must not be cancelled';
+  end if;
+end $$;
+rollback;
+-- The assigned pro, another customer and another pro cannot cancel: the same not_found as a missing booking.
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated"}';
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000001')$q$, 'P0002');
+rollback;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated"}';
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000001')$q$, 'P0002');
+do $$ begin
+  if public.cancel_booking('c0000000-0000-0000-0000-000000000003') <> 'cancelled' then raise exception 'B should cancel own booking'; end if;
+end $$;
+rollback;
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"44444444-4444-4444-4444-444444444444","role":"authenticated"}';
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000001')$q$, 'P0002');
+rollback;
+
 -- A token with no sub (auth.uid() null) is refused inside the RPCs.
 begin;
 set local role authenticated;
 set local request.jwt.claims = '{"role":"authenticated"}';
 select pg_temp.throws($q$select * from public.create_booking('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '1 day')$q$, '28000');
 select pg_temp.throws($q$select public.accept_job('c0000000-0000-0000-0000-000000000001')$q$, '28000');
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000001')$q$, '28000');
 rollback;
 
 -- anon: no table grant on bookings, no execute on the RPCs, but may read active prices and quote.
@@ -187,6 +235,7 @@ select pg_temp.throws($q$insert into public.bookings (customer_id) values ('1111
 select pg_temp.throws($q$select * from public.create_booking('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'standard', now() + interval '1 day')$q$, '42501');
 select pg_temp.throws($q$select public.accept_job('c0000000-0000-0000-0000-000000000001')$q$, '42501');
 select pg_temp.throws($q$select public.start_job('c0000000-0000-0000-0000-000000000001')$q$, '42501');
+select pg_temp.throws($q$select public.cancel_booking('c0000000-0000-0000-0000-000000000001')$q$, '42501');
 select pg_temp.throws($q$update public.service_prices set base_cents = 1$q$, '42501');
 do $$ begin
   if (select count(*) from public.service_prices) <> 2 then raise exception 'anon should see the 2 active prices'; end if;

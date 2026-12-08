@@ -8,9 +8,9 @@
 --   * `authenticated` can only SELECT bookings. No insert/update/delete grant, no such policy.
 --   * A booking is created only by public.create_booking(), which reads the size from the property row
 --     and computes the price in SQL (integer cents) from public.service_prices. The caller supplies no price.
---   * Status moves only through narrow RPCs (accept_job, start_job here; complete_job, cancel_booking
---     follow the same pattern). Each checks the caller is the assigned pro AND that the current status
---     allows the move, so 'cancelled' is final.
+--   * Status moves only through narrow RPCs (accept_job, start_job and cancel_booking here; complete_job
+--     follows the same pattern). Each checks the caller's role in the booking (the assigned pro, or for
+--     cancel_booking the customer) AND that the current status allows the move, so 'cancelled' is final.
 --   * Every definer RPC: set search_path = '', schema-qualified names, auth.uid() checked inside,
 --     execute revoked from public and anon.
 -- Out of scope here: assigning a pro (the tests seed pro_id as the database owner), the role check
@@ -152,3 +152,20 @@ begin
 end $$;
 revoke all on function public.start_job(uuid) from public, anon, authenticated;
 grant execute on function public.start_job(uuid) to authenticated;
+
+-- The customer cancels their own booking, only while it is 'requested' or 'accepted'. Not the pro, not a
+-- stranger: both get the same not_found as a missing booking. Once started, completed, cancelled or
+-- disputed, the status is final here (55000). Refunds and fees on cancellation are Penny's, not here.
+create function public.cancel_booking(p_booking uuid) returns text
+language plpgsql security definer set search_path = '' as $$
+declare v_uid uuid := auth.uid(); v_status text;
+begin
+  if v_uid is null then raise exception 'not_authenticated' using errcode = '28000'; end if;
+  select status into v_status from public.bookings where id = p_booking and customer_id = v_uid for update;
+  if not found then raise exception 'not_found' using errcode = 'P0002'; end if;
+  if v_status not in ('requested', 'accepted') then raise exception 'invalid_transition: % -> cancelled', v_status using errcode = '55000'; end if;
+  update public.bookings set status = 'cancelled' where id = p_booking;
+  return 'cancelled';
+end $$;
+revoke all on function public.cancel_booking(uuid) from public, anon, authenticated;
+grant execute on function public.cancel_booking(uuid) to authenticated;
