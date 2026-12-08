@@ -110,12 +110,37 @@ Supabase's leaked-password check (HaveIBeenPwned) is **Pro plan only**. Supabase
 
 **Custom SMTP is required before real users.** Supabase's built-in email sends **only to project team members** and at most **2 emails per hour**. Without custom SMTP, confirmation and reset are broken for real users, and the tempting "fix" (turning confirmation off) is a security hole. Set SPF, DKIM and DMARC on the sending domain. Start with an email limit of **30 per hour** and raise it on evidence.
 
+**The server still accepts the emailed code (finding N1, High).** Reset stays a **link** in the UI and in the template, and no template shows `{{ .Token }}` except sign-up. But leaving the code out of the email does **not** switch the code off. Supabase Auth stores a one-time token for every auth email it sends, and `POST /auth/v1/verify` with `{type, email, token}` checks that token and returns a session, whatever the template shows. The control is therefore the code's **length, its lifetime and the `/verify` limit**, not its absence from the email.
+
+What the Auth server source says (supabase/auth, `master`, read 2026-12-08 from `https://raw.githubusercontent.com/supabase/auth/master/...`; the commit id was not recorded because the GitHub API was not reachable here):
+- `internal/api/verify.go` 229-285 (`verifyPost`): finds the user by email, checks the token, runs `recoverVerify` for `recovery` and `magiclink` (or `signupVerify` for `signup`), then `issueRefreshToken`. No CAPTCHA and no password are involved.
+- `verify.go` 746-760: type `recovery` is checked against the stored recovery token and `signup` against the confirmation token; type `email` accepts a code from **either** column. `verify.go` 796-801 (`isOtpValid`): the stored value may carry the `pkce_` prefix and still matches, so **PKCE-flow tokens are accepted too**. There is no failed-attempt counter: a wrong guess does not burn the code.
+- `internal/api/api.go` 273: `/verify` has only `limitHandler(limiterOpts.Verify)`. Unlike `/signup`, `/recover`, `/resend`, `/magiclink`, `/otp` and `/token` it has **no `verifyCaptcha`**. Turnstile does not protect it.
+- `internal/conf/configuration.go` 1238-1248: there is **one** email OTP length for every email code (sign-up, recovery, magic link, email change). Allowed 6 to 10, default 6. Expiry default 86400 s (1 day).
+- `internal/api/apilimiter/apilimiter.go` 202-205: the verify limiter is `RateLimitVerify / (60*5)` per second with a fixed burst of 30, so the setting is "per 5 minutes per IP" and a fresh IP gets a 30-attempt burst on top.
+
+The risk: with the defaults (6 digits, 1 day, 30 per 5 min) a few hundred proxy IPs have a real chance of guessing a victim's reset code and taking the account. The same applies to the sign-up code: an attacker who registers a victim's address with their own password and guesses the confirmation code confirms it, and automatic Google linking (section 7) then lets that password open the account that the victim reaches with Google.
+
+**Launch requirements (dashboard or Management API; Vera lists them, the lead sets them):**
+
+| Setting | Management API field | Value | Why |
+|---|---|---|---|
+| Email OTP length | `mailer_otp_length` | **10** | One setting for every email code; 10 digits is 10^10 guesses instead of 10^6 |
+| Email OTP expiry | `mailer_otp_exp` | **900 s or less** | Bounds how long a code, a reset link and a confirmation can be guessed |
+| `/verify` rate limit | `rate_limit_verify` | **10 per 5 min per IP or less** | The only control on `/verify`; CAPTCHA does not cover it |
+
+The field names `mailer_otp_length` (6 to 10), `mailer_otp_exp` and `rate_limit_verify` are in the Management API schema (`apps/docs/spec/api_v1_openapi.json`, raw `master`, read 2026-12-08). **Not verified:** whether the dashboard shows the OTP length and the verify limit as form fields (if it does not, the lead sets them with `PATCH https://api.supabase.com/v1/projects/$REF/config/auth`; the access token stays with the lead, never in the repo), and whether the hosted gateway adds limits the open-source server does not have.
+
+Worked numbers (source defaults for the burst, 300 proxy IPs, one 15-minute code life): each IP gets about 30 burst + 3 × 10 = 60 guesses, so 18,000 guesses in all. At 6 digits that is a **1.8%** chance per code; at 10 digits it is **0.00018%**. At the old defaults (1 day, 30 per 5 min) the same IPs make over 2 million guesses, more than the 1,000,000 six-digit codes. The numbers do not make the code safe on their own: keep the sign-up code to **sign-up confirmation only** (the UI never offers a code for reset), and tell the lead to watch for bursts of 403 `otp_expired` on `/verify` in the Auth logs.
+
+Any UI that takes a code (the sign-up confirmation screen) must accept **6 to 10 digits** and never hard-code 6: the setting allows 6 to 10, and the tests cover 6, 8 and 10.
+
 **Reset flow (rule):**
 1. The user enters their email on `/auth/forgot` (with CAPTCHA). The page always says "If an account exists, we sent a link" (EN/ES), so it does not reveal who has an account.
 2. `resetPasswordForEmail(email, { redirectTo: 'https://<prod>/auth/reset' })` with the client set to **`flowType: 'pkce'`**.
 3. The link returns with `?code=...`. The page exchanges it for a session (`exchangeCodeForSession`) and then **immediately** removes it from the address bar with `history.replaceState`.
    - The code is **single use** and valid for **5 minutes** after it reaches the app (Supabase PKCE docs).
-   - Set **Email OTP expiration to 900 seconds** (15 minutes) for the emailed link itself. The default is 1 hour.
+   - The emailed token (the link and the code behind it) lives for **Email OTP expiry**, set to **900 seconds or less** (the default is 1 day). This is the lifetime an attacker has to guess the code, so it is a launch requirement, not a nicety.
    - PKCE stores the verifier in the browser that asked for the reset, so the link must be opened **on the same device and browser**. The page explains this in EN/ES and offers "Send a new link".
 4. The user sets a new password with `updateUser({ password })`, then the app calls `signOut({ scope: 'others' })` so other devices are signed out.
 5. **No tokens in logs or `Referer`:**
@@ -161,7 +186,7 @@ Accessibility (Wren): check the widget with VoiceOver and TalkBack, and give it 
 | Emails sent | Project | 2/hour with built-in email | Custom SMTP, start at **30/hour** |
 | Sign-up, recover, resend, magic link, OTP, `PUT /user` | IP | 30 per 5 min, burst 30 | Keep |
 | One user asking again for a confirmation, reset or OTP | User | 60 s wait | Keep |
-| `/verify` | IP | 30 per 5 min | Keep |
+| `/verify` (confirmation, reset and magic-link codes; **no CAPTCHA**) | IP | 30 per 5 min (source burst 30) | **Lower to 10 per 5 min or less** (`rate_limit_verify`), with OTP length **10** and OTP expiry **900 s or less**: launch requirements, see section 6 |
 | `/token` (password sign-in **and** refresh) | IP | 150 per 5 min, burst 30 | Keep; CAPTCHA covers guessing |
 
 What this means: one IP can try about **150 passwords every 5 minutes**, and Supabase does not lock accounts. That is why Turnstile on sign-in is a requirement, not a nice-to-have. Supabase's "forward the real user IP" feature needs a secret key, so it is not available under D6; it is also not needed, because sign-in now goes **directly from the browser** to Supabase.

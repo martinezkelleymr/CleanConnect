@@ -49,7 +49,8 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 3. **Google OAuth client** (type Web) in a Google Cloud project the lead owns: consent screen with the real name and logo, brand verification started; the only authorized redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`. The Google client secret goes into the Supabase dashboard only.
 4. **Redirect URLs** (Auth → URL Configuration), production project: Site URL = `https://<prod>`; allow-list exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcards, no previews, no `localhost`, no query strings. The preview project gets its own list, and the Netlify deploy-preview, branch and local contexts point `SUPABASE_URL`, the publishable key and the CSP `connect-src` at the preview project only (03 §2–§3).
 5. **Supabase Auth settings** (06 §§5–10):
-   - Confirm email **on**; email OTP expiry **900 s**.
+   - Confirm email **on**.
+   - **Email-code launch requirements (06 §6, finding N1, High; each one blocks launch):** email OTP length **10** (Management API `mailer_otp_length`; one value for every email code); email OTP expiry **900 s or less** (`mailer_otp_exp`); `/verify` rate limit **10 per 5 min per IP or less** (`rate_limit_verify`). The Auth server accepts the emailed recovery and sign-up codes at `/verify` even when no template shows them, with no CAPTCHA, so these three are the only controls. If the dashboard does not show the length or the verify limit, the lead sets them with `PATCH /v1/projects/$REF/config/auth` (token held by the lead, never in the repo). Apply them to the **preview project too**.
    - Passwords: minimum **12** characters, lower + upper + digits; secure password change **on**; require current password **on**.
    - Manual linking **off**; anonymous sign-ins **off**.
    - CAPTCHA: **Cloudflare Turnstile** on sign-up, sign-in and reset (secret in the Supabase dashboard).
@@ -60,13 +61,14 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Exit test**
 - Sign up with an address that is **not** a project team member: the confirmation email arrives from the custom domain and passes SPF and DKIM.
+- **Email-code settings (N1):** `GET /v1/projects/$REF/config/auth` (lead, with the Management API token) shows `mailer_otp_length` = 10, `mailer_otp_exp` ≤ 900 and `rate_limit_verify` ≤ 10 on production and on the preview project. A sign-up on the preview project sends a confirmation code of exactly 10 digits. A burst of wrong-code `POST /auth/v1/verify` calls from one IP gets `429` within the first 31 tries (the source burst is 30; if the hosted service lets more through, record the number and tell Vera). A recovery code older than 900 s is refused with `403 otp_expired`.
 - The production project's Redirect URLs list has exactly two entries. A reset or OAuth request with a `redirectTo` outside the allow-list (including a deploy-preview URL) is sent to the Site URL, not to that address.
 - A deploy preview's CSP `connect-src` names the preview project's host, not the production host.
 - Continue with Google completes on the preview project.
 - `netlify env:list` shows no `SUPABASE_SECRET_KEY` and no `sb_secret_` value; the four public values are the only ones with the Builds scope.
 - A docs-only commit does not build; a root `*.html` change does.
 
-**Blocked by:** O3 (SMTP provider and who pays). Google Cloud ownership and brand verification (spec Q9). **Password length:** Argus requires 12 (06 §5); the spec's stories say 8 [A]. This plan uses 12; Marco and Wren update the copy.
+**Blocked by:** O3 (SMTP provider and who pays). The three email-code settings (N1) must be set before any real user signs up; they need no decision, only the lead's dashboard or Management API access. Google Cloud ownership and brand verification (spec Q9). **Password length:** Argus requires 12 (06 §5); the spec's stories say 8 [A]. This plan uses 12; Marco and Wren update the copy.
 
 ---
 
@@ -186,6 +188,27 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - End-to-end in Stripe test mode on the preview project (manual, once): quote → book → hold → complete → capture.
 
 **Blocked by:** O2 (webhook option B; fallback C keeps payments off). O7 (scheduled data jobs). The Supabase Pro upgrade and legal and tax advice before real money (README key decision 8). Leaked-password protection (O5) turns on with Pro.
+
+---
+
+## Security follow-ups (non-blocking, from the security re-review)
+
+These came from Argus's re-review. None blocks the push to `main`. Each has a **gate**: the point by which it must be done. Finding N1 (the email code at `/verify`) is not here: it is a launch requirement in phase 0 and 06 §6.
+
+| # | Severity | Follow-up | Owners | Gate |
+|---|---|---|---|---|
+| N2 | Medium | A customer can call `cancel_booking` directly and dodge the late-cancel fee. Compute `cancel_fee_cents` in SQL and add a trusted charge path. Until then, refuse a late cancel of a secured booking with `fee_applies`. | Penny, Rowan, Lloyd | Before payments (phase 5) |
+| N3 | Medium | The bookings knowledge example lacks the 03 §5.3 limits: the 3-booking cap, the 30-minute expiry (`expired`), the row lock, the slot index and the `quote_price` add-on cap. | agent-builder, Rowan | Before the phase 1 migration |
+| L-a | Low | No example covers the role guard (`private.guard_role()`) and the `private.role_changes` audit SQL. | agent-builder, Vera | Before the phase 1 migration |
+| L-b | Low | 05 §3.4 differs from 03 §4 on the secret scan, and `sk_test_placeholder` in the payments example will trip it. Make the two docs agree and change the example. | Tessa, agent-builder | Before the first CI run |
+| L-c | Low | `accept_job` should require `payment_secured_at`, and there should be a daily booking-creation cap. | Penny, Rowan | Phase 5 |
+| L-d | Low | The job `ts` goes in a header, and the signature length is checked before `timingSafeEqual`. A job stuck in `queued` for more than 2 minutes becomes `error`. | Linus | Phase 4 |
+| L-e | Low | Write down the 5 resume conditions in 04 §5: (1) the agent, task and checkpoint come from the server; (2) the old record moves paused, stalled or error to `superseded` with `onlyIfMatch`, and a second resume gets 409; (3) the runner re-checks its status before each step, with a heartbeat; (4) a resume counts toward the limits and is audited; (5) the checkpoint is treated as data. | Linus | Phase 4 |
+| L-f | Low | The RPC error lookup uses `Object.hasOwn` or a `Map`, bad JSON returns 400, and the error codes match 03. | agent-builder | Before phase 3 |
+| L-g | Low | The security-expert knowledge examples are stale. | agent-builder | Before the next security review |
+| L-i | Low | The webhook 64 KB cap counts bytes from the stream, and every 413 is logged and alerted. | Nell, Penny | Phase 5 |
+
+Gates for N2 and N3 come from the re-review. The gates for the L items are **proposed** by Vera from the phase each one touches; Lloyd and Argus confirm or change them.
 
 ---
 
