@@ -7,7 +7,7 @@ description: "Implement Supabase Auth, Storage and Realtime for CleanConnect wit
 
 ## Auth
 - Methods (decision D7): email + password and Continue with Google (PKCE). Details, `profiles` and roles: skills `supabase-auth-email-oauth` and `auth-roles-rls` (owner `supabase-auth-engineer`). Phone OTP comes later (needs an SMS provider).
-- Under Auth settings → URL configuration, list the production URL **and** `https://deploy-preview-*--<site>.netlify.app` patterns as redirect URLs.
+- Under Auth settings → URL configuration, the production project's redirect allow-list is exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`: no wildcard, no deploy-preview URL, no localhost. Previews and localhost use a separate preview Supabase project.
 - Client: `createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)`. Keep the session in the default storage. Call `onAuthStateChange` to update the UI.
 - Functions build a client per request with the publishable key plus the caller's Bearer token, verify it (`getClaims()`; `getUser()` for super_admin actions), then act on the verified `user.id` under RLS. No secret key (D6).
 

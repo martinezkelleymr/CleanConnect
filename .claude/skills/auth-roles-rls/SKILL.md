@@ -13,8 +13,8 @@ Worked, tested example: `knowledge/supabase-auth-engineer/examples/` (`01-profil
 - **No secret key, no `service_role`, anywhere.** Browser and functions use the publishable key. A function builds a client per request: publishable key + the caller's `Authorization: Bearer`, with `persistSession`, `autoRefreshToken` and `detectSessionInUrl` all false.
 
 ## Table, trigger, grants
-- `alter table ... enable row level security;` then `revoke all ... from anon, authenticated` (new tables start fully granted), then grant back `select` and `update (display_name, locale)` to `authenticated`. No insert, delete, or update on `role`. Policies: select own row, update own row (`using` and `with check` on `id = (select auth.uid())`).
-- The `after insert on auth.users` trigger calls `private.handle_new_user()`: `security definer set search_path = ''`, schema-qualified names, never reads a role from metadata, `revoke all ... from public, anon, authenticated`. Only this function lives in `private` (a non-exposed schema). A failing trigger blocks every sign-up, so test it with a sign-up carrying `{"role":"super_admin"}` metadata.
+- `alter table ... enable row level security;` then `revoke all ... from anon, authenticated` (new tables start fully granted), then grant back `select` and `update (display_name, locale)` to `authenticated`. The only editable columns are `display_name` (≤ 80 characters, a `check`) and `locale` (`'en'` or `'es'`, a `check`); `phone` is left out until a feature needs it. No insert, delete, or update on `role`. Policies: select own row, update own row (`using` and `with check` on `id = (select auth.uid())`).
+- The `after insert on auth.users` trigger calls `private.handle_new_user()`: `security definer set search_path = ''`, schema-qualified names, never reads a role from metadata, `revoke all ... from public, anon, authenticated`. Only trigger-only functions (the signup trigger, the `role_changes` audit trigger) live in `private` (a non-exposed schema). A failing trigger blocks every sign-up, so test it with a sign-up carrying `{"role":"super_admin"}` metadata.
 - A blocked `UPDATE` through RLS returns HTTP 200 with `[]`, and a missing grant returns `42501`. Treat "0 rows" as not found.
 
 ## The guard (every function, every request)
@@ -22,7 +22,7 @@ Worked, tested example: `knowledge/supabase-auth-engineer/examples/` (`01-profil
 2. Verify the caller: **`getClaims(jwt)`** (ES256/JWKS, local, no per-request call) for ordinary requests; **`getUser(jwt)`** for super_admin actions (Agents page data, chat, Approve), because it asks the Auth server and so catches revoked sessions. Expired, tampered (Auth answers 403 `bad_jwt`) or revoked is **401**. Auth outage is **503**: fail closed.
 3. Read the role **fresh** from `public.profiles` as the caller under RLS (`select role where id = <sub>`). No row, or the wrong role, is **403**. Never cache the role across requests.
 4. Act as the user: writes run under RLS or through a narrow RPC, never with a privileged key.
-- `getUser` hits `/auth/v1/user`, which sits in Auth's per-IP bucket, and all function calls share the egress IP: keep it to low-volume admin actions.
+- Treat `GET /auth/v1/user` (what `getUser` calls) as rate-limited per IP until verified (being checked), and all function calls share the egress IP: keep it to low-volume admin actions.
 - Documented exceptions (open question for the lead): the Stripe webhook (verified by its signature) and scheduled functions (called by Netlify). Everything else runs the guard.
 - The Agent Console keeps its `__Host-` password cookie as a second factor on top of a super_admin session (provisional D8).
 

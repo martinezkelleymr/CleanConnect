@@ -15,9 +15,9 @@ description: "Plan and write CleanConnect tests: Vitest unit tests, pgTAP RLS te
 | A11y | `@axe-core/playwright` | Every page and dialog; fail on serious or critical |
 | PWA | Playwright | Manifest fields and content type, service worker controls the page, offline page, `/api` and Supabase not cached, update flow |
 | Performance | Lighthouse CI | LCP < 2.5 s, CLS < 0.1, INP < 200 ms (mobile) |
-| Secrets | gitleaks + grep on `dist/` | No `sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_`, `whsec_` |
+| Secrets | gitleaks + grep on the repo and `dist/` | No value shapes: `sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_`, `sk_test_`, `rk_live_`, `whsec_`, PEM blocks, JWT-like strings |
 
-- **CI fails if `SUPABASE_SECRET_KEY` or an `sb_secret_` value appears anywhere** in the repo or `dist/` (decision D6). Keep the `sb_secret_` pattern in the scan so a pasted key is caught. RLS tests seed as the database owner, never as `service_role`.
+- **Decision D6 scans:** value shapes (above) fail everywhere in the repo and `dist/`. The bare name `SUPABASE_SECRET_KEY` fails only **outside** an allow-list of paths where it appears as a prohibition: `docs/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, and comments in `.env.example`. Test the scan itself: a planted name in `netlify/**` fails, the same name in `docs/**` passes. RLS tests seed as the database owner, never as `service_role`.
 - Tests run in GitHub Actions on every push. The Agent Console shows the latest CI status of `main`.
 - Netlify Free plan: run E2E against `netlify dev` or a local build in CI, not on paid deploy previews, unless needed.
 - **Go/no-go report:** a list of the suites run, pass/fail, the new tests added, known gaps, and a release recommendation.

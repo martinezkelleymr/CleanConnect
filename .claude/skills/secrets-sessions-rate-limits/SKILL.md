@@ -7,17 +7,20 @@ description: "Implement and review secrets handling, the Agent Console password 
 
 ## Secrets
 - Store secrets only in Netlify env vars with the Functions scope. List them in `.env.example` (names only). `.env*` is git-ignored.
-- CI fails if `dist/` or the repo contains `sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_` or `whsec_` (gitleaks + a grep step).
-- **No Supabase secret key (D6).** CI also fails if the name `SUPABASE_SECRET_KEY` or any `sb_secret_` value appears anywhere (code, config, `.env.example`, docs, `dist/`).
+- CI scans the repo and `dist/` everywhere for secret **value shapes** and fails on a match: `sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_`, `sk_test_`, `rk_live_`, `whsec_`, PEM blocks (`-----BEGIN ... PRIVATE KEY-----`) and JWT-like strings (`eyJ...\.eyJ...\.`). Use gitleaks plus a grep step.
+- **No Supabase secret key (D6).** The bare name `SUPABASE_SECRET_KEY` fails CI **only outside** an allow-list of paths where it appears as a prohibition: `docs/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md` and comments in `.env.example`. In code, config, `dist/` and everything else it fails. Value shapes have no allow-list.
 - Rotation: create the new value → update the env var → redeploy → revoke the old value → note it in the audit log.
 
 ## Console password and session
 - `CONSOLE_PASSWORD_HASH` = `scrypt$N$r$p$salt$hash`. Verify with `crypto.scrypt` and compare with `crypto.timingSafeEqual`.
-- On success: cookie `cc_console=<base64url(payload)>.<HMAC-SHA256(CONSOLE_SESSION_SECRET)>`, where the payload is `{sid, exp}`. Flags: `HttpOnly; Secure; SameSite=Strict; Path=/api; Max-Age=28800`.
-- Verify the signature and `exp` on every console request. Logout clears the cookie and records `sid` as revoked in Blobs.
+- The gate is a second factor on top of a super_admin Supabase session (D8; docs/06 §11, §12).
+- On success: cookie `__Host-cc_console=<base64url(payload)>.<HMAC-SHA256(CONSOLE_SESSION_SECRET)>`, payload `{sid, sub, iat, last, exp}`. Flags: `Secure; HttpOnly; SameSite=Strict; Path=/`, no `Domain` (the `__Host-` prefix requires `Path=/`).
+- Limits: **30 min idle** (`last`) and **8 h absolute** (`exp`), both checked **on the server**, never by `Max-Age` alone. Re-sign the cookie with a new `last` on each request.
+- On every console request verify the signature, both limits, that `sid` is not revoked, and that `payload.sub` equals the id from `getUser()` for the Bearer token (a mismatch is 401). Logout clears the cookie and records `sid` as revoked in Blobs.
 
 ## CSRF
-- `SameSite=Strict` cookie, plus a double-submit token in the `X-Console-CSRF` header, plus `Origin` equal to the site URL for every POST.
+- Bearer APIs are not CSRF-prone: read the token only from `Authorization: Bearer`, never from a cookie or query string, and send no permissive CORS headers.
+- The console cookie gets all of: `SameSite=Strict`; `Origin` equal to the site URL on every POST (reject if missing); `Sec-Fetch-Site: same-origin` when present; and an `X-Console-CSRF` token bound to the session (HMAC of `"csrf." + sid`, returned at login, kept in page memory only).
 
 ## Rate limits (Free plan: 2 code-based rules)
 - `config.rateLimit` on `/api/console/login` (e.g. 10 per 60 s per IP) and `/api/agent-chat`.
