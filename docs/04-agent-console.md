@@ -2,11 +2,12 @@
 
 > Research date: 2026-12-08. Sources are at the bottom. This is a **design**; no code exists yet.
 > **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4), no Supabase secret key (D6), Supabase Auth with `profiles.role` (D7), the console password as a second factor on top of a `super_admin` session (D8, provisional).
+> **Lead decisions, 2026-12-08:** every `super_admin` must verify with an authenticator app (TOTP), so the console requires a session at `aal2` (closes O1; §3, §3.1). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4; §3.4).
 > Security rules this doc follows: [06-security.md](06-security.md) §§9, 11, 12, 16. Function routes and error codes: [03-architecture.md](03-architecture.md) §4. Build order and checklist: [07-build-plan.md](07-build-plan.md) phase 4.
 
 ## 1. What it does
 
-A page at `/console` in the deployed app, **only for `super_admin`**:
+A page at `/console` in the deployed app, **only for a `super_admin` who verified TOTP in this session (`aal2`)**:
 
 1. **Lists every agent** in `.claude/agents/*.md`, with its name, model and personality (the Agents page).
 2. **Chat with any agent.** Claude is called **only from a Netlify Function**; the Anthropic API key is an environment variable and never reaches the browser.
@@ -21,9 +22,9 @@ Browser /console ── Authorization: Bearer <Supabase access token>  (every re
    │
    ├─ POST /api/agent-chat                       agent-chat.ts (streaming, ≤ 60 s)   Netlify rule 1: 10 / 60 s
    └─ /api/console/:action[/:id]                 console.ts (router)                 Netlify rule 2: 30 / 60 s
-        ├─ POST login            password → signed console cookie + CSRF token
+        ├─ POST login            password (needs aal2) → signed console cookie + CSRF token
         ├─ POST logout           revoke the console session
-        ├─ GET  session          expiry times, approvals left today, deploys this month
+        ├─ GET  session          expiry times, approvals left today, deploys this month, AI budget
         ├─ GET  agents           agents.json (generated at build time)
         ├─ POST agent-job        starts agent-job-background (≤ 15 min) → 202 + jobId
         ├─ GET  job/:id          job status and events from Netlify Blobs
@@ -65,31 +66,60 @@ The gate covers **the Agents page data, chat, jobs, proposals and Approve**. Eve
 1. **Kill switch** (§3.5). Off → `503 disabled`, nothing else runs.
 2. **Supabase session, checked with `getUser()`.** The Bearer access token is verified by Supabase Auth on every console request, not just its signature: a signed-out, deleted or banned user is refused at once even though their JWT has not expired. A new Supabase client is built per request with the publishable key and the caller's token. No secret key exists (D6).
 3. **Role read fresh:** `select role from public.profiles where id = <user id>` with the caller's client, under RLS, on **this** request. Anything but `super_admin` → `403 forbidden`. No role from the request body, `user_metadata`, a JWT claim or a cache. Demoting the role in the SQL editor stops console access on the next request (06 §3).
-4. **Console cookie** (D8, every action except `login`): valid signature, not past `exp`, not idle too long, `sid` not revoked, and **`cookie.sub` equals the user id from `getUser()`**. Missing or expired → `401 console_session_required`.
-5. **CSRF** on every POST (§3.2). Failure → `403 csrf_failed`.
-6. **Rate limits** (Blobs counters keyed by the verified user id, §3.4).
-7. **Input validation**, then the work.
+4. **`aal2` (TOTP verified in this session).** Read the `aal` claim from the access token. `getUser()` has just verified that token, so its claims can be trusted. The value must be `aal2`; a missing `aal` means `aal1`. The `getUser()` response must also list at least one **verified TOTP factor** (§3.1). Otherwise → `403 mfa_required`. Checked again on every request; never cached.
+5. **Console cookie** (D8, every action except `login`): valid signature, not past `exp`, not idle too long, `sid` not revoked, **`cookie.sub` equals the user id from `getUser()`**, and **`cookie.session_id` equals the token's `session_id` claim** (§3.2). Missing, expired or bound to another session → `401 console_session_required`.
+6. **CSRF** on every POST (§3.2). Failure → `403 csrf_failed`.
+7. **Rate limits and budgets** (Blobs counters keyed by the verified user id, §3.4).
+8. **Input validation**, then the work.
 
-The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8).
+The role check runs before the `aal2` check, so a non-admin always gets `forbidden` and never learns that the console wants a second factor.
 
-### 3.1 D8: the console password, a second factor on a `super_admin` session
+The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8). A `super_admin` who gets `403 mfa_required` is sent to the TOTP step (§3.1), not to the "no access" page.
+
+### 3.1 Two factors on top of the session: TOTP (`aal2`) and the D8 console password
+
+To reach the console a `super_admin` needs, in this order: a Supabase sign-in, a TOTP code verified **in this session** (`aal2`), and the console password (D8).
+
+#### TOTP: required for every `super_admin` (lead, 2026-12-08)
+
+How Supabase reports it [S1][S2]:
+- The access token carries an `aal` claim. `aal1` means a normal sign-in (password, email code, Google). `aal2` means the user also verified a second factor in this session. A token without `aal` is `aal1`.
+- The level belongs to the session. A refreshed token in the same session keeps `aal2`. A new sign-in starts a new session at `aal1`.
+- After a factor is unenrolled, tokens drop to `aal1` only at the next refresh. That is why step 4 also requires a verified TOTP factor in the `getUser()` response (supabase-js `listFactors()` reads the same `user.factors` list; the guard tests confirm the field).
+- Phone MFA stays off, so `aal2` here always means TOTP.
+
+What the UI does on `403 mfa_required`:
+1. It calls `supabase.auth.mfa.listFactors()` in the browser.
+2. **No verified TOTP factor:** it shows **enrollment** first (`mfa.enroll()` → QR code → the user enters a code → `mfa.challenge()` + `mfa.verify()`).
+3. **A verified factor exists:** it shows the **challenge** (enter the 6-digit code → `mfa.challenge()` + `mfa.verify()`).
+4. On success supabase-js holds a new `aal2` token. The UI retries the request once. It never loops.
+
+- The enroll and challenge screens live in `src/auth/`, which the console cannot edit (§3.6). Owner: `supabase-auth-engineer`.
+- Copy (EN/ES; Maria approves the Spanish before launch):
+  - Challenge: "Enter the 6-digit code from your authenticator app." / "Ingresa el código de 6 dígitos de tu app de autenticación."
+  - Enrollment: "Set up an authenticator app to use the console." / "Configura una app de autenticación para usar la consola."
+- **Backup:** enroll a second authenticator (for example a second device) right after the first. If both are lost, the lead deletes the factor in the Supabase dashboard (Authentication → Users) and enrolls again. There is no API path for this (no secret key, D6). The audit log cannot see a dashboard change, so record the reset in the weekly review.
+- Every `mfa_required` refusal on `login` is written to the audit log.
+
+#### D8: the console password
 
 **Kept, with Argus's conditions (06 §16):**
 
-- **Console login requires a `super_admin` session first.** `POST /api/console/login` runs steps 1–3 above before it even looks at the password, so the password form is never reachable from the open internet.
-- **The cookie is bound to the user.** Its signed payload is `{ sid, sub, iat, last, exp }`. On every request `sub` must equal the `getUser()` result. Neither the cookie alone nor the Supabase session alone reaches Approve.
+- **Console login requires a `super_admin` session at `aal2` first.** `POST /api/console/login` runs steps 1–4 above before it even looks at the password, so the password form is never reachable from the open internet or from an `aal1` session.
+- **The cookie is bound to the user and to the `aal2` session.** Its signed payload is `{ sid, sub, session_id, aal, iat, last, exp }`. `session_id` and `aal` are copied from the access token at login, and `aal` is always `aal2` (login refuses anything else). On every request `sub` must equal the `getUser()` id, and `session_id` must equal the token's `session_id`. If the user signs in again (a new session, back at `aal1`), the old cookie no longer matches: the server revokes its `sid`, clears it and returns `401 console_session_required`. The user then does TOTP and the console password again. Neither the cookie alone nor the Supabase session alone reaches Approve.
 - **The password is at least 20 random characters and unique**: different from the lead's Supabase and Google passwords, generated by a password manager. Otherwise D8 adds nothing.
 - **Storage:** `CONSOLE_PASSWORD_HASH` is a scrypt hash (`N=2^17, r=8, p=1`, random salt), compared with `crypto.timingSafeEqual`. Functions scope, **Production context only**.
 - **Failures:** 5 per 15 minutes per user **and** per IP (Blobs), then a 15-minute lockout. Every success and failure goes to the audit log.
 
-**Open question for the lead (not decided):** require **Supabase TOTP MFA** for `super_admin`, so the guard also checks the access token's `aal` claim is `aal2`. TOTP is free on every Supabase project and is a true second factor (something you have); the console password is something you know. If approved, a token at `aal1` gets `403 mfa_required` and the console UI sends the lead to the TOTP step. See [decisions.md](decisions.md), open items.
+TOTP is something you have; the console password is something you know. With both, a stolen Supabase password alone never reaches Approve.
 
 ### 3.2 Console cookie and CSRF
 
 | Item | Setting |
 |---|---|
 | Name and flags | `__Host-cc_console`; `Secure; HttpOnly; SameSite=Strict; Path=/`; **no `Domain`** (the `__Host-` prefix requires `Path=/` and no domain) |
-| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_SESSION_SECRET, payload)>`; payload `{ sid, sub, iat, last, exp }` |
+| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_SESSION_SECRET, payload)>`; payload `{ sid, sub, session_id, aal, iat, last, exp }` |
+| Session binding | `session_id` and `aal` (`aal2`) come from the access token at login. Each request needs the token's `session_id` to match and the token to be at `aal2` (gate step 4 runs first). A mismatch revokes `sid`, clears the cookie and returns `401 console_session_required` |
 | Idle limit | **30 minutes**: `now - last > 30 min` → `401 console_session_required`. Each accepted request re-signs the cookie with a new `last` |
 | Absolute limit | **8 hours** from `iat` (`exp`), never extended |
 | Logout | `POST /api/console/logout` adds `sid` to the revoked list (Blobs `console-sessions`, strong consistency) and clears the cookie. The UI then signs out of Supabase with an explicit scope |
@@ -121,9 +151,27 @@ Bearer-token routes are not CSRF-prone on their own (a browser never adds the `A
 | Background agent jobs | Blobs | 10 per day |
 | **Approvals** | Blobs | **At most 5 per day** (America/New_York day) → `429 approvals_exhausted` |
 | Deploys | Blobs | Warn at 15, block at 18 per month (`429 deploy_budget_blocked` unless the lead overrides) |
-| Anthropic tokens | Blobs + Anthropic Console | Daily token budget (proposed 1,000,000); monthly spend limit in the Anthropic Console (proposed $50; the lead sets both). `max_tokens` 4,000 for chat, 16,000 for proposals |
+| Anthropic tokens, daily | Blobs (`budgets`) | Daily token budget, proposed **1,000,000** (America/New_York day) → `429 token_budget_exhausted`. `max_tokens` 4,000 for chat, 16,000 for proposals |
+| **Anthropic spend, monthly** | Anthropic Console | **$50 a month, a hard limit, approved and set by the lead** (2026-12-08) → `429 budget_reached` |
 
 The two Netlify rules run before the function, so floods cost no function time. Blobs counters run after auth, so they count verified users and an attacker cannot burn someone else's budget. All return `429` with `Retry-After`.
+
+#### Anthropic spend: what happens at the limit
+
+The $50 limit is enforced by Anthropic, not by our code. Our counters only make it less likely that we reach it.
+
+1. **The API refuses.** At a spend limit we set, Anthropic returns **HTTP 400 `invalid_request_error`**, and the message starts with "You have reached your specified API usage limits" [A1]. (The tier's own cap returns 429 with `error.details.error_code: "enforced_spend_limit_reached"`, SDK class `Anthropic.EnforcedSpendLimitReachedError` [A1][A2]. Our $50 is far below that cap, but handle it the same way.)
+2. **The function detects it in one place** (`isBudgetError()` in `_lib/anthropic.ts`): either of the two cases above. No error code exists yet for our own limit, so the 400 case matches the start of the message. It is covered by a unit test. Any other error stays `agent_error`, which is still safe.
+3. **Nothing is retried in a loop.** The SDK does not retry a 400, and its retries for a 429 are capped at 2. On a budget error our code does not retry at all: chat ends the stream with `{"error":"budget_reached"}`. A background job stops, saves its checkpoint and ends with `status:"error"` and code `budget_reached`. The job loop never tries the next step.
+4. **The function sets a flag** in Blobs `budgets` (`anthropic_blocked_until` = 00:00 UTC on the 1st of next month, when access normally resumes) and writes one audit entry. While the flag is set, chat and job starts return `429 budget_reached` with `Retry-After` **before** calling Claude. If the lead raises the limit early, they clear the flag with the Netlify CLI.
+5. **The console shows it** and disables Send and Start job. It does not retry by itself:
+   - EN: "Budget reached. The monthly AI limit is used up. Chat and agent jobs are paused until {date}. Approve, Reject and Revert still work."
+   - ES: "Presupuesto alcanzado. Se agotó el límite mensual de IA. El chat y las tareas de los agentes están en pausa hasta el {date}. Aprobar, Rechazar y Revertir siguen funcionando."
+   - Daily budget, EN: "Today's AI budget is used up. Chat and agent jobs resume after midnight (New York time)." ES: "Se agotó el presupuesto de IA de hoy. El chat y las tareas de los agentes vuelven después de la medianoche (hora de Nueva York)."
+
+Approve, Reject and Revert call only GitHub, so they keep working at the limit.
+
+**Numbers to watch.** At Opus 5.5 prices ($4 in / $20 out per million tokens), 1,000,000 tokens a day costs about $4–$20. So $50 can be used up in 3 to 13 busy days, and the monthly limit will usually bind before the daily budget. The `session` action shows tokens used today and an **estimated** spend this month in integer cents (from `usage` × a price table). The Anthropic Console stays the source of truth. Open for the lead: lower the daily budget (e.g. 250,000) if the console should last the whole month.
 
 ```ts
 // rate-limit rule in code (one per function; the Free plan allows two in total)
@@ -183,18 +231,19 @@ Open: Argus recommends also denying `docs/06-security.md`, because it defines th
 // netlify/functions/agent-chat.ts  (sketch)
 import Anthropic from "@anthropic-ai/sdk";
 import type { Config, Context } from "@netlify/functions";
-import { consoleGuard } from "./_lib/console-session"; // kill switch → getUser → role → cookie → CSRF
+import { consoleGuard } from "./_lib/console-session"; // kill switch → getUser → role → aal2 → cookie → CSRF
 import { take, spendCheck } from "./_lib/ratelimit";
 import { getAgent } from "./_lib/agents";
 import { http, toResponse } from "./_lib/http";
+import { isBudgetError, blockUntilNextMonth } from "./_lib/anthropic";
 
 const client = new Anthropic(); // reads ANTHROPIC_API_KEY; holds no per-user state
 
 export default async (req: Request, _ctx: Context) => {
   try {
-    const caller = await consoleGuard(req, { csrf: true });           // throws 503/401/403
+    const caller = await consoleGuard(req, { csrf: true });           // throws 503/401/403 (incl. mfa_required)
     if (!(await take("chat", caller.userId, 30, 3600))) throw http(429, "rate_limited");
-    await spendCheck();                                               // daily token budget
+    await spendCheck();             // monthly flag → 429 budget_reached; daily budget → 429 token_budget_exhausted
     const { agent: agentName, messages } = parseChat(await req.json()); // schema: roles, length, total size
     const agent = getAgent(agentName);                                // allow-listed; prompt + model id
 
@@ -220,8 +269,11 @@ export default async (req: Request, _ctx: Context) => {
           }
           const final = await stream.finalMessage();
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true, stop_reason: final.stop_reason })}\n\n`));
-        } catch {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: "agent_error" })}\n\n`)); // never leak details
+        } catch (err) {
+          const budget = isBudgetError(err);                  // §3.4; no retry either way
+          if (budget) await blockUntilNextMonth();            // flag in Blobs + one audit entry
+          const error = budget ? "budget_reached" : "agent_error";
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error })}\n\n`)); // never leak details
         } finally {
           controller.close();
         }
@@ -297,6 +349,7 @@ The function **validates the input itself** (the path policy in §3.6, sizes, UT
    - Uses a **task budget** (`output_config.task_budget`, beta `task-budgets-2026-03-13`) or a hard cap of N iterations, to finish well inside 15 min.
    - After each step it writes progress events to Blobs with `consistency: "strong"`, e.g. `{status:"running", events:[...], updatedAt}`.
    - It stops by about **13 min** of wall-clock time and saves a "continue" checkpoint (the message history) so the user can resume the job in a new run.
+   - On a budget error (§3.4) it stops at once, saves the checkpoint and ends with `status:"error"`, code `budget_reached`. It never retries the step.
 3. The client polls `GET /api/console/job/:id` every 2–3 s, or uses exponential backoff up to 10 s, and renders the events. When the job ends with `status:"proposal_ready"`, the diff view opens (`GET /api/console/proposal/:id`).
 4. Background functions are fire-and-forget and give no automatic retry guarantee to the client. The job record is the source of truth: if `updatedAt` is older than 2 min while the status is `running`, report `stalled` and offer a resume from the checkpoint.
 5. Polling counts against Netlify rule 2 (30 per 60 s). Polling every 3 s uses 20 of them; keep it at that pace or slower.
@@ -355,5 +408,8 @@ The build checklist moved to [07-build-plan.md](07-build-plan.md), **phase 4 (co
 - Netlify — Blobs (consistency): https://docs.netlify.com/build/data-and-storage/netlify-blobs/
 - Netlify — Environment variables: https://docs.netlify.com/build/environment-variables/overview/
 - Netlify — Rate limiting: https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/
-- Supabase — MFA (TOTP, `aal2`): https://supabase.com/docs/guides/auth/auth-mfa (fetched as raw `.mdx` for 06-security.md)
+- [S1] Supabase — MFA (`aal` and `amr` claims, server-side checks, unenroll downgrade): https://supabase.com/docs/guides/auth/auth-mfa (raw `.mdx` read 2026-12-08)
+- [S2] Supabase — TOTP MFA (enroll, challenge, verify): https://supabase.com/docs/guides/auth/auth-mfa/totp (raw `.mdx` read 2026-12-08)
+- [A1] Claude API — Rate limits and spend limits (reaching a spend limit you set; tier cap): https://platform.claude.com/docs/en/api/rate-limits (read 2026-12-08)
+- [A2] Claude API — Errors, error codes and SDK retries: https://platform.claude.com/docs/en/api/errors and https://platform.claude.com/docs/en/api/handle-errors (read 2026-12-08)
 - OWASP — Cross-Site Request Forgery Prevention Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
