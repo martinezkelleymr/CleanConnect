@@ -456,6 +456,40 @@ Prefer `security invoker` + RLS. Use `security definer` only when RLS cannot exp
 - This signs off the **design**. I review the SQL migration, the two webhook routes, the write-path helper and the pgTAP and Vitest suites again before payments go live.
 - Payments still need the Supabase Pro upgrade first (section 5 and the README), which also turns on leaked-password protection (O5).
 
+**Round 3: Penny's fixes (ADR commit `5d63cb7`, 03 §5.3 and §5.5, Argus, 2026-12-08).**
+
+| # | Status | What the ADR now says | Left over |
+|---|---|---|---|
+| S9 | **Addressed** | Two layers (ADR §8.7). Layer 1: the browser never sends a PaymentIntent id; the function stores the id Stripe just returned, through `attach_payment` with an HMAC proof. Layer 2: every Stripe write on a stored id goes through one helper (`_lib/stripe-writes.ts`) that re-reads the PaymentIntent with the read-only key and checks `metadata.booking_id`, `usd`, the amount and, for a capture, `capture_cents`. A failed check makes no Stripe write, answers `409 payment_mismatch` and raises `stripe_write_mismatch`. A source-scan test keeps `STRIPE_SECRET_KEY` and the write calls in that one file | 05 does not list the §8.7 tests yet (S11) |
+| S2 | **Addressed** | Three channels (ADR §8.8): alerts in the `audit` Blobs store shown in the console, Stripe's failure emails, and a weekly SQL check with two queries | **[A]** The lead confirms in the Stripe Dashboard that failure emails exist for all four endpoints |
+| S3 | **Addressed** | ADR §6.1: live Stripe values only in the Production context. `stripeMode()` accepts only `rk_live_` or `rk_test_`, refuses a live key outside Production, and fails closed (`500 misconfigured` plus an alert) | **[A]** Nell confirms the run-time context property. Nell checks once in the Netlify UI that no live value is visible to previews or branch deploys |
+| S4 | **Addressed** | 64 lowercase hex characters, decoded to 32 bytes on both sides, with a pattern check before use (an empty key is impossible), and one fixture file shared by Vitest and pgTAP | None |
+| S5 | **Addressed** | `413` raises the `payload_too_large` alert; the fix is a higher cap or thin events | None |
+| S6 | **Partly** | 05 X7 covers `anon` and `authenticated` on `stripe_events` | Still to add (phase 5): no read of `vault.decrypted_secrets` for either role, no secret or computed HMAC in any error, and the RPC is `volatile` (Tessa, Rowan) |
+| S8 | **Addressed** | `max_payment_cents()` has `execute` revoked from `public`, `anon` and `authenticated`. It is not on the exception list, and pgTAP proves `42501` | None |
+
+**The `attach_payment` HMAC proof is acceptable.**
+- It is `authenticated`-only, so the named `anon` exception list does not change. It still checks `auth.uid()` first, so it follows section 13 item 4 **and** adds the proof.
+- The proof covers the booking, the PaymentIntent id, `auth.uid()` and a timestamp within 60 s. A browser has no `STRIPE_DB_SECRET`, so a direct REST call fails with `CS401`. A proof cannot be moved to another booking or another user.
+- The id is stored once. The client secret goes to the browser only after the attach succeeds. On failure the function cancels only the PaymentIntent it created in the same request, using the id from Stripe's response.
+- The proof uses the same `STRIPE_DB_SECRET` as `apply_stripe_event`, kept apart by a different prefix (`cc-attach-v1` against `cc-stripe-v1`) and a different field layout. I accept one key for both: they live in the same place, so a leak of one is a leak of the other anyway. Layer 2 still protects every Stripe write if that key leaks.
+
+**Two other changes in `5d63cb7`, both acceptable:**
+- A PaymentIntent without our `metadata.booking_id` (for example a Stripe Billing invoice) is ignored with `200`. A dispute on one still alerts. We always write the metadata ourselves, so this cannot hide a booking payment.
+- `event.account` that does not match the Account gets `200` and the `account_mismatch` alert. That is better than a `500`, which Stripe would retry for 3 days without ever succeeding.
+
+**New Low items:**
+- **S10:** the 03 §3 env table and `.env.example` still describe `STRIPE_DB_SECRET` as used by the webhook only. `bookings-create` now holds it too, to sign `attach_payment`. Owners: Lloyd (03), Nell (`.env.example`).
+- **S11:** ADR §8.7 lists the `attach_payment` and `stripe-writes` tests, but 05 does not include them yet. Owner: Tessa.
+
+**Pending (Ada, in progress when I reviewed):** the committed webhook example (`knowledge/payments-engineer/examples/02-webhook.mjs`) does not match the final ADR yet. Ada's uncommitted changes, seen on 2026-12-08, fix all three points below; they count once they are committed and `knowledge/run-all.sh` passes. The three points:
+- it answers an `event.account` mismatch with `500 bad_shape` instead of `200` plus `account_mismatch`;
+- it has a stale "Not in ADR 0002 yet" comment;
+- its mode check does not yet refuse a live key outside the Production context.
+Using `500 bad_shape` for a retrieved object with the wrong shape (for example a dispute whose PaymentIntent was not expanded) is fine: that is our bug, and Stripe's retries give time to fix it.
+
+**Verdict after round 3: SIGN-OFF stands. Conditions S9 and S2 are met.** S3 and S2 each keep one fact for Nell or the lead to confirm. S6, S10, S11 and the example alignment go into phase 5. I still review the SQL, the routes, the write helper and the tests before payments go live.
+
 This blocks **payments go-live**, not the sign-in work.
 
 ---
@@ -474,8 +508,8 @@ This blocks **payments go-live**, not the sign-in work.
 | F8 | Medium | `getClaims()` accepts signed-out or banned users for up to 1 hour | `getUser()` on all admin routes; role read fresh everywhere | Linus |
 | F9 | Medium | Reset code in the URL can leak through history, logs or `Referer` | `replaceState`; `no-referrer` on `/auth/*`; no URL or body logging | Piper, Linus |
 | F10 | Medium | The two Netlify rules are earmarked for `/api/console/login`, which is now one route among many | Rule 1 agent-chat (10/60 s), rule 2 console router `/api/console/:action` (30/60 s) | Nell, Linus |
-| F11 | Medium | Path policy drift: `docs/04-agent-console.md` and the `llm-safety` skill still allow `supabase/migrations/**` and deny only some function files; approvals are listed as 20/day | Replace with the canonical list (12) and 5/day. Path list **fixed** (re-checked 2026-12-08: 04 §3.6 and `llm-safety` match section 12). **Still open:** `secrets-sessions-rate-limits` says approvals 20/day, and it and `netlify-functions` still put a Netlify rule on `/api/console/login` instead of the console router (F10) | Linus (doc 04), agent-builder (skills) |
-| F12 | Medium | The `secrets-sessions-rate-limits` skill sets the console cookie `Path=/api` and `Max-Age=28800` with no idle limit; `__Host-` requires `Path=/` | `__Host-cc_console`, `Path=/`, 30 min idle / 8 h absolute in the signed payload. **Fixed in the skill** (re-checked 2026-12-08), but it still lacks `session_id` and `aal` in the payload (04 §3.2). My own example `knowledge/security-expert/examples/01-console-session.mjs` also lacks `sub`, `session_id` and `exp` | agent-builder |
+| F11 | Medium | Path policy drift: `docs/04-agent-console.md` and the `llm-safety` skill still allowed `supabase/migrations/**` and denied only some function files; approvals were listed as 20/day | Canonical list (12) and 5/day. **Fixed** (re-checked 2026-12-08 after commit `0cde75d`): 04 §3.6, `llm-safety`, `secrets-sessions-rate-limits` and `netlify-functions` all match; approvals are 5/day and no rule sits on `/api/console/login` alone | Linus (doc 04), agent-builder (skills) |
+| F12 | Medium | The `secrets-sessions-rate-limits` skill set the console cookie `Path=/api` and `Max-Age=28800` with no idle limit; `__Host-` requires `Path=/` | **Fixed** (re-checked 2026-12-08 after `0cde75d`): `__Host-cc_console`, `Path=/`, payload `{ sid, sub, session_id, aal, iat, last, exp }`, 30 min idle and 8 h absolute checked on the server, bound to `sub` and `session_id`; my example `01-console-session.mjs` matches and its tests pass | agent-builder |
 | F13 | Medium | Scheduled jobs have no user token | Keep-alive via a no-data `security invoker` RPC; data jobs via a per-job HMAC RPC (11.3) | Nell, Rowan |
 | F14 | Medium | The console password is "something you know", like the Supabase password; if both are the same, D8 adds nothing | Different, ≥ 20-character password; bind the cookie to `sub` and `session_id`. **TOTP is now required (D10.3)**, which gives a true second factor | Lead, Linus |
 | F15 | Low | Supabase sign-out defaults to all devices, which surprises users | Always pass `scope` (10) | Piper, Wren |
@@ -483,12 +517,12 @@ This blocks **payments go-live**, not the sign-in work.
 | F17 | Low | `style-src 'unsafe-inline'` | Move inline styles to files, then drop it | Sable, Piper |
 | N1 | **High** until applied; **Low** after | `POST /auth/v1/verify` accepts any emailed code (sign-up, recovery, magic link, PKCE-flow tokens) with no CAPTCHA and no attempt counter, whatever the template shows (section 6) | **Decided (D10.1)** on both projects: OTP length 10, expiry 900 s, `rate_limit_verify` 10 (burst 30, fixed). Read back with `GET`; count the digits in a real preview email | Lead (settings), Vera (list and tests) |
 | F18 | Medium | Supabase lets an `aal1` session enroll the **first** TOTP factor. Someone who has an admin's password could plant their own authenticator before the real owner | Enroll and verify TOTP **before** the role is granted; the grant SQL refuses without a verified factor; the guard requires `aal2`, a verified factor and `totp` in `amr`; lock enrollment ("Verify Enabled") afterwards (16, item 4a) | Lead, Vera (guard), Rowan (SQL check) |
-| F19 | Medium | A lost authenticator reset leaves the account with no factor for a while; anyone with the password could enroll one in that window | Backup authenticator from day one; break-glass **demotes first**, then removes factors and sessions, re-enrolls, re-grants (16, item 4b) | Lead, Vera (runbook) |
+| F19 | Medium | A lost-authenticator reset leaves the account with no factor for a while; anyone with the password could enroll one in that window. **Still open in the runbooks (2026-12-08):** `docs/specs/auth-flow.md` §4.12 ("at the next login the person is a `super_admin` with no factor and sees 4.11 again"), 04 §3.1 "Backup", 03 §5.2, the `auth-roles-rls` skill and `knowledge/supabase-auth-engineer/docs/mfa-totp.md` describe the reset **without demoting first** and without reopening and re-locking enrollment | One runbook everywhere, as in 16 item 4b: **demote first**, then remove the factors, delete the sessions, open enrollment, enroll two authenticators, check, re-grant with the factor-checked SQL, lock enrollment again. Blocks console go-live | Lead; Vera (spec and runbook), Linus (04), Lloyd (03), agent-builder (skill and knowledge) |
 | F20 | Medium | The Supabase Management API token is an account-level credential. A classic token can read the project's API keys (`GET /v1/projects/{ref}/api-keys?reveal=true`), including the RLS-bypassing secret key D6 forbids | Dashboard first; if a token is needed, a scoped, short-lived token without key-reading permissions, on the lead's machine only, revoked after use; add the `sbp_` shape to the CI secret scan (16, item 4c) | Lead; Tessa and Nell (CI scan); agent-builder (skills) |
 | F21 | Low | A 1,000,000-token daily budget lets one bad day (stolen admin session, injected agent loop) spend $4 to $20 and drain the $50 month in 3 to 13 days | Daily limit of 150 cents of estimated spend, 1,000,000 tokens as a backstop (section 12; lead decides O4) | Lead, Linus |
-| S2–S9 | Medium and Low | ADR 0002 review findings (S1 and S7 closed) | See 14.1 | See 14.1 |
+| S2–S11 | Low (all Medium ones addressed) | ADR 0002 review findings. S1, S7 closed; S2, S3, S4, S5, S8, S9 addressed; S6 partly; S10, S11 new | See 14.1 | See 14.1 |
 
-**Release gate:** F1 to F4 and N1 block the launch of sign-in. F18 and F19 block console go-live. F5 blocks payments go-live; for ADR 0002, S9 and S2 must be fixed in the design before the phase 5 build starts. Medium items must be done or have a dated owner before launch.
+**Release gate:** F1 to F4 and N1 block the launch of sign-in. F18 and F19 block console go-live. F5 blocks payments go-live (the ADR 0002 design conditions S9 and S2 are met, 14.1 round 3; the build and its tests still need my review). Medium items must be done or have a dated owner before launch.
 
 ---
 
@@ -507,7 +541,7 @@ This blocks **payments go-live**, not the sign-in work.
 - Condition 3: the console login route itself needs a valid `super_admin` session at `aal2`, so the password form is never exposed to the open internet.
 - **TOTP is required for every `super_admin` (D10.3).** The guard refuses anything below `aal2` with `403 mfa_required` (03 §5.2). TOTP is free on every Supabase plan. It is a true second factor (something you have), which the console password is not. Supabase does **not** enforce it for us: it only reports `aal`, so the guard is the control. My recommendations for the gaps are in item 4.
 
-**3. Stripe webhook under D6: ADR 0002 (D9).** The signature is checked in the Netlify Function (two routes, two secrets); the database write goes through the HMAC-checked `apply_stripe_event`. I sign off the final design (14.1), with S9 and S2 fixed before the phase 5 build starts. Option D (a secret key just for the webhook) and a Supabase Edge Function stay rejected.
+**3. Stripe webhook under D6: ADR 0002 (D9).** The signature is checked in the Netlify Function (two routes, two secrets); the database write goes through the HMAC-checked `apply_stripe_event`. I sign off the final design (14.1); its conditions S9 and S2 are met (round 3). Option D (a secret key just for the webhook) and a Supabase Edge Function stay rejected.
 
 **4. TOTP for `super_admin` (D10.3): my recommendations.**
 
@@ -556,6 +590,36 @@ This blocks **payments go-live**, not the sign-in work.
   - **Revoke it** on the account tokens page right after use, even though it would expire. Note the date in the weekly review.
   - If it may have leaked: revoke it, read the auth config back and compare, and rotate anything it could read.
 - **CI:** add the Supabase token shape `sbp_` to the secret-scan value shapes (F20).
+
+---
+
+## 17. Review of the 2026-12-08 change set (`9dd5343..HEAD`)
+
+Scope: decisions D9 and D10, docs 03, 04, 05 and 07, ADR 0001 and 0002, the auth specs, `.env.example`, `.claude/skills` and `knowledge/**`. Everything is design and examples; no app code exists yet.
+
+**What I checked:**
+- A secret-value scan of every added line in the range (`sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, Stripe `sk_`, `rk_` and `whsec_`, `sbp_`, PEM keys, JWT-like strings): **no matches**. Every mention of `SUPABASE_SECRET_KEY` or `service_role` is a prohibition (D6 holds).
+- `knowledge/run-all.sh`: **all runnable examples pass**.
+- The guard example (`knowledge/supabase-auth-engineer/examples/02-function-guard.mjs`):
+  - It answers `401` when the token has no `session_id` or a malformed one, so the console cookie can always be bound to a session. It fails closed. Good.
+  - It checks the role **before** MFA, then requires all three: `aal` exactly `"aal2"`, `totp` in `amr`, and a verified `totp` factor on the `getUser()` answer. It checks them on every request with no cache. Unenrolled, aal1, no claim and a phone-only factor are all tested. Good.
+  - It reads the claims without verifying the signature, but only after `getUser()` has had the Auth server verify the token. That is acceptable for this admin path only.
+- Skills: F11 and F12 fixed; the TOTP, N1 and SMTP settings match section 6 and section 16.
+
+**Findings in the change set:**
+
+| # | Severity | Issue | Owner |
+|---|---|---|---|
+| F19 | Medium | The break-glass runbooks do not demote first (see 15) | Vera, Linus, Lloyd, agent-builder; the lead |
+| S6, S10, S11 | Low | Missing secret-path tests; `STRIPE_DB_SECRET` described as webhook-only; §8.7 tests not in 05 (14.1) | Tessa, Rowan, Lloyd, Nell |
+| R1 | Low | O4 in `docs/decisions.md` does not mention my recommendation (150 cents a day of estimated spend, 1,000,000 tokens as a backstop, section 12) | Orchestrator |
+| R2 | Low | The `secrets-sessions-rate-limits` and `netlify-functions` gate order says "`aal2` plus a verified TOTP factor" but not "`totp` in `amr`", which the guard example and 04 require | agent-builder |
+| R3 | Low (pending) | The committed webhook example is not aligned with the final ADR yet. Ada's uncommitted changes fix it; it counts once committed with `run-all.sh` passing (14.1, "Pending") | agent-builder (in progress) |
+
+**Verdict: SIGN-OFF on this change set.** There is no Critical or High finding.
+- F19 must be fixed before **console go-live** (it is already a gate in section 15). The Low items go into the build phases that own them.
+- The webhook example alignment was in progress when I reviewed; I have not seen it yet.
+- This signs off designs, docs, skills and examples. It does not sign off app code: each build phase still needs my review of its code and tests.
 
 ---
 
