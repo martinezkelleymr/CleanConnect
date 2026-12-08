@@ -2,6 +2,7 @@
 
 > Owner: product-strategist (Marco). Date: 2026-12-08. Status: draft for the project lead.
 > Builds on D6 (no Supabase secret key) and D7 (Supabase Auth) in the wave context. Those two entries are not yet in `docs/decisions.md`, so this spec treats them as given and does not restate their mechanics.
+> Updated 2026-12-08 with the lead's decisions: 12-character password (rule in `docs/06-security.md` section 5), support@cleanconnect.com, TOTP for super_admin, custom SMTP before launch, Maria approves the Spanish sign-in text.
 > Numbers are marked **[A]** (assumption, no source yet) or cite a source. No new external numbers are used in this file.
 
 ## 1. Goal and who it is for
@@ -90,7 +91,7 @@ Feature: Sign up with email and password
 
   Scenario: Happy path
     Given I am not signed in and I am on the sign-up form
-    When I enter a valid email and a password of at least 8 characters and submit
+    When I enter a valid email and a password that meets the rules (12 or more characters, with a lowercase letter, an uppercase letter and a digit) and submit
     Then I see "Check your email" / "Revisa tu correo" with the address I typed
     And I am not signed in yet
     And a confirmation email was sent in the language of my app
@@ -103,8 +104,9 @@ Feature: Sign up with email and password
     And if I started from a booking draft I land back on that draft, otherwise on Home
 
   Scenario: Weak or invalid input
-    When I submit an invalid email or a password shorter than 8 characters
+    When I submit an invalid email, or a password that is shorter than 12 characters or lacks a lowercase letter, an uppercase letter or a digit
     Then I see an inline message next to the field, in my language
+    And the message names the rule that failed
     And my typed email is kept and the password is not shown or logged
 
   Scenario: Email already registered
@@ -208,7 +210,7 @@ Feature: Forgot and reset password
 
   Scenario: Set a new password
     Given I opened a valid reset link
-    When I enter a new password of at least 8 characters, twice, and submit
+    When I enter a new password that meets the same rules as sign-up (12 or more characters, with a lowercase letter, an uppercase letter and a digit), twice, and submit
     Then my password is changed
     And I am signed in and see a success message
     And the old password no longer works
@@ -220,6 +222,10 @@ Feature: Forgot and reset password
   Scenario: Too many requests
     When I ask for reset links too quickly
     Then I see a calm "Try again in a few minutes" message and no technical error text
+
+  Scenario: Reset email does not arrive
+    Given I asked for a reset link and nothing came after a few minutes
+    Then the screen shows "Check your spam folder, or write to support@cleanconnect.com" / "Revisa tu carpeta de spam, o escribe a support@cleanconnect.com"
 
   Scenario: Google-only account
     Given my account was created with Continue with Google and has no password
@@ -285,6 +291,10 @@ Feature: Unconfirmed email
     When I choose "Send the confirmation again"
     Then a new email is sent, with the same 60-second cooldown as in S1
 
+  Scenario: Confirmation email does not arrive
+    Given I waited a few minutes and the email is not in my inbox
+    Then I see "Check your spam folder, or write to support@cleanconnect.com" / "Revisa tu carpeta de spam, o escribe a support@cleanconnect.com"
+
   Scenario: Confirm on another device
     Given I confirm the email on my laptop
     When I log in on my phone
@@ -314,6 +324,13 @@ Feature: Wrong password
     When I fail several times in a row [A: 5 in 10 minutes]
     Then I am asked to wait a few minutes or reset my password
     And the message never says whether the account exists
+    And the message offers "Need help? support@cleanconnect.com" / "¿Necesitas ayuda? support@cleanconnect.com"
+
+  Scenario: Account locked
+    Given the account is locked after too many failed attempts [A]
+    When I try to log in
+    Then I see a calm message that says to wait or reset my password, with support@cleanconnect.com for help
+    And I see no technical error text
 
   Scenario: No leakage in the logs
     Then neither the password nor the full email is written to logs or analytics events
@@ -338,6 +355,7 @@ Feature: super_admin-only Agents page, chat and Approve
     Given I am signed in as super_admin
     When I open the Agents page
     Then the server confirms my session with getUser and reads my role fresh from profiles
+    And my session is at aal2 (TOTP verified), otherwise I am refused
     And I then pass the console password gate (second factor, D8)
     And I see the agents
 
@@ -364,9 +382,32 @@ Feature: super_admin-only Agents page, chat and Approve
     When I try to change my own role through the API or any screen
     Then it fails and my role stays "user"
 
+  Scenario: Enroll the authenticator app (first time)
+    Given I am super_admin, signed in at aal1, and I have no TOTP factor
+    When I open the Agents page
+    Then I am sent to enroll an authenticator app and see no agent data
+    And I enroll by scanning a QR code (or typing the setup key) and entering a 6-digit code
+    And after a valid code my session is at aal2 and I can continue
+    And the setup key is shown only on this screen and is never logged
+
+  Scenario: Challenge on every sign-in
+    Given I am super_admin with an enrolled TOTP factor
+    When I log in with my password
+    Then my session is aal1 and Agents, chat and Approve return 403 with a "verify your authenticator" code
+    And after I enter a valid 6-digit code the session is aal2 and the same calls work
+    And a wrong or reused code is refused with a calm message
+
+  Scenario: Lost device
+    Given I lost the phone that holds my authenticator
+    Then I cannot use the console
+    And the lead recovers the account in the Supabase SQL editor: unenroll the TOTP factor, then enroll a new one at next sign-in
+    And there is no self-service recovery path in the app
+
   Scenario: Audit
     Then every chat start, Approve and refusal is written to the audit log with the user id and time
 ```
+
+The aal2 gate itself (guard code, error code and routes) is specified in `docs/04-agent-console.md`, which Linus is updating. Tessa tests the criteria above against that gate. These criteria close the earlier open item on TOTP for super_admin: it is now required, not recommended.
 
 Deploy-credit note: the Approve screen keeps its "this commits to main and deploys" warning and the deploy counter (interaction-design skill).
 
@@ -394,9 +435,11 @@ Wren owns the final strings and `src/i18n/en.json` / `es.json` (same keys in bot
 - **One message for wrong email or wrong password**, and one neutral message for forgot password and for an existing email on sign-up. These protect against account guessing and are also easier to translate.
 - **Confirm, not "verify"**, in both languages ("Confirma tu correo"). Show the address the email went to, so a typo is visible.
 - **Button labels**: "Continue with Google" / "Continuar con Google" (follow Google's branding rules for the button; check them). "Log in" / "Iniciar sesión"; "Log out" / "Cerrar sesión"; "Create account" / "Crear cuenta". Avoid mixing "Sign in" and "Log in" in the same product.
-- **Auth emails** (confirmation, reset) need EN and ES versions, chosen from the language saved on the device at the time of sign-up. They are templates in the Supabase project, plus custom SMTP (the default sender only mails team members). Subject lines short, one action button, a plain link under it, and "If you did not ask for this, ignore this email."
+- **Auth emails** (confirmation, reset) need EN and ES versions, chosen from the language saved on the device at the time of sign-up. They are templates in the Supabase project, plus custom SMTP (the default sender only mails team members). Custom SMTP is required before launch. The provider is chosen during implementation, and the sending domain needs SPF, DKIM and DMARC. Every auth email shows support@cleanconnect.com as the help contact. Subject lines short, one action button, a plain link under it, and "If you did not ask for this, ignore this email."
 - **Errors** in the user's words, with no codes: "That link has expired. Send a new one?" / "Este enlace ha caducado. ¿Enviamos uno nuevo?"
-- **Password help text** states the rule once ("At least 8 characters"), with a show/hide toggle, and no complicated composition rules **[A: follows common modern guidance, not verified here]**.
+- **Password help text** states the rule up front, once, with a show/hide toggle: "At least 12 characters, with a lowercase letter, an uppercase letter and a number" / "Al menos 12 caracteres, con una minúscula, una mayúscula y un número". Symbols are not required. The rule comes from `docs/06-security.md` section 5. Paste and password managers must work.
+- **Support contact**: support@cleanconnect.com in help text, account-locked and email-trouble messages and every auth email. The mailbox is created and configured before launch.
+- **Spanish approval**: Maria approves every Spanish sign-in string before launch. This is a release gate (see section 10).
 - **Gate copy at the pay step**: explain the why, not the demand: "Create an account to confirm and pay. Your price and time are saved." / "Crea una cuenta para confirmar y pagar. Guardamos tu precio y tu horario."
 - **Agents page denial** (signed in, wrong role): neutral and short, EN/ES, no hint about what the page contains.
 - Do not name the role in customer copy ("user", "pro" are internal). Customers see "Account"; pros see "Pro account".
@@ -418,10 +461,10 @@ Wren owns the final strings and `src/i18n/en.json` / `es.json` (same keys in bot
 5. **OTP vs password.** The interaction-design skill still says "sign in (OTP)" in the quote-to-book flow, but D7 chose email+password and Google. Should the skill be updated (agent-builder), and do you want a passwordless option later?
 6. **Terms and privacy.** Do you need a consent checkbox at sign-up (and a minimum age statement)? Needs your legal input.
 7. **Sessions.** Log out this device only at launch? Should a password reset sign out all devices?
-8. **Email confirmation.** Required before first login (proposed). It adds friction but stops fake accounts and bad receipts. Agree? Also, who pays for custom SMTP (a provider and a sending domain are needed before any real user can sign up)?
+8. **Email confirmation.** Required before first login (proposed). It adds friction but stops fake accounts and bad receipts. Agree? **Custom SMTP part: RESOLVED 2026-12-08.** Custom SMTP is approved and required before launch, with the provider chosen during implementation. Still open: confirm that email confirmation is required before first login.
 9. **Google.** Who owns the Google Cloud project and consent screen, and is a brand-verified consent screen needed before launch (a real name and logo, not "unverified app")?
 10. **Same email on Google and password.** Do you want accounts merged automatically when Google has verified the email? (Needs confirmation of Supabase behaviour from Rowan.)
-11. **super_admin recovery.** Confirm super_admin is held on one account only, and that you have a recovery plan if you lose it (the SQL editor is the only way to re-grant).
+11. **super_admin recovery.** Partly answered 2026-12-08: a lost authenticator device is recovered by the lead in SQL (unenroll the factor, then re-enroll). Still open: confirm super_admin is held on one account only, and the plan if the lead loses the account or SQL editor access.
 12. **Webhook and scheduled functions.** The Stripe webhook and scheduled functions have no user token. OK to document them as the only exceptions, protected by the Stripe signature and a scheduled-only entry point?
 
 ## 9. Dependencies and hand-offs (via the orchestrator)
@@ -432,4 +475,16 @@ Wren owns the final strings and `src/i18n/en.json` / `es.json` (same keys in bot
 - **Tessa:** convert the Gherkin into Playwright (mobile and desktop, EN and ES, axe) and pgTAP tests (role cannot be changed; non-super_admin cannot reach console functions).
 - **Nell:** quote throttling under the 2-rule Free limit; env vars (URL and publishable key only).
 - **Piper:** booking-draft persistence across sign-up, and confirmation-link behaviour between Safari and an installed PWA on iOS.
+- **Linus:** the aal2 gate in `docs/04-agent-console.md` must match the S8 TOTP criteria (403 with a "verify your authenticator" code at aal1).
+- **Maria (via the orchestrator):** review and approve all Spanish sign-in strings.
 - **Agent-builder:** update the interaction-design skill (OTP wording) and the product-strategist knowledge notes after D6/D7 are logged.
+
+## 10. Release gates for auth
+
+Auth does not launch until all of these are true:
+
+1. **Spanish approved.** Maria has reviewed and approved every Spanish sign-in string (forms, errors, emails, help text, the lock and email-trouble messages). Tessa checks that `es.json` has no unapproved sign-in key. The approval is recorded in the release notes.
+2. **Custom SMTP live.** Real confirmation, reset and security emails send from the chosen provider and domain, with SPF, DKIM and DMARC passing.
+3. **Support mailbox ready.** support@cleanconnect.com exists, is configured and is monitored.
+4. **Password rule in force.** The Supabase setting matches `docs/06-security.md` section 5 (12 characters, lowercase, uppercase, digit), and the sign-up and reset screens show it.
+5. **TOTP gate in force.** A super_admin at aal1, or without an enrolled factor, cannot use the console (S8).
