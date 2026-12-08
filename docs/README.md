@@ -14,6 +14,7 @@ These docs give the expert agent team its context. The team itself lives in `.cl
 | 04 | [Agent Console](04-agent-console.md) | A `/console` page that lists `.claude/agents`, chats through a Netlify Function, and commits agent-proposed changes to GitHub only after **Approve**. Covers the password gate, fine-grained token, path allow-list, rate limits, and long jobs via background functions + Blobs |
 | — | [Decision log](decisions.md) | Fixed decisions: PWA on Netlify with no other servers, Approve commits straight to `main`, Netlify Free plan, fine-grained PAT, and how the agent team works |
 | — | [Expert agent roster](expert-roster.md) | The 13 agents that design, build, test, deploy and run CleanConnect, with a skill matrix showing the owner and the sharers of each skill |
+| — | [Agent knowledge](../knowledge/README.md) | Per-agent reference notes from the official docs (with source links) and tested worked examples |
 | 05 | [Testing and accessibility](05-testing-accessibility.md) | Test pyramid (Vitest, pgTAP RLS tests, Playwright mobile E2E, PWA checks, Lighthouse CI, secret scans) and WCAG 2.2 AA plan, including bilingual (EN/ES) needs |
 
 ## Key decisions at a glance

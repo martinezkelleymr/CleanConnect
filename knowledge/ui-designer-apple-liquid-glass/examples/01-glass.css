@@ -1,0 +1,43 @@
+/* Example 1: CleanConnect glass tokens + tab bar. Apple-inspired, legible, with fallbacks. */
+:root {
+  --cc-accent: #0060df;                 /* 5.62:1 on white (dark mode #4da3ff: 6.48:1 on #1c1c1e), see 02-contrast.test.mjs */
+  --cc-label: #1c1c1e;
+  --cc-glass-tint: rgb(255 255 255 / 0.72);
+  --cc-glass-border: rgb(255 255 255 / 0.55);
+  --cc-glass-blur: blur(20px) saturate(180%);
+  --cc-radius-bar: 28px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --cc-label: #f2f2f7; --cc-accent: #4da3ff; --cc-glass-tint: rgb(28 28 30 / 0.72); --cc-glass-border: rgb(255 255 255 / 0.12); }
+}
+
+.cc-tabbar {
+  position: fixed;
+  inset-inline: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  display: flex; justify-content: space-around;
+  border-radius: var(--cc-radius-bar);
+  background: var(--cc-glass-tint);           /* tint keeps text legible over any backdrop */
+  border: 1px solid var(--cc-glass-border);
+  color: var(--cc-label);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .cc-tabbar { -webkit-backdrop-filter: var(--cc-glass-blur); backdrop-filter: var(--cc-glass-blur); }
+}
+.cc-tabbar a { min-width: 44px; min-height: 44px; display: grid; place-items: center; color: inherit; }
+.cc-tabbar a[aria-current="page"] { color: var(--cc-accent); font-weight: 600; }
+.cc-tabbar a:focus-visible { outline: 3px solid var(--cc-accent); outline-offset: 2px; border-radius: 12px; }
+
+@media (prefers-reduced-transparency: reduce) {
+  .cc-tabbar { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+  .cc-tabbar { background: #1c1c1e; }
+}
+@media (prefers-contrast: more) {
+  .cc-tabbar { background: Canvas; color: CanvasText; border: 2px solid CanvasText; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cc-tabbar a { transition: transform 160ms ease-out; }
+  .cc-tabbar a:active { transform: scale(0.94); }
+}

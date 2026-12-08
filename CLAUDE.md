@@ -14,6 +14,9 @@ Changing a fixed decision needs the project lead's approval and a new entry in `
 ## Docs
 `docs/README.md` is the index. Read the relevant doc before working: business model (01), PWA (02), architecture (03), Agent Console (04), testing and accessibility (05), decisions, expert roster.
 
+## Agent knowledge
+Each agent has `knowledge/<agent-name>/` with `docs/` (notes from the official documentation, each with its source link) and `examples/` (worked examples; runnable ones pass `knowledge/run-all.sh`). Every agent reads its folder before answering and prefers it over memory. `agent-builder` owns `knowledge/**`; the Agent Console cannot edit it.
+
 ## The agent team
 The team is defined in `docs/expert-roster.md` and built as project subagents in `.claude/agents/`, with project skills in `.claude/skills/`. Each agent preloads its skills through the `skills:` field.
 

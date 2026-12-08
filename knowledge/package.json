@@ -1,0 +1,12 @@
+{
+  "name": "cleanconnect-knowledge-examples",
+  "private": true,
+  "type": "module",
+  "description": "Dependencies for the runnable examples in knowledge/*/examples. Run: npm install && ./run-all.sh",
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
+    "@playwright/test": "1.63.0",
+    "axe-core": "^4.14.1",
+    "stripe": "^23.2.0"
+  }
+}

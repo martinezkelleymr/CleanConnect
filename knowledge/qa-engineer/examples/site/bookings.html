@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bookings · CleanConnect</title>
+<style>body{font:1rem/1.5 system-ui,sans-serif;margin:1rem}button{min-height:44px;min-width:44px}.err{color:#b3261e}</style></head>
+<body>
+<main>
+  <h1>Your bookings</h1>
+  <ul id="list" aria-label="Upcoming bookings"></ul>
+  <p id="msg" role="status"></p>
+</main>
+<script type="module">
+  const t = (navigator.language || 'en').startsWith('es')
+    ? { empty: 'Aún no tienes reservas.', error: 'No pudimos cargar tus reservas. Inténtalo de nuevo.', cancel: 'Cancelar' }
+    : { empty: 'No bookings yet.', error: "We couldn't load your bookings. Try again.", cancel: 'Cancel' };
+  const fmt = (cents) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100);
+  try {
+    const res = await fetch('/api/bookings');
+    if (!res.ok) throw new Error(res.status);
+    const rows = await res.json();
+    if (!rows.length) document.getElementById('msg').textContent = t.empty;
+    for (const b of rows) {
+      const li = document.createElement('li');
+      li.textContent = `${b.service} · ${fmt(b.price_cents)} `;
+      const btn = document.createElement('button'); btn.textContent = t.cancel;
+      btn.setAttribute('aria-label', `${t.cancel} ${b.service}`);
+      li.append(btn); document.getElementById('list').append(li);
+    }
+  } catch { const m = document.getElementById('msg'); m.textContent = t.error; m.className = 'err'; }
+</script>
+</body></html>

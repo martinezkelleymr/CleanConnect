@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your home · CleanConnect</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, -apple-system, sans-serif; margin: 1rem; color: #1c1c1e; }
+    label { display: block; font-weight: 600; margin-top: 1rem; }
+    input, select { font-size: 1rem; min-height: 44px; width: 100%; box-sizing: border-box; }
+    .hint { color: #4a4a4f; font-size: .875rem; }
+    .error { color: #b3261e; font-size: .875rem; }
+    button { min-height: 44px; margin-top: 1.5rem; background: #0060df; color: #fff; border: 0; border-radius: 12px; padding: 0 1.25rem; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Your home</h1>
+    <form id="f" novalidate>
+      <label for="zip">ZIP code</label>
+      <input id="zip" name="zip" inputmode="numeric" autocomplete="postal-code" required aria-describedby="zip-hint zip-error" pattern="\d{5}">
+      <p id="zip-hint" class="hint">Miami-Dade, Broward or Palm Beach</p>
+      <p id="zip-error" class="error" hidden>Enter a 5-digit ZIP code.</p>
+
+      <label for="beds">Bedrooms</label>
+      <select id="beds" name="beds"><option>1</option><option selected>2</option><option>3</option><option>4+</option></select>
+
+      <fieldset>
+        <legend>Service</legend>
+        <label><input type="radio" name="svc" value="standard" checked> Standard</label>
+        <label><input type="radio" name="svc" value="deep"> Deep</label>
+      </fieldset>
+
+      <button type="submit">Choose a time</button>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    document.getElementById('f').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const zip = document.getElementById('zip'), err = document.getElementById('zip-error');
+      const ok = /^\d{5}$/.test(zip.value);
+      err.hidden = ok; zip.setAttribute('aria-invalid', String(!ok));
+      if (!ok) { zip.focus(); return; }
+      document.getElementById('status').textContent = 'Saved. Choose a time next.';
+    });
+  </script>
+</body>
+</html>
