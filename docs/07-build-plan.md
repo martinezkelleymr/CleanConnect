@@ -207,6 +207,10 @@ These came from Argus's re-review. None blocks the push to `main`. Each has a **
 | L-f | Low | The RPC error lookup uses `Object.hasOwn` or a `Map`, bad JSON returns 400, and the error codes match 03. | agent-builder | Before phase 3 |
 | L-g | Low | The security-expert knowledge examples are stale. | agent-builder | Before the next security review |
 | L-i | Low | The webhook 64 KB cap counts bytes from the stream, and every 413 is logged and alerted. | Nell, Penny | Phase 5 |
+| L-j | Low | docs/06 §2 STRIDE gets a row for guessing an email code at `/verify`, and the §15 findings table gets an N1 row. | Vera | With the next docs/06 edit, before phase 0 ends |
+| L-k | Low | docs/05 E6 and the code-field line say "6 to 10 digits, expect 10", the same as auth-flow §4.2. | Tessa | Before phase 2 |
+| L-l | Low | `knowledge/supabase-auth-engineer/docs/smtp-and-email-templates.md` keeps the official "6-digit OTP" wording and adds a note that CleanConnect sets length 10 (6 to 10 allowed). | agent-builder | Before phase 2 |
+| L-m | Low (operations) | Weekly check, and after any "password changed" complaint: look in the Auth logs for bursts of 403 `otp_expired` or 429 on `/verify` from one IP or against one email. Automate it when a paid plan or log drain exists. | Vera (check), Nell (log drain) | Before real users |
 
 Gates for N2 and N3 come from the re-review. The gates for the L items are **proposed** by Vera from the phase each one touches; Lloyd and Argus confirm or change them.
 
