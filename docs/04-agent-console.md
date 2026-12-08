@@ -98,7 +98,7 @@ What the UI does on `403 mfa_required`:
 - Copy (EN/ES; Maria approves the Spanish before launch):
   - Challenge: "Enter the 6-digit code from your authenticator app." / "Ingresa el código de 6 dígitos de tu app de autenticación."
   - Enrollment: "Set up an authenticator app to use the console." / "Configura una app de autenticación para usar la consola."
-- **Backup:** enroll a second authenticator (for example a second device) right after the first. If both are lost, the lead deletes the factor in the Supabase dashboard (Authentication → Users) and enrolls again. There is no API path for this (no secret key, D6). The audit log cannot see a dashboard change, so record the reset in the weekly review.
+- **Backup:** enroll a second authenticator (for example a second device) right after the first. If both are lost, the lead runs the break-glass path: **demote first** (role back to `user`), then remove the factors, delete the user's sessions, open enrollment, enroll two authenticators, check, re-grant `super_admin` with the factor-checked SQL, and lock enrollment again (06 §16 item 4b). There is no API path for this (no secret key, D6). The audit log cannot see a dashboard change, so record the reset in the weekly review.
 - Every `mfa_required` refusal on `login` is written to the audit log.
 
 #### D8: the console password

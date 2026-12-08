@@ -94,7 +94,7 @@ flowchart TD
   M1 -- no verified factor --> ME[4.11 Set up authenticator] -->|code ok, now aal2| C5
   M1 -- factor, aal1 --> MC[4.12 Enter authenticator code] -->|code ok, now aal2| C5
   M1 -- aal2 --> C5[Console password gate, D8]
-  MC -- lost authenticator --> ML[Contact the lead, SQL unenroll, then 4.11 again]
+  MC -- lost authenticator --> ML[Contact the lead: demote, reset, re-enroll on 4.11, re-grant]
   C5 --> C6[Agents]
   C6 -- 401 or 403 on any call --> C4
 ```
@@ -311,7 +311,7 @@ Template per screen: route, purpose, primary action, content, states, accessibil
 - **Content.** Top bar (Help). `h1` "Enter your authenticator code". One line: "Open your authenticator app and enter the 6-digit code for CleanConnect." One field. The primary button. Under it, plain text: "Lost your authenticator? Contact the project lead." and a text button "Log out". Nothing else, so a second visit takes about five seconds.
 - **No "remember this device".** Every sign-in asks once. (Fewer steps would weaken the control; one field is already minimal.)
 - **Flow.** At each submit the app lists the person's TOTP factor, creates a fresh challenge and verifies the code. On success the session is refreshed at aal2 and the person goes to "next", or to the console gate (D8) and then Agents. The app never offers a way to skip the step.
-- **Lost authenticator.** The screen has no self-service reset, by design (a self-service reset would be a way around the second factor). The line tells the person to contact the project lead. **Recovery runbook (for the lead, not for users):** the lead removes the person's TOTP factor with an SQL unenroll run in the Supabase SQL editor as the database owner (never `service_role`, D6), and signs out that person's sessions. At the next login the person is a `super_admin` with no factor and sees 4.11 again. Vera writes and tests the exact statement and puts it in the runbook; it is not written here.
+- **Lost authenticator.** The screen has no self-service reset, by design (a self-service reset would be a way around the second factor). The line tells the person to contact the project lead. **Recovery runbook (for the lead, not for users):** after confirming who is asking out of band, the lead, in the Supabase SQL editor as the database owner (never `service_role`, D6), runs the break-glass path: **demote first** (role back to `user`), then remove the factors, delete the user's sessions, open enrollment, enroll two authenticators, check, re-grant `super_admin` with the factor-checked SQL, and lock enrollment again (06 §16 item 4b). The person is never a `super_admin` without a factor: while they re-enroll on 4.11 they are a plain `user`. Vera writes and tests the exact statement and puts it in the runbook; it is not written here.
 - **States.**
   - Wrong code (`mfa_verification_failed`): `auth.mfa.error.invalid`; the field keeps focus with its text selected; it is not cleared by the screen reader's announcement. After three wrong tries in a row the same message gains one extra line: "Check that your phone's date and time are set automatically." (`auth.mfa.error.clock`), because a drifting clock is the usual cause.
   - Expired (a code from an old 30-second window, or `mfa_challenge_expired`): `auth.mfa.error.expired`: "That code has expired. Enter the new code from your app."
