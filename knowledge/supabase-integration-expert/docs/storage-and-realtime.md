@@ -16,7 +16,7 @@ Sources:
               and (storage.foldername(name))[1] = (select auth.jwt()->>'sub'));
   ```
 - Owner read: `using ((select auth.jwt()->>'sub') = owner_id)`.
-- The service key bypasses all Storage RLS; server only.
+- Supabase's service key bypasses all Storage RLS; CleanConnect has none (D6), so Storage access always goes through the user's own token and Storage policies.
 - CleanConnect: private bucket `job-photos`, path `<booking_id>/<file>`; policies check that the user is the booking's customer or assigned pro.
 
 ## Realtime Postgres Changes

@@ -38,5 +38,6 @@ Read every file in your knowledge folder `knowledge/payments-engineer/` first: t
 ## Rules
 - Prices and fees are computed only on the server. Never trust amounts sent by the client.
 - Test-mode keys outside production. Never log card data.
+- No Supabase secret key or `service_role` exists (D6). A user-initiated payment function writes as the caller (Bearer token under RLS, or a narrow `security definer` RPC). The Stripe webhook has no user, so how it writes to the database is an open question for the lead: raise it in your hand-off report and do not invent a bypass.
 - `security-expert` and `qa-engineer` review every money-moving change.
 - End with a hand-off report as in `definition-of-done`.

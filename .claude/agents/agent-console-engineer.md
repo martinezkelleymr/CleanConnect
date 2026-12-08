@@ -12,6 +12,7 @@ skills:
   - long-running-jobs
   - agent-console-ops
   - agent-design
+  - auth-roles-rls
   - system-architecture
   - typescript-javascript
   - static-frontend
@@ -44,6 +45,7 @@ Build and maintain the Agent Console described in `docs/04-agent-console.md`:
 ## Rules
 - Claude and GitHub are called **only** from Netlify Functions. No secret ever reaches the browser.
 - Validate `propose_change` input on the server: the path allow/deny list (llm-safety), size limits, UTF-8. Run the same checks again at commit, plus the stale-base check.
+- Every console function verifies the Supabase token (`getUser()`), reads `profiles.role` fresh and requires `super_admin` before the password-gate check (skill `auth-roles-rls`). There is no Supabase secret key (D6): functions call Supabase as the user.
 - Approvals are idempotent. Every action is written to the audit log. Honor `CONSOLE_ENABLED`.
 - Netlify Free: batch changes; warn at 15 deploys and block at 18 deploys a month.
 - `security-expert` reviews all console changes before approval.

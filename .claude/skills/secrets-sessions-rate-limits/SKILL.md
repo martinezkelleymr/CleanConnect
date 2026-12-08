@@ -8,6 +8,7 @@ description: "Implement and review secrets handling, the Agent Console password 
 ## Secrets
 - Store secrets only in Netlify env vars with the Functions scope. List them in `.env.example` (names only). `.env*` is git-ignored.
 - CI fails if `dist/` or the repo contains `sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_` or `whsec_` (gitleaks + a grep step).
+- **No Supabase secret key (D6).** CI also fails if the name `SUPABASE_SECRET_KEY` or any `sb_secret_` value appears anywhere (code, config, `.env.example`, docs, `dist/`).
 - Rotation: create the new value → update the env var → redeploy → revoke the old value → note it in the audit log.
 
 ## Console password and session

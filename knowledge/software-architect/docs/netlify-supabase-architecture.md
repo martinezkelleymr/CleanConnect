@@ -14,7 +14,7 @@ Sources:
 |---|---|---|
 | UI, routing, offline shell | Static assets on Netlify CDN + service worker | cheapest, fastest |
 | User-scoped reads/writes | Browser → Supabase REST (PostgREST) with publishable key + user JWT, **guarded by RLS** | no server code, one SQL statement per request |
-| Privileged writes, 3rd-party APIs (Claude, GitHub, Stripe) | Netlify Functions with secrets in Functions-scoped env vars | secrets never in the browser |
+| Trusted writes, 3rd-party APIs (Claude, GitHub, Stripe) | Netlify Functions that verify the caller's token and write as the user under RLS (or via a narrow `security definer` RPC); third-party secrets in Functions-scoped env vars | secrets never in the browser; no Supabase secret key (D6) |
 | Work > 60 s (agent jobs) | Background function (15 min) + Blobs progress | sync functions stop at 60 s |
 | Periodic jobs (reminders, cleanup) | Scheduled functions (30 s each) | no cron server |
 | Live updates | Supabase Realtime (Postgres Changes, RLS-checked) | no websocket server |

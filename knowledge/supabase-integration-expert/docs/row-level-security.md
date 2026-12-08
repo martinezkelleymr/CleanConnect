@@ -14,6 +14,6 @@ Source: https://supabase.com/docs/guides/database/postgres/row-level-security
   - add `to authenticated` so policies are skipped for `anon`;
   - add explicit filters in client queries (`.eq('customer_id', uid)`) even though RLS already filters;
   - prefer `security definer` helper functions in a non-exposed schema for joins to other tables.
-- **Bypassing RLS:** the `service_role` (secret key `sb_secret_...`) has `BYPASSRLS`. Never use it in the browser. Views bypass RLS by default unless created with `with (security_invoker = true)` (Postgres 15+).
+- **Bypassing RLS:** Supabase's `service_role` (secret key) has `BYPASSRLS`; CleanConnect does not use it anywhere (decision D6). Views bypass RLS by default unless created with `with (security_invoker = true)` (Postgres 15+). Table owners and `security definer` functions also bypass it, so every `security definer` function must `revoke execute ... from public, anon`, check `auth.uid()` and the role inside, and `set search_path = ''`.
 
-CleanConnect application: every table in `public` enables RLS in the same migration that creates it; the secret key exists only in Netlify Functions env vars (Functions scope).
+CleanConnect application: every table in `public` enables RLS in the same migration that creates it. There is no secret key. Money, status and trust columns have no client update grant (use column-level grants); they change only through narrow `security definer` RPCs. Roles live in `public.profiles.role`, granted only by SQL (see `auth.md`).

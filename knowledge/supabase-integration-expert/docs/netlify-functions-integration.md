@@ -13,6 +13,6 @@ Sources:
   export const config: Config = { path: "/hello" }
   ```
 - Types come from `npm install @netlify/functions`. Local dev: `netlify dev` (CLI) or `@netlify/vite-plugin`.
-- Read secrets with `Netlify.env.get("SUPABASE_SECRET_KEY")` (or `process.env`). Mark them secret and give them the **Functions** scope only, so they never reach the build output or the browser.
+- Read env vars with `Netlify.env.get("SUPABASE_URL")` (or `process.env`). Secrets (Stripe, Anthropic, GitHub, console) are marked secret with the **Functions** scope only, so they never reach the build output or the browser. `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are the only Supabase variables (decision D6); there is no Supabase secret key.
 - Synchronous functions time out after **60 s** (see netlify-engineer knowledge for background/scheduled limits).
-- CleanConnect pattern: the browser sends its Supabase access token; the function verifies it with `auth.getUser(token)`, then uses a **secret-key client only for the specific privileged write**, never echoing service-role data back without filtering.
+- CleanConnect pattern (D6): the browser sends its Supabase access token; the function verifies it (`getClaims()` for ordinary requests, `auth.getUser(token)` for super_admin actions, which also catches revoked sessions), then builds a client **per request** with the publishable key and `global.headers.Authorization = Bearer <token>` and does its reads and writes as the user under RLS. Trusted writes use a narrow `security definer` RPC. Treat an empty PATCH result (200 with `[]`) as 404. Verifying callers and roles is owned by `supabase-auth-engineer`; see `examples/02-verify-user.mjs`.

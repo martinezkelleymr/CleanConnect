@@ -6,11 +6,10 @@ description: "Implement Supabase Auth, Storage and Realtime for CleanConnect wit
 # Supabase Auth, Storage, Realtime
 
 ## Auth
-- Methods: email OTP / magic link and Google OAuth. Phone OTP comes later (needs an SMS provider).
+- Methods (decision D7): email + password and Continue with Google (PKCE). Details, `profiles` and roles: skills `supabase-auth-email-oauth` and `auth-roles-rls` (owner `supabase-auth-engineer`). Phone OTP comes later (needs an SMS provider).
 - Under Auth settings → URL configuration, list the production URL **and** `https://deploy-preview-*--<site>.netlify.app` patterns as redirect URLs.
 - Client: `createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)`. Keep the session in the default storage. Call `onAuthStateChange` to update the UI.
-- On first sign-in, create the `profiles` row (a trigger on `auth.users`, or the first-run flow).
-- Functions verify users with `supabase.auth.getUser(accessToken)` (using the secret-key client) or by checking the JWT against the project's JWKS. Then they act on `user.id`.
+- Functions build a client per request with the publishable key plus the caller's Bearer token, verify it (`getClaims()`; `getUser()` for super_admin actions), then act on the verified `user.id` under RLS. No secret key (D6).
 
 ## Storage
 - Bucket `job-photos` is private. Upload path `{booking_id}/{before|after}/{uuid}.jpg`. Resize on the client to ≤ 1600 px, JPEG quality ~0.8, to save the 1 GB Free storage.

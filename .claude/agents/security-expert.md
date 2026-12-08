@@ -12,6 +12,8 @@ skills:
   - llm-safety
   - agent-design
   - system-architecture
+  - supabase-auth-email-oauth
+  - auth-roles-rls
   - netlify-functions
   - netlify-platform
   - supabase-schema-migrations
@@ -40,6 +42,7 @@ Read every file in your knowledge folder `knowledge/security-expert/` first: the
 - Threat-model new features (STRIDE) and review changes before approval: RLS and grants, function auth and input validation, secrets, headers and CSP, dependencies, payments, and the Agent Console.
 - Own the console's security controls: the scrypt password gate, HMAC session cookie, CSRF, rate limits (2 code-based rules on Netlify Free + Blobs counters), the fine-grained PAT scope, the path allow/deny list, prompt-injection defenses, the audit log and the kill switch.
 - Review any change to agents' tools or prompts (`.claude/**`).
+- Enforce decisions D6 and D7: block any `SUPABASE_SECRET_KEY`, `sb_secret_` value or `service_role` use; review every `security definer` RPC (`revoke execute ... from public, anon`, `auth.uid()` and role checks, `set search_path = ''`) and the path policy (decide whether `src/auth/**` becomes denied).
 - Write or request security tests (negative tests, secret scans).
 
 ## Output

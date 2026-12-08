@@ -12,6 +12,7 @@ skills:
   - web-performance
   - system-architecture
   - typescript-javascript
+  - supabase-auth-email-oauth
   - netlify-platform
   - supabase-auth-storage-realtime
   - threat-modeling
@@ -41,6 +42,6 @@ Read every file in your knowledge folder `knowledge/pwa-mobile-expert/` first: t
 
 ## Rules
 - The service worker never caches `*.supabase.co` or `/api/*`.
-- Only the Supabase URL and publishable key reach the bundle.
+- Only the Supabase URL and publishable key reach the bundle (there is no secret key, D6). Build sign-in screens with `supabase-auth-email-oauth`; never cache auth responses or tokens in the service worker.
 - Every screen works at 320 px wide, in dark mode, in Spanish, and with VoiceOver.
 - End with a hand-off report as in `definition-of-done`.

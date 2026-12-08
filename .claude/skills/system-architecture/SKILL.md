@@ -7,22 +7,22 @@ description: "CleanConnect system architecture: static Netlify front end + Netli
 
 ## Fixed (see docs/decisions.md)
 - PWA on Netlify: a static front end and Netlify Functions. **No other servers.**
-- Supabase Free: the browser uses only `SUPABASE_URL` + the publishable key (`sb_publishable_...`), with RLS on every table. The secret key (`sb_secret_...`) is used only inside functions.
+- Supabase Free: the browser **and** the functions use only `SUPABASE_URL` + the publishable key (`sb_publishable_...`), with RLS on every table (decision D6). **There is no Supabase secret key and no `service_role` anywhere.** A function builds a client per request with the publishable key plus the caller's `Authorization: Bearer <access_token>`, so its writes run as the user under RLS (or through a narrow `security definer` RPC).
 - Netlify Free plan. Approve in the Agent Console commits straight to `main`. GitHub access is a fine-grained PAT.
 
 ## Where does this logic run?
 | Put it in… | When |
 |---|---|
 | Browser → Supabase directly | Reads and writes that RLS can fully protect (own profile, own properties, reading your own bookings, reviews) |
-| Synchronous Netlify Function (≤ 60 s) | Needs a secret, a trusted calculation (price, fee, commission), a write to protected columns, or a third-party API (Stripe, Claude, GitHub) |
+| Synchronous Netlify Function (≤ 60 s) | Needs a secret (Stripe, Claude, GitHub), a trusted calculation (price, fee, commission), a write to protected columns (through a narrow RPC that checks `auth.uid()` and the role), or a third-party API |
 | Streaming function (≤ 60 s, 20 MB) | Token-by-token responses (agent chat) |
 | Background function (≤ 15 min, returns 202) | Long jobs (multi-step agent work, bulk iCal sync). State lives in Netlify Blobs |
 | Scheduled function | Supabase keep-alive, nightly sync, reminders |
 | Netlify Blobs | Small server-side state not suited to Postgres: job status, rate-limit counters, proposals, audit log |
 
 ## Rules
-- Money, status and trust columns (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`) are written only by functions.
-- Functions verify the Supabase user from the `Authorization: Bearer` access token; never trust IDs sent in the request body.
+- Money, status and trust columns (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`) have no client write grant. They change only through a narrow `security definer` RPC (`revoke execute ... from public, anon`; it checks `auth.uid()` and the role inside; `set search_path = ''`) called by a function with the user's token.
+- Functions verify the Supabase user from the `Authorization: Bearer` access token (`getClaims()` for ordinary requests; `getUser()` for super_admin actions) and read the role fresh from `public.profiles` under RLS; never trust IDs sent in the request body. Auth design belongs to `supabase-auth-engineer` (skill `auth-roles-rls`). Open question for the lead: the Stripe webhook and scheduled functions have no user.
 - The service worker never caches Supabase or `/api/*` responses.
 - Keep Free-plan budgets in mind: Supabase pauses after 7 idle days and holds 500 MB; Netlify has 300 credits/month (~20 deploys).
 

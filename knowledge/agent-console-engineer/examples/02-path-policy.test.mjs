@@ -1,19 +1,147 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPath, checkProposal } from './02-path-policy.mjs';
-test('allows app code', () => {
-  for (const p of ['src/pages/book.js', 'supabase/migrations/20261208_reviews.sql', 'docs/notes.md'])
-    assert.equal(checkPath(p), null, p);
+import { ALLOW_GLOBS, DENY_GLOBS, checkPath, checkProposal } from './02-path-policy.mjs';
+
+const PROTECTED = 'path is protected';
+const OUTSIDE = 'path is outside the allow-list';
+
+// The canonical lists, written out again here so a change to the policy file must be a change here too.
+const CANONICAL_ALLOW = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+const CANONICAL_DENY = {
+  '.github/**': ['.github/workflows/ci.yml', '.github/CODEOWNERS'],
+  '.claude/**': ['.claude/agents/orchestrator.md', '.claude/skills/x/SKILL.md', '.claude/settings.json'],
+  'knowledge/**': ['knowledge/qa-engineer/docs/a.md', 'knowledge/run-all.sh'],
+  'CLAUDE.md': ['CLAUDE.md', 'src/CLAUDE.md', 'docs/CLAUDE.md'],
+  'docs/decisions.md': ['docs/decisions.md'],
+  'docs/adr/**': ['docs/adr/0007-auth.md'],
+  '.env*': ['.env', '.env.local', 'src/.env.production', 'tests/.env.test'],
+  'netlify.toml': ['netlify.toml', 'src/netlify.toml'],
+  'netlify/**': ['netlify/functions/bookings-create.ts', 'netlify/functions/console-approve.mts', 'netlify/functions/_lib/http.ts', 'netlify/edge-functions/a.ts'],
+  '**/_headers': ['_headers', 'public/_headers', 'src/deep/_headers'],
+  '**/_redirects': ['_redirects', 'public/_redirects', 'src/deep/_redirects'],
+  'public/sw.js': ['public/sw.js'],
+  'console.html': ['console.html', 'public/console.html'],
+  'src/console/**': ['src/console/app.js', 'src/console/deep/x.css'],
+  'shared/**': ['shared/path-policy.ts'],
+  'vite.config.*': ['vite.config.ts', 'vite.config.mjs', 'src/vite.config.js'],
+  '*.config.{js,mjs,cjs,ts}': ['eslint.config.js', 'playwright.config.mjs', 'postcss.config.cjs', 'vitest.config.ts', 'src/app.config.js'],
+  'tsconfig*.json': ['tsconfig.json', 'tsconfig.app.json', 'src/tsconfig.json'],
+  'package.json': ['package.json', 'src/package.json', 'tests/package.json'],
+  'package-lock.json': ['package-lock.json', 'src/package-lock.json'],
+  'npm-shrinkwrap.json': ['npm-shrinkwrap.json'],
+  'yarn.lock': ['yarn.lock', 'src/yarn.lock'],
+  'pnpm-lock.yaml': ['pnpm-lock.yaml'],
+  'scripts/**': ['scripts/build-agents-json.mjs', 'scripts/deploy.sh'],
+  'supabase/**': ['supabase/migrations/20261208_reviews.sql', 'supabase/tests/rls.test.sql', 'supabase/config.toml'],
+};
+
+test('the policy file has exactly the canonical allow and deny lists', () => {
+  assert.deepEqual(ALLOW_GLOBS, CANONICAL_ALLOW);
+  assert.deepEqual([...DENY_GLOBS].sort(), Object.keys(CANONICAL_DENY).sort());
 });
-test('blocks traversal, protected and unknown paths', () => {
-  const cases = { '../etc/passwd': 'path traversal', 'src/../.claude/agents/x.md': 'path traversal',
-    '/src/a.js': 'absolute or malformed path', '.claude/agents/orchestrator.md': 'path is protected',
-    '.github/workflows/ci.yml': 'path is protected', 'netlify.toml': 'path is protected', 'src/.env.local': 'path is protected',
-    'netlify/functions/console-approve.mts': 'path is protected', 'scripts/deploy.sh': 'path is outside the allow-list' };
-  for (const [p, want] of Object.entries(cases)) assert.equal(checkPath(p), want, p);
+
+test('allows ordinary app paths', () => {
+  const ok = ['src/pages/book.js', 'src/lib/supabase.ts', 'public/icons/icon-192.png', 'index.html', 'offline.html',
+    'styles/glass.css', 'docs/notes.md', 'docs/05-testing-accessibility.md', 'tests/e2e/book.spec.ts'];
+  for (const p of ok) assert.equal(checkPath(p), null, p);
 });
+
+test('src/auth/** is allowed for now (TODO: Argus decides)', () => {
+  assert.equal(checkPath('src/auth/login.js'), null);
+});
+
+for (const [glob, samples] of Object.entries(CANONICAL_DENY)) {
+  test(`denies ${glob}`, () => {
+    for (const p of samples) assert.equal(checkPath(p), PROTECTED, p);
+  });
+}
+
+test('deny wins over allow (paths under an allowed root)', () => {
+  for (const p of ['src/console/app.js', 'public/sw.js', 'public/_headers', 'docs/decisions.md', 'docs/adr/0001.md',
+    'src/package.json', 'src/CLAUDE.md', 'tests/.env'])
+    assert.equal(checkPath(p), PROTECTED, p);
+});
+
+test('everything outside the allow-list is rejected', () => {
+  for (const p of ['README.md', 'LICENSE', 'Makefile', 'index.js', 'lib/a.js', 'netlifyx/a.js', '.git/config', '.gitignore',
+    'C:/Windows/x', 'srcx/a.js', 'src', 'Docs/a.md', 'SRC/a.js', 'index.htm', 'pages/x.html'])
+    assert.equal(checkPath(p), OUTSIDE, p);
+});
+
+test('case tricks cannot reach protected paths', () => {
+  for (const p of ['.CLAUDE/agents/x.md', '.Claude/agents/x.md', 'Claude.md', 'CLAUDE.MD', '.GitHub/workflows/ci.yml',
+    'Knowledge/a.md', 'NETLIFY.TOML', 'Netlify/functions/a.ts', 'NETLIFY/FUNCTIONS/A.TS', 'src/Console/app.js', 'SRC/CONSOLE/app.js',
+    'Public/SW.JS', 'PUBLIC/sw.js', 'Docs/Decisions.md', 'docs/DECISIONS.MD', 'docs/ADR/1.md', '.ENV', 'Console.HTML',
+    'Package.JSON', 'SUPABASE/migrations/a.sql', 'Scripts/a.sh', 'Shared/a.ts', 'VITE.CONFIG.TS', 'Playwright.Config.MJS'])
+    assert.equal(checkPath(p), PROTECTED, p);
+});
+
+test('URL-encoded characters are rejected', () => {
+  for (const p of ['%2e%2e/x', 'src/%2e%2e/.claude/a.md', 'src/%2E%2E/a.js', 'src%2f..%2f.claude/a.md', 'src/..%2f.claude/a.md',
+    'src/%252e%252e/a.js', 'src/%5c..%5c.claude', 'src/a%00.js', '.cl%61ude/x.md', 'src/a%2Fb.js'])
+    assert.equal(checkPath(p), 'encoded characters', p);
+});
+
+test('traversal and malformed segments are rejected', () => {
+  for (const p of ['..', '../etc/passwd', 'src/..', 'src/../.claude/agents/x.md', 'src/a/../../.claude/x.md', 'src/./a.js',
+    './src/a.js', 'src//a.js', 'src/a.js/', 'src/a/..'])
+    assert.equal(checkPath(p), 'path traversal', p);
+});
+
+test('absolute paths, backslashes, control characters and look-alikes are rejected', () => {
+  const bad = ['/src/a.js', '/etc/passwd', 'src\\a.js', 'src\\..\\.claude\\x.md', 'src/a\0.js', 'src/a\n.js', 'src/a\x7f.js',
+    'src/\uFF0E\uFF0E/.claude/x.md',          // fullwidth dots normalize to ".."
+    '.claude./agents/x.md', '.claude /agents/x.md', 'src/a.js.'];
+  for (const p of bad) assert.equal(checkPath(p), 'absolute or malformed path', JSON.stringify(p));
+});
+
+test('invalid path values and over-long paths are rejected', () => {
+  for (const p of [undefined, null, 42, {}, [], '']) assert.equal(checkPath(p), 'invalid path', String(p));
+  assert.equal(checkPath(`src/${'a'.repeat(297)}`), 'invalid path');      // 301 characters
+  assert.equal(checkPath(`src/${'a'.repeat(296)}`), null);                // 300 characters
+});
+
 test('limits proposals', () => {
   assert.deepEqual(checkProposal({ files: [{ path: 'src/a.js', content: 'x' }] }), []);
   assert.equal(checkProposal({ files: [] }).length, 1);
+  assert.equal(checkProposal({}).length, 1);
+  const many = Array.from({ length: 21 }, (_, i) => ({ path: `src/f${i}.js`, content: 'x' }));
+  assert.equal(checkProposal({ files: many }).length, 1);
+  assert.deepEqual(checkProposal({ files: many.slice(0, 20) }), []);
   assert.ok(checkProposal({ files: [{ path: 'src/a.js', content: 'x'.repeat(200_001) }] })[0].includes('too large'));
+  // The limit is per proposal, not per file.
+  const two = [{ path: 'src/a.js', content: 'x'.repeat(150_000) }, { path: 'src/b.js', content: 'x'.repeat(100_000) }];
+  assert.ok(checkProposal({ files: two }).some((e) => e.includes('too large')));
+});
+
+test('proposals reject protected paths, duplicates, binary content and missing content', () => {
+  const errs = checkProposal({ files: [
+    { path: '.claude/agents/x.md', content: 'x' },
+    { path: 'src/a.js', content: 'x' }, { path: 'SRC/a.js', content: 'x' }, { path: 'src/A.js', content: 'x' }, { path: 'src/a.js', content: 'y' },
+    { path: 'src/bin.js', content: 'a\0b' },
+    { path: 'src/bad.js', content: 'a\uD800b' },   // lone surrogate: not valid UTF-8
+    { path: 'src/none.js' },
+  ] });
+  assert.ok(errs.some((e) => e.startsWith('.claude/agents/x.md: path is protected')));
+  assert.ok(errs.some((e) => e === 'SRC/a.js: path is outside the allow-list'));
+  assert.ok(errs.some((e) => e === 'src/A.js: duplicate'));
+  assert.ok(errs.some((e) => e === 'src/a.js: duplicate'));
+  assert.ok(errs.some((e) => e === 'src/bin.js: binary or non-UTF-8 content'));
+  assert.ok(errs.some((e) => e === 'src/bad.js: binary or non-UTF-8 content'));
+  assert.ok(errs.some((e) => e === 'src/none.js: content missing'));
+});
+
+test('deleting a protected path is also rejected; deleting an allowed path needs no content', () => {
+  assert.ok(checkProposal({ files: [{ path: 'netlify/functions/a.ts', action: 'delete' }] })[0].includes('path is protected'));
+  assert.deepEqual(checkProposal({ files: [{ path: 'src/old.js', action: 'delete' }] }), []);
+});
+
+test('directory globs are anchored at the repo root; bare names match at any depth', () => {
+  assert.equal(checkPath('src/netlify/a.js'), null);          // "netlify/**" is root-anchored
+  assert.equal(checkPath('src/shared/a.js'), null);           // "shared/**" is root-anchored
+  assert.equal(checkPath('docs/scripts/a.md'), null);         // "scripts/**" is root-anchored
+  assert.equal(checkPath('tests/supabase/a.ts'), null);       // "supabase/**" is root-anchored
+  assert.equal(checkPath('src/pages/index.html'), null);      // only top-level html is allowed via /*.html, but src/** covers this
+  assert.equal(checkPath('pages/index.html'), OUTSIDE);       // "/*.html" is top-level only
+  assert.equal(checkPath('src/package.json'), PROTECTED);     // bare name: any depth
 });

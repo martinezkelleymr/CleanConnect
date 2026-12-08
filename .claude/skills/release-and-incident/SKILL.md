@@ -15,6 +15,6 @@ description: "Release, roll back and handle incidents for CleanConnect on Netlif
 ## Incident
 1. **Stabilize:** Netlify instant rollback to the last good deploy, and/or `CONSOLE_ENABLED=false`. Turn off the faulty feature flag.
 2. **Assess:** what broke, who is affected, whether data or secrets are exposed. Sources: Supabase logs, Netlify function logs (Free keeps 1 day), the audit log.
-3. **Contain:** rotate any exposed secret (Supabase secret key, Stripe, Anthropic, GitHub PAT). Revoke sessions if needed.
+3. **Contain:** rotate any exposed secret (Stripe, Anthropic, GitHub PAT, console secrets). The Supabase publishable key is public by design and there is no secret key (D6). If an account or role is abused, demote the role by SQL in the dashboard and sign the user out everywhere (revoke sessions).
 4. **Fix forward** through a normal proposal with a regression test.
 5. **Communicate:** a short status note to affected users (EN/ES). Write a post-mortem in `docs/incidents/YYYY-MM-DD.md` (timeline, cause, fix, follow-ups).

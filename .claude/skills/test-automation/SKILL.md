@@ -17,6 +17,7 @@ description: "Plan and write CleanConnect tests: Vitest unit tests, pgTAP RLS te
 | Performance | Lighthouse CI | LCP < 2.5 s, CLS < 0.1, INP < 200 ms (mobile) |
 | Secrets | gitleaks + grep on `dist/` | No `sb_secret_`, `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_`, `whsec_` |
 
+- **CI fails if `SUPABASE_SECRET_KEY` or an `sb_secret_` value appears anywhere** in the repo or `dist/` (decision D6). Keep the `sb_secret_` pattern in the scan so a pasted key is caught. RLS tests seed as the database owner, never as `service_role`.
 - Tests run in GitHub Actions on every push. The Agent Console shows the latest CI status of `main`.
 - Netlify Free plan: run E2E against `netlify dev` or a local build in CI, not on paid deploy previews, unless needed.
 - **Go/no-go report:** a list of the suites run, pass/fail, the new tests added, known gaps, and a release recommendation.

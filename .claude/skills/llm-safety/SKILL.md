@@ -11,8 +11,15 @@ description: "Defend the Agent Console against prompt injection and unsafe agent
 
 ## Path validator (run when a proposal is saved AND at commit)
 - Reject: empty paths, absolute paths, `..` segments, backslashes, NUL bytes, URL-encoded traversal (`%2e`, `%2f`), paths longer than 300 characters, and non-UTF-8 or binary content.
-- **Allow:** `src/**`, `public/**`, top-level `*.html`, `styles/**`, `docs/**`, `tests/**`, `supabase/migrations/**` (create only).
-- **Deny (always wins):** `.github/**`, `.claude/**`, `CLAUDE.md`, `netlify.toml`, `_headers`, `_redirects`, `netlify/functions/**` (console, agent and proposal functions, and any function file unless an ADR allows it), `scripts/build-agents-json.mjs`, `package.json`, lock files, `.env*`, `public/sw.js`.
+- **Allow:** `src/**`, `public/**`, top-level `*.html`, `styles/**`, `docs/**`, `tests/**`.
+- **Deny (always wins; checked after normalizing case and separators):**
+  - repo and agent files: `.github/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, `docs/decisions.md`, `docs/adr/**`, `.env*`;
+  - Netlify and server code: `netlify.toml`, `netlify/**` (all functions), `**/_headers`, `**/_redirects`, `public/sw.js`;
+  - console and shared code: `console.html`, `src/console/**`, `shared/**`;
+  - build and dependencies: `vite.config.*`, every `*.config.{js,mjs,cjs,ts}`, `tsconfig*.json`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `scripts/**`;
+  - database: `supabase/**` (migrations, RLS and grants go through `supabase-integration-expert` and Git, never through the console).
+- **Proposed, `security-expert` decides:** `src/auth/**` (sign-in code) is allowed for now.
+- Canonical copy: `knowledge/agent-console-engineer/examples/02-path-policy.mjs`; keep the two in sync.
 - Limits: ≤ 20 files and ≤ 200 KB per proposal.
 
 ## Rendering

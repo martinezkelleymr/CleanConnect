@@ -14,8 +14,8 @@ description: "Configure the Netlify platform for CleanConnect on the Free plan: 
 
 ## Environment variables
 - Set secrets in the Netlify UI or CLI, **never** in `netlify.toml` or the repo. Scope secrets to **Functions** only.
-- Client-visible: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`.
-- Functions-only: `SUPABASE_SECRET_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `CONSOLE_PASSWORD_HASH`, `CONSOLE_SESSION_SECRET`, `JOB_SIGNING_SECRET`, `CONSOLE_ENABLED`.
+- Client-visible (functions read them too): `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`. There is **no** `SUPABASE_SECRET_KEY` (decision D6).
+- Functions-only: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, `CONSOLE_PASSWORD_HASH`, `CONSOLE_SESSION_SECRET`, `JOB_SIGNING_SECRET`, `CONSOLE_ENABLED`.
 
 ## Blobs
 - `getStore({ name, consistency: "strong" })` for job status, rate limits, proposals, approvals and the audit log. Eventual consistency (up to 60 s to propagate) only for caches.
