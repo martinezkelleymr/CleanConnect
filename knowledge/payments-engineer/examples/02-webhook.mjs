@@ -1,32 +1,284 @@
-// Example 2: Netlify Function for Stripe webhooks: verify with the raw body, dedupe by event id, ack fast.
-// Source: https://docs.stripe.com/webhooks
+// Example 2: the Stripe webhook as a Netlify Function, built to ADR 0002 (decision D9).
+// Sources: https://docs.stripe.com/webhooks (raw body, constructEvent, 300 s tolerance, retries for up to 3 days)
+//          https://docs.stripe.com/connect/webhooks (two endpoints: "Your account" and "Connected accounts")
+//          https://docs.stripe.com/keys#limit-access (restricted keys)
+//          docs/adr/0002-stripe-webhook-verification.md in this repository (sections 1 to 6 and 8).
+//
+// Order of work, and why:
+//   1. POST only.
+//   2. Read the raw body as bytes, counting from the stream; over 64 KB -> 413 (no HMAC work before this).
+//   3. stripe.webhooks.constructEvent(raw, header, secret, 300) -> 400 on any failure. constructEvent rejects only OLD
+//      timestamps, so we also refuse a header timestamp more than 300 s in the FUTURE (|now - t| > 300 -> 400).
+//      Nothing is parsed or written before this succeeds.
+//   4. event.livemode must match the deploy context (the mode is read from the restricted key's prefix) -> else 200, no DB call.
+//   5. Type not on THIS route's allow-list -> 200, no Stripe call, no DB call. Two routes share this module:
+//      payments (/api/stripe-webhook) and Connect (/api/stripe-webhook-connect), each with its own secret and allow-list.
+//   6. Re-fetch the object from Stripe with a READ-ONLY restricted key. What is written comes from this retrieved
+//      object, never from the event body, so a forged or reordered event cannot set state. The retrieved STATUS
+//      decides what the amount means (ADR section 4.1), not the event type.
+//   7. Call public.apply_stripe_event as `anon` (publishable key, no user token, no secret key: D6) with typed fields,
+//      a timestamp and HMAC-SHA256(STRIPE_DB_SECRET) over a canonical string. The RPC keeps the ledger (each event id
+//      once, in the database), so this function holds NO state: a cold start or a failed attempt loses nothing.
+//   8. Answer 2xx only after the RPC has returned (the database has committed). Any failure that a retry could fix is
+//      5xx, so Stripe redelivers for up to 3 days. An event is never "marked seen" before it is applied.
+//
+// Everything outside the function (Stripe, Supabase, the clock, the logger) is injected, so the tests make no
+// network calls. In the app each route is a thin file (netlify/functions/stripe-webhook.ts and
+// stripe-webhook-connect.ts) over one shared core; here both live in one file.
 import Stripe from 'stripe';
+import { createHmac, randomUUID } from 'node:crypto';
 
-export function makeWebhook({ stripe, secret, seen, handle }) {
+export const MAX_BODY_BYTES = 64 * 1024;
+export const TOLERANCE_SECONDS = 300;
+export const MAX_PAYMENT_CENTS = 500_000;          // ADR section 8.5: one number shared with create_booking and the RPC
+
+// Allow-lists per route (ADR section 4). Keep in step with the SQL allow-list inside apply_stripe_event.
+export const PAYMENT_TYPES = new Set([
+  'payment_intent.amount_capturable_updated',
+  'payment_intent.succeeded',
+  'payment_intent.payment_failed',
+  'payment_intent.canceled',
+  'charge.dispute.created',
+]);
+export const CONNECT_TYPES = new Set(['account.updated']);
+export const ALLOWED_TYPES = new Set([...PAYMENT_TYPES, ...CONNECT_TYPES]);
+
+// Formats the RPC checks first (ADR section 3). No field may contain "|", so the canonical string is unambiguous.
+const FORMAT = {
+  event_id: /^evt_[A-Za-z0-9]{1,255}$/,
+  type: /^[a-z_.]{1,80}$/,
+  object_id: /^(pi|dp|acct)_[A-Za-z0-9]{1,255}$/,
+  intent_id: /^pi_[A-Za-z0-9]{1,255}$/,
+  booking_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  currency: /^[a-z]{3}$/,            // a well-formed non-usd currency is a mismatch the RPC records, not bad input
+  status: /^[a-z_]{1,40}$/,
+};
+
+const RPC_OUTCOMES = new Set(['applied', 'stale', 'duplicate', 'rejected_not_found', 'rejected_mismatch', 'needs_cancel']);
+const ALERT_OUTCOMES = new Set(['rejected_not_found', 'rejected_mismatch', 'needs_cancel']);
+const BAD_CALL_CODES = new Set(['CS401', 'CS408', 'CS422']);   // bad signature, stale call, bad input: 500
+const NOT_READY_CODE = 'CS409';                                // stored PaymentIntent id still null, or a dispute before its capture: 503
+const TRANSIENT_CODE = /^(40001|40P01|55P03|57014|08.{3}|53.{3})$/;
+
+// One builder, one test vector shared with the pgTAP test, so TypeScript and SQL cannot drift. Nulls become ''.
+export function canonicalString(f) {
+  return ['cc-stripe-v1', f.event_id, f.type, f.object_id, f.intent_id ?? '', f.booking_id ?? '',
+    f.amount_cents ?? '', f.currency ?? '', f.status, f.ts].join('|');
+}
+export const signFields = (dbSecret, f) => createHmac('sha256', dbSecret).update(canonicalString(f)).digest('hex');
+
+function validFields(f) {
+  const ok = (name, value, optional) => (value == null ? optional : FORMAT[name].test(String(value)));
+  const isAccount = f.object_id?.startsWith('acct_');
+  return ok('event_id', f.event_id) && ok('type', f.type) && ok('object_id', f.object_id) && ok('status', f.status)
+    && ok('intent_id', f.intent_id, isAccount) && ok('booking_id', f.booking_id, isAccount) && ok('currency', f.currency, isAccount)
+    && (isAccount ? f.amount_cents == null
+      : Number.isInteger(f.amount_cents) && f.amount_cents >= 1 && f.amount_cents <= MAX_PAYMENT_CENTS)
+    && Number.isInteger(f.ts);
+}
+
+// Reads at most `max` bytes from the stream. null means "too large". The header is only an early exit.
+async function readCapped(req, max) {
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > max) return null;
+  if (!req.body) return Buffer.alloc(0);
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel(); return null; }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+// The "t=" value of a Stripe-Signature header, in seconds, or null.
+const headerTimestamp = (header) => {
+  const t = /(?:^|,)\s*t=(\d{1,12})(?:,|$)/.exec(header)?.[1];
+  return t === undefined ? null : Number(t);
+};
+
+const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+
+// Stripe SDK errors carry statusCode, code and type.
+const isTransientStripe = (e) => e?.statusCode >= 500 || e?.statusCode === 429 || e?.statusCode === 408
+  || ['StripeConnectionError', 'StripeRateLimitError', 'StripeAPIError'].includes(e?.type);
+const isMissingObject = (e) => e?.statusCode === 404 || e?.code === 'resource_missing';
+
+// Thrown when the retrieved object does not have the shape we map. Our mapping is wrong: 500, Stripe retries while we fix it.
+class BadShape extends Error {}
+
+// Map the retrieved Stripe object to the RPC fields. Money is integer cents from the RETRIEVED object. The retrieved
+// status picks which Stripe field "amount_cents" means (ADR section 4.1), so the one signed number is the one compared.
+function intentFields(event, pi) {
+  const amount = { requires_capture: pi.amount_capturable, succeeded: pi.amount_received }[pi.status] ?? pi.amount;
+  return { event_id: event.id, type: event.type, object_id: pi.id, intent_id: pi.id,
+    booking_id: pi.metadata?.booking_id ?? null, amount_cents: amount, currency: pi.currency, status: pi.status };
+}
+
+async function retrieveFields(stripeRead, event) {
+  const ref = event.data?.object;
+  if (event.type === 'charge.dispute.created') {
+    // One call: the dispute with its PaymentIntent expanded (Dispute.payment_intent is expandable), which carries metadata.booking_id.
+    const dp = await stripeRead.disputes.retrieve(ref.id, { expand: ['payment_intent'] });
+    if (typeof dp.payment_intent !== 'object' || dp.payment_intent === null) throw new BadShape('payment_intent not expanded');
+    return { event_id: event.id, type: event.type, object_id: dp.id, intent_id: dp.payment_intent.id,
+      booking_id: dp.payment_intent.metadata?.booking_id ?? null, amount_cents: dp.amount, currency: dp.currency, status: dp.status };
+  }
+  if (event.type === 'account.updated') {
+    const acct = await stripeRead.accounts.retrieve(ref.id);
+    if (event.account !== acct.id) throw new BadShape('event.account does not match the account');
+    // ADR section 4.2: enabled | restricted | pending.
+    const status = acct.charges_enabled && acct.payouts_enabled ? 'enabled' : acct.details_submitted ? 'restricted' : 'pending';
+    return { event_id: event.id, type: event.type, object_id: acct.id, intent_id: null, booking_id: null,
+      amount_cents: null, currency: null, status };
+  }
+  return intentFields(event, await stripeRead.paymentIntents.retrieve(ref.id));
+}
+
+// Calls public.apply_stripe_event as anon. Returns { outcome } or { status, code } for the function to map.
+async function callApplyStripeEvent({ db, doFetch }, fields, ts) {
+  const signed = { ...fields, ts };
+  const body = {
+    p_event_id: fields.event_id, p_type: fields.type, p_object_id: fields.object_id, p_intent_id: fields.intent_id,
+    p_booking_id: fields.booking_id, p_amount_cents: fields.amount_cents, p_currency: fields.currency,
+    p_status: fields.status, p_ts: ts, p_sig: signFields(db.secret, signed),
+  };
+  let res;
+  try {
+    res = await doFetch(`${db.url}/rest/v1/rpc/apply_stripe_event`, {
+      method: 'POST',
+      headers: { apikey: db.key, 'content-type': 'application/json' },   // publishable key only: no Bearer, no secret key (D6)
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { status: 503, code: 'network' };
+  }
+  let answer = null;
+  try { answer = await res.json(); } catch { /* not JSON */ }
+  if (res.ok) return RPC_OUTCOMES.has(answer) ? { outcome: answer } : { status: 500, code: 'bad_rpc_answer' };
+  const code = typeof answer?.code === 'string' ? answer.code : 'http_' + res.status;
+  if (BAD_CALL_CODES.has(code)) return { status: 500, code };
+  if (code === NOT_READY_CODE || TRANSIENT_CODE.test(code) || res.status >= 500 || res.status === 429 || res.status === 408) return { status: 503, code };
+  return { status: 500, code };
+}
+
+// `allowed`: the route's event types. `mode`: 'live' or 'test', from the restricted key's prefix (Production context only for live).
+export function makeWebhook({ allowed = PAYMENT_TYPES, mode = 'test', stripe, webhookSecret, stripeRead, db,
+  fetch: doFetch = globalThis.fetch, now = Date.now, log = () => {} }) {
   return async (req) => {
-    const raw = await req.text();                                   // raw body, never re-serialized
+    const requestId = randomUUID();
+    // Logs carry the event id, type, outcome and a request id. Never the body, the signature header, or a secret.
+    const note = (fields) => log({ request_id: requestId, ...fields });
+
+    if (req.method !== 'POST') return json(405, { error: 'method_not_allowed' });
+
+    const raw = await readCapped(req, MAX_BODY_BYTES);
+    if (raw === null) { note({ code: 'payload_too_large' }); return json(413, { error: 'payload_too_large' }); }
+
+    const sigHeader = req.headers.get('stripe-signature') ?? '';
     let event;
-    try { event = stripe.webhooks.constructEvent(raw, req.headers.get('stripe-signature'), secret); }
-    catch { return new Response('invalid signature', { status: 400 }); }
-    if (await seen.has(event.id)) return new Response('duplicate', { status: 200 });
-    await seen.add(event.id);
-    switch (event.type) {
-      case 'payment_intent.amount_capturable_updated':              // hold placed
-      case 'payment_intent.succeeded':                              // captured
-      case 'charge.dispute.created':
-      case 'account.updated':
-        await handle(event);
-        break;
-      default: break;                                               // ignore others, still 200
+    try {
+      event = stripe.webhooks.constructEvent(raw, sigHeader, webhookSecret, TOLERANCE_SECONDS);
+    } catch {
+      note({ code: 'invalid_signature' });
+      return json(400, { error: 'invalid_signature' });
     }
-    return new Response('ok', { status: 200 });
+    // constructEvent refuses only old timestamps; a future-dated one would stay replayable until it ages out.
+    const t = headerTimestamp(sigHeader);
+    if (t === null || Math.abs(now() / 1000 - t) > TOLERANCE_SECONDS) {
+      note({ code: 'invalid_signature', reason: 'timestamp_out_of_range' });
+      return json(400, { error: 'invalid_signature' });
+    }
+
+    // A test event reaching the live context (production Connect endpoints can receive both) or the reverse: ignore, no DB.
+    if (event.livemode !== (mode === 'live')) {
+      note({ event_id: event.id, type: event.type, outcome: 'livemode_mismatch' });
+      return json(200, { received: true });
+    }
+
+    if (!allowed.has(event.type)) {
+      note({ event_id: event.id, type: event.type, outcome: 'ignored' });
+      return json(200, { received: true });
+    }
+
+    let fields;
+    try {
+      fields = await retrieveFields(stripeRead, event);
+    } catch (e) {
+      if (e instanceof BadShape) {
+        note({ event_id: event.id, type: event.type, outcome: 'bad_shape', alert: true });
+        return json(500, { error: 'internal' });
+      }
+      if (isMissingObject(e)) {
+        // A signed event for an object that does not exist: a config error or a leaked webhook secret. A retry cannot help.
+        note({ event_id: event.id, type: event.type, outcome: 'stripe_object_not_found', alert: true });
+        return json(200, { received: true });
+      }
+      const transient = isTransientStripe(e);
+      note({ event_id: event.id, type: event.type, outcome: transient ? 'stripe_unavailable' : 'stripe_error' });
+      return transient ? json(503, { error: 'retry_later' }) : json(500, { error: 'internal' });
+    }
+
+    // A PaymentIntent without our booking id is not ours (for example an invoice intent from Stripe Billing, which
+    // fires the same event types). Ignore it. Not in ADR 0002 yet: Penny and Lloyd confirm.
+    if (fields.object_id.startsWith('acct_') === false && !fields.booking_id) {
+      note({ event_id: event.id, type: event.type, outcome: 'no_booking_metadata' });
+      return json(200, { received: true });
+    }
+
+    const ts = Math.floor(now() / 1000);                 // set after the Stripe GET returned
+    if (!validFields({ ...fields, ts })) {
+      note({ event_id: event.id, type: event.type, outcome: 'bad_fields', alert: true });
+      return json(500, { error: 'internal' });           // our mapping is wrong: Stripe retries while we fix it
+    }
+
+    const result = await callApplyStripeEvent({ db, doFetch }, fields, ts);   // the answer waits for the commit
+    if (result.outcome) {
+      note({ event_id: event.id, type: event.type, outcome: result.outcome, alert: ALERT_OUTCOMES.has(result.outcome) });
+      return json(200, { received: true });
+    }
+    note({ event_id: event.id, type: event.type, outcome: 'db_error', code: result.code, alert: result.status === 500 });
+    return result.status === 503 ? json(503, { error: 'retry_later' }) : json(500, { error: 'internal' });
   };
 }
 
-export default makeWebhook({
-  stripe: new Stripe(process.env.STRIPE_SECRET_KEY ?? 'sk_test_placeholder'),
-  secret: process.env.STRIPE_WEBHOOK_SECRET,
-  seen: new Set(),   // app: a Supabase table with a unique event_id (Sets don't survive cold starts)
-  handle: async () => {},
-});
-export const config = { path: '/api/stripe/webhook' };
+// The mode comes from the restricted key's prefix and fails closed: anything else refuses to start (06 section 14.1, S3).
+export const modeOfKey = (key) => {
+  if (typeof key === 'string' && key.startsWith('rk_live_')) return 'live';
+  if (typeof key === 'string' && key.startsWith('rk_test_')) return 'test';
+  throw new Error('STRIPE_RESTRICTED_KEY must start with rk_live_ or rk_test_');
+};
+
+// Wiring from Netlify env vars (Functions scope). `route` is 'payments' or 'connect'.
+// D6: refuses to run if any Supabase secret or service-role variable exists. STRIPE_SECRET_KEY is never read here:
+// the webhook code can only read from Stripe (constructEvent is static and needs no API key at all).
+export function fromEnv(env, { route = 'payments', StripeClient = Stripe } = {}) {
+  for (const name of Object.keys(env)) {
+    if (/^SUPABASE_(SECRET|SERVICE_ROLE)/.test(name) && env[name]) throw new Error(`${name} must not be set (D6: no secret key anywhere)`);
+  }
+  const need = (n) => { if (!env[n]) throw new Error(`${n} is required`); return env[n]; };
+  const key = need('SUPABASE_PUBLISHABLE_KEY');
+  if (!key.startsWith('sb_publishable_')) throw new Error('SUPABASE_PUBLISHABLE_KEY must be a publishable key');
+  if (route !== 'payments' && route !== 'connect') throw new Error(`unknown route ${route}`);
+  const restricted = need('STRIPE_RESTRICTED_KEY');
+  return {
+    allowed: route === 'connect' ? CONNECT_TYPES : PAYMENT_TYPES,
+    mode: modeOfKey(restricted),
+    stripe: Stripe,                                                     // the static Stripe.webhooks.constructEvent
+    webhookSecret: need(route === 'connect' ? 'STRIPE_CONNECT_WEBHOOK_SECRET' : 'STRIPE_WEBHOOK_SECRET'),
+    stripeRead: new StripeClient(restricted),                           // read-only restricted key, used for the re-fetch only
+    db: { url: need('SUPABASE_URL').replace(/\/+$/, ''), key, secret: need('STRIPE_DB_SECRET') },
+    log: (entry) => console.log(JSON.stringify(entry)),
+  };
+}
+
+// Built on the first request, so importing this module needs no env vars (tests, build).
+const lazy = (route) => { let h; return (req) => (h ??= makeWebhook(fromEnv(process.env, { route })))(req); };
+export default lazy('payments');                                        // netlify/functions/stripe-webhook.ts
+export const config = { path: '/api/stripe-webhook', method: 'POST' };
+export const connect = lazy('connect');                                 // netlify/functions/stripe-webhook-connect.ts
+export const connectConfig = { path: '/api/stripe-webhook-connect', method: 'POST' };

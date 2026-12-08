@@ -6,6 +6,7 @@ Sources:
 - https://supabase.com/docs/guides/api/api-keys
 - https://supabase.com/docs/guides/security/production-checklist
 - https://supabase.com/docs/guides/storage/security/access-control
+- Added 2026-12-08 for D9 and D10 (read by Vera and Argus; details in the two notes next to this one): `supabase-mfa-totp.md` and `supabase-management-api-token.md`; ADR 0002 (`docs/adr/0002-stripe-webhook-verification.md`) for the webhook.
 
 Review checklist (each item comes from the pages above):
 - [ ] Every table in an exposed schema has `enable row level security` and explicit policies for each operation it supports.
@@ -20,8 +21,11 @@ Review checklist (each item comes from the pages above):
 
 ## CleanConnect rules (decisions D6 and D7; review these on every auth, data or function change)
 - Functions build a client per request: publishable key plus the caller's `Authorization: Bearer <access_token>`. Their reads and writes run as the user under RLS.
-- Writes that RLS alone cannot express go through a narrow `security definer` RPC: `revoke execute ... from public, anon`; check `auth.uid()` and the role inside; `set search_path = ''`. Only the signup trigger function (`private.handle_new_user()`) lives in the non-exposed `private` schema.
+- Writes that RLS alone cannot express go through a narrow `security definer` RPC: `revoke execute ... from public, anon`; check `auth.uid()` and the role inside; `set search_path = ''`. **Three trigger-only functions live in the non-exposed `private` schema:** `private.handle_new_user()` (the signup trigger), `private.guard_role()` (the `before update` guard that blocks a role change carrying a JWT) and `private.log_role_change()` (the `after update of role` trigger that writes `private.role_changes`). Everything callable through the API stays in `public` with the controls above.
 - `public.profiles.role` is a single value (`user`, `pro`, `host`, `super_admin`), read by the user only for their own row, with no update grant on that column. Roles are granted only by the lead in the dashboard SQL editor, never through the API. Read the role fresh on each request; do not trust a role claim in the token.
-- Only `super_admin` opens the Agents page, chats with agents or Approves. Every function verifies token and role on every request. Documented exceptions, open for the lead: the Stripe webhook and scheduled functions have no user.
-- Console password gate (`__Host-` cookie) stays as a second factor on top of the super_admin session (D8, provisional).
+- Only `super_admin` opens the Agents page, chats with agents or Approves. Every function verifies token and role on every request, and `super_admin` routes also need `aal2` (TOTP, D10.3: `403 mfa_required`, checked after the role so a non-admin never learns about MFA). Documented exceptions with no user token:
+  - **The Stripe webhook is decided (D9, ADR 0002).** The signature is checked in the Netlify Function; the only database write is **`public.apply_stripe_event`, the one `anon`-executable HMAC exception**: it checks formats, a 60 s window, an HMAC under `STRIPE_DB_SECRET` from Vault (instead of `auth.uid()`), an allow-list, each event id once, and the booking's stored PaymentIntent id, currency and amount. It is named in the catch-all pgTAP test (with `keepalive`); any other `anon` exception needs Argus's sign-off and the lead's approval.
+  - **Scheduled data jobs are still open (O7):** each needs one HMAC-checked RPC, approved by the lead job by job. Not built.
+  - The scheduled keep-alive reads no table; signed background-job triggers run only after a full super_admin guard.
+- Console password gate (`__Host-` cookie) stays on top of the `aal2` super_admin session (D8, amended by D10.3). The cookie payload is `{ sid, sub, session_id, aal, iat, last, exp }` and must match the verified token on every request (`examples/01-console-session.mjs`).
 - Behaviors verified locally on a Supabase stack (GoTrue v2.199): a tampered token gives `403 bad_jwt` from `/auth/v1/user`; an RLS-blocked PATCH returns `200` with `[]` (treat as 404/403); `anon` without a grant gets `401` / `42501`.

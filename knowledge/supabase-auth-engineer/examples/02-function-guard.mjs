@@ -2,11 +2,18 @@
 // Sources: https://supabase.com/docs/guides/auth/jwts (verifying a JWT)
 //          https://supabase.com/docs/reference/javascript/auth-getuser
 //          https://supabase.com/docs/guides/database/postgres/row-level-security
+//          https://supabase.com/docs/guides/auth/auth-mfa (the aal claim; aal1 or aal2, a missing claim is aal1)
 // No secret key exists: the guard uses the publishable key plus the caller's own Bearer token, so every
-// read runs as the caller under RLS. The three steps for a super_admin action:
+// read runs as the caller under RLS. The steps for a super_admin action (decision D10.3):
 //   1. take the Bearer token (401 if missing),
 //   2. getUser: ask the Auth server (GET /auth/v1/user), which also catches revoked sessions (401 if refused),
-//   3. read the role FRESH from public.profiles under RLS (403 unless super_admin).
+//   3. read the role FRESH from public.profiles under RLS (403 forbidden unless super_admin),
+//   4. aal2: the token's aal claim must be "aal2" (a missing claim counts as aal1) AND the amr claim (an array of
+//      { method, timestamp }) must contain method "totp" AND getUser's user.factors must list a verified totp
+//      factor, else 403 mfa_required. The role check runs first, so a non-admin always gets
+//      "forbidden" and never learns that a second factor exists. The factor check matters because after a factor
+//      is unenrolled, tokens drop to aal1 only at the next refresh.
+// On success the guard returns the user, the role, the token's session_id and aal (the console cookie is bound to both).
 // It calls the REST endpoints with fetch so the example needs no dependency; in the app,
 // supabase-js does the same with createClient(url, publishableKey, { global: { headers: { Authorization } },
 // auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } }).
@@ -58,7 +65,19 @@ export function isAuthenticatedUser(user, claims, supabaseUrl) {
     && claims.is_anonymous !== true;
 }
 
-// Returns { ok: true, user, role } or { ok: false, response }. `deps.fetch` is injected so tests make no network calls.
+// The token's aal: only the exact string "aal2" counts; anything else, including a missing claim, is aal1.
+export const aalOf = (claims) => (claims?.aal === 'aal2' ? 'aal2' : 'aal1');
+
+// True when the token's amr claim (authentication methods, most recent first: [{ method, timestamp }, ...]) lists "totp".
+// Defense in depth with aal: a session that reached aal2 some other way (a phone or recovery-code factor, which we do not use) fails.
+export const amrHasTotp = (claims) =>
+  Array.isArray(claims?.amr) && claims.amr.some((entry) => entry?.method === 'totp');
+
+// True when the user has at least one TOTP factor that finished enrollment (status "verified"). Unverified ones do not count.
+export const hasVerifiedTotp = (user) =>
+  Array.isArray(user?.factors) && user.factors.some((f) => f?.factor_type === 'totp' && f?.status === 'verified');
+
+// Returns { ok: true, user, role, session_id, aal } or { ok: false, response }. `deps.fetch` is injected so tests make no network calls.
 export async function requireSuperAdmin(request, deps = {}) {
   const { url, key } = readConfig(deps.env ?? process.env);
   const doFetch = deps.fetch ?? globalThis.fetch;
@@ -83,7 +102,10 @@ export async function requireSuperAdmin(request, deps = {}) {
   } catch {
     return { ok: false, response: reply(503, 'auth_unavailable') };
   }
-  if (!isAuthenticatedUser(user, decodeClaims(token), url)) return { ok: false, response: reply(401, 'unauthorized') };
+  const claims = decodeClaims(token);
+  if (!isAuthenticatedUser(user, claims, url)) return { ok: false, response: reply(401, 'unauthorized') };
+  // The console cookie is bound to the Auth session, so a token without a session_id cannot be used here (fail closed).
+  if (typeof claims.session_id !== 'string' || !UUID.test(claims.session_id)) return { ok: false, response: reply(401, 'unauthorized') };
 
   // 3. The role comes from the table, under RLS, as the caller. Never from the token, user_metadata or app_metadata.
   //    A failed query is NOT "no role": it is 503. Only a clean answer with no row means "no profile" (403).
@@ -99,9 +121,13 @@ export async function requireSuperAdmin(request, deps = {}) {
   if (rows.length === 0) return { ok: false, response: reply(403, 'forbidden') };
   const role = rows[0]?.role;
   if (typeof role !== 'string') return { ok: false, response: reply(503, 'auth_unavailable') };
-  if (role !== 'super_admin') return { ok: false, response: reply(403, 'forbidden') };
+  if (role !== 'super_admin') return { ok: false, response: reply(403, 'forbidden') };   // before the MFA step: no hint to non-admins
 
-  return { ok: true, user: { id: user.id, email: user.email }, role };
+  // 4. D10.3: TOTP verified in THIS session (aal2, with totp in amr) and a verified factor still enrolled. All three, on every request, never cached.
+  const aal = aalOf(claims);
+  if (aal !== 'aal2' || !amrHasTotp(claims) || !hasVerifiedTotp(user)) return { ok: false, response: reply(403, 'mfa_required') };
+
+  return { ok: true, user: { id: user.id, email: user.email }, role, session_id: claims.session_id, aal };
 }
 
 // Wrap a function handler. Every admin function does this on every request.

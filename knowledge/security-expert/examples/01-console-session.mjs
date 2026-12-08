@@ -1,10 +1,22 @@
-// Example 1: Agent Console password gate + stateless signed session cookie.
+// Example 1: Agent Console password gate + stateless signed session cookie (docs/04 section 3.2, docs/06 sections 11, 12, 16).
 // OWASP Password Storage (scrypt N=2^17,r=8,p=1), Session Management (Secure, HttpOnly,
-// SameSite=Strict, __Host- prefix, idle + absolute timeouts), CSRF (Origin + custom header).
+// SameSite=Strict, __Host- prefix, idle + absolute timeouts), CSRF (Origin + Sec-Fetch-Site + a session-bound token).
+//
+// The cookie is a second factor on top of a super_admin Supabase session at aal2 (D8, amended by D10.3). Its signed payload is
+//   { sid, sub, session_id, aal, iat, last, exp }
+// sub and session_id come from the verified access token at login, and aal is always "aal2" (login refuses anything lower).
+// On EVERY request the caller passes what the current token says (from getUser()/the verified claims) and the cookie must match:
+//   - sub must equal the user id,
+//   - session_id must equal the token's session_id (a new Supabase sign-in is a new session, back at aal1: the old cookie dies),
+//   - the token's aal must be aal2 as well.
+// A mismatch returns { ok: false, reason, revoke: sid }: the caller adds sid to the revoked list, clears the cookie and answers
+// 401 console_session_required. Neither the cookie alone nor the Supabase session alone reaches Approve.
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
 
 const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
 export const IDLE_MS = 30 * 60_000, ABSOLUTE_MS = 8 * 60 * 60_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COOKIE = '__Host-cc_console';
 
 // Run once offline; store the result in CONSOLE_PASSWORD_HASH (Netlify env var, secret).
 export function hashPassword(password, salt = randomBytes(16)) {
@@ -18,24 +30,55 @@ export function verifyPassword(password, stored) {
 }
 
 const sign = (data, secret) => createHmac('sha256', secret).update(data).digest('base64url');
-export function issueSession(secret, now = Date.now()) {
-  const payload = Buffer.from(JSON.stringify({ sid: randomBytes(16).toString('hex'), iat: now, seen: now })).toString('base64url');
-  return `__Host-cc_console=${payload}.${sign(payload, secret)}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${IDLE_MS / 1000}`;
-}
-export function readSession(cookieHeader, secret, now = Date.now()) {
-  const m = /(?:^|;\s*)__Host-cc_console=([\w-]+)\.([\w-]+)/.exec(cookieHeader ?? '');
-  if (!m) return null;
-  const expected = Buffer.from(sign(m[1], secret)), given = Buffer.from(m[2]);
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  const s = JSON.parse(Buffer.from(m[1], 'base64url').toString());
-  if (now - s.seen > IDLE_MS || now - s.iat > ABSOLUTE_MS) return null;
-  return s;
+const sameString = (a, b) => {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+const setCookie = (payload, secret, now) => {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  // Max-Age only trims the browser's copy to the absolute limit; the server checks idle and exp itself.
+  const maxAge = Math.max(0, Math.floor((payload.exp - now) / 1000));
+  return `${COOKIE}=${body}.${sign(body, secret)}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
+};
+
+// Called after the password check, on a request that already passed the whole Supabase guard.
+// `token` is what the verified access token says: { sub, session_id, aal }.
+export function issueSession(secret, token, now = Date.now()) {
+  if (token?.aal !== 'aal2') throw new Error('console login needs an aal2 session');
+  if (!UUID.test(token.sub ?? '') || !UUID.test(token.session_id ?? '')) throw new Error('sub and session_id must be UUIDs');
+  return setCookie({ sid: randomBytes(16).toString('hex'), sub: token.sub, session_id: token.session_id, aal: 'aal2',
+    iat: now, last: now, exp: now + ABSOLUTE_MS }, secret, now);
 }
 
-// CSRF: state-changing console requests must be same-origin fetches with a custom header.
-export function checkCsrf(req, siteOrigin) {
+// Returns { ok: true, session, setCookie } (setCookie re-signs with a new `last`; exp never moves) or { ok: false, reason, revoke? }.
+export function readSession(cookieHeader, secret, token, now = Date.now()) {
+  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)\\.([\\w-]+)`).exec(cookieHeader ?? '');
+  if (!m) return { ok: false, reason: 'missing' };
+  if (!sameString(sign(m[1], secret), m[2])) return { ok: false, reason: 'bad_signature' };
+  let s;
+  try { s = JSON.parse(Buffer.from(m[1], 'base64url').toString()); } catch { return { ok: false, reason: 'bad_payload' }; }
+  const num = (v) => Number.isFinite(v);
+  if (typeof s?.sid !== 'string' || !/^[0-9a-f]{32}$/.test(s.sid) || !UUID.test(s.sub ?? '') || !UUID.test(s.session_id ?? '')
+      || !num(s.iat) || !num(s.last) || !num(s.exp)) return { ok: false, reason: 'bad_payload' };
+  if (now > s.exp || now - s.iat > ABSOLUTE_MS) return { ok: false, reason: 'expired' };
+  if (now - s.last > IDLE_MS) return { ok: false, reason: 'idle' };
+  // Binding. Any mismatch revokes this sid: the cookie is useless from here on.
+  if (s.aal !== 'aal2' || token?.aal !== 'aal2') return { ok: false, reason: 'aal_too_low', revoke: s.sid };
+  if (!sameString(s.sub, token.sub ?? '')) return { ok: false, reason: 'user_mismatch', revoke: s.sid };
+  if (!sameString(s.session_id, token.session_id ?? '')) return { ok: false, reason: 'session_mismatch', revoke: s.sid };
+  return { ok: true, session: s, setCookie: setCookie({ ...s, last: now }, secret, now) };
+}
+
+// CSRF token bound to the session, returned by login and kept in page memory only (never in storage).
+export const csrfToken = (secret, sid) => sign(`csrf.${sid}`, secret);
+
+// State-changing console requests: Origin must equal the site (reject if missing), Sec-Fetch-Site must be same-origin
+// when present, and X-Console-CSRF must equal the token for this sid.
+export function checkCsrf(req, siteOrigin, secret, sid) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
   const origin = req.headers.get('origin');
-  return origin === siteOrigin && req.headers.get('x-console-request') === '1'
-    && (req.headers.get('sec-fetch-site') ?? 'same-origin') === 'same-origin';
+  const header = req.headers.get('x-console-csrf');
+  return origin === siteOrigin
+    && (req.headers.get('sec-fetch-site') ?? 'same-origin') === 'same-origin'
+    && header !== null && sameString(header, csrfToken(secret, sid));
 }

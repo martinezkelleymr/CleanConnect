@@ -7,17 +7,26 @@ const USER = { id: '22222222-2222-2222-2222-222222222222', email: 'host@example.
 const PUBLISHABLE = 'sb_publishable_test';
 const env = { SUPABASE_URL: 'https://proj.supabase.test', SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE };
 const ISS = `${env.SUPABASE_URL}/auth/v1`;
+const SESSION = '33333333-3333-3333-3333-333333333333';
+// amr: authentication methods, most recent first. A TOTP session lists totp, then the password sign-in it followed.
+const AMR_PASSWORD = [{ method: 'password', timestamp: 1796774000 }];
+const AMR_TOTP = [{ method: 'totp', timestamp: 1796774100 }, { method: 'password', timestamp: 1796774000 }];
+const TOTP_OK = { id: '44444444-4444-4444-4444-444444444444', friendly_name: 'phone', factor_type: 'totp', status: 'verified' };
 
 // A JWT-shaped token with a real, readable payload. The mock below plays the Auth server: it decides what each
 // one means, so a token minted with odd claims still counts as "signature valid" unless the mock says otherwise.
 const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+// The admin's default token is a session that passed TOTP (aal2); an ordinary user's is a plain sign-in (aal1).
+// `aal: undefined` in `extra` removes the claim (JSON drops undefined), which is how a token with no aal claim is built.
 const claimsFor = (who, extra = {}) =>
-  ({ name: who, sub: ({ admin: ADMIN, user: USER }[who] ?? ADMIN).id, aud: 'authenticated', role: 'authenticated', iss: ISS, is_anonymous: false, ...extra });
+  ({ name: who, sub: ({ admin: ADMIN, user: USER }[who] ?? ADMIN).id, aud: 'authenticated', role: 'authenticated', iss: ISS, is_anonymous: false,
+    session_id: SESSION, aal: who === 'user' ? 'aal1' : 'aal2', amr: who === 'user' ? AMR_PASSWORD : AMR_TOTP, ...extra });
 const mint = (who, extra = {}) => `h.${b64(claimsFor(who, extra))}.s`;
 const TOKENS = { admin: mint('admin'), user: mint('user') };
 const payloadOf = (authorization) => JSON.parse(Buffer.from(authorization.split('.')[1], 'base64url').toString('utf8'));
 
 const roles = { [ADMIN.id]: 'super_admin', [USER.id]: 'user' }; // the profiles table
+const factors = { [ADMIN.id]: [TOTP_OK], [USER.id]: [] };       // user.factors as GET /auth/v1/user returns it
 let calls = [];
 
 // Mimics GoTrue's GET /auth/v1/user and PostgREST with RLS: a caller only ever sees their own profile row.
@@ -37,8 +46,8 @@ const mockFetch = async (input, init) => {
     if (who === 'revoked401') return json(401, { code: 'session_not_found', msg: 'session not found' });
     const base = { aud: 'authenticated', role: 'authenticated', is_anonymous: false };
     // app_metadata/user_metadata claim super_admin for the ordinary user: the guard must ignore it.
-    if (who === 'user') return json(200, { ...USER, ...base, app_metadata: { role: 'super_admin' }, user_metadata: { role: 'super_admin' } });
-    if (who === 'admin') return json(200, { ...ADMIN, ...base });
+    if (who === 'user') return json(200, { ...USER, ...base, factors: factors[USER.id], app_metadata: { role: 'super_admin' }, user_metadata: { role: 'super_admin' } });
+    if (who === 'admin') return json(200, { ...ADMIN, ...base, factors: factors[ADMIN.id] });
   }
   if (url.pathname === '/rest/v1/profiles') {
     const caller = who === 'admin' ? ADMIN : who === 'user' ? USER : null;
@@ -57,7 +66,7 @@ const patchAuthUser = (patch) => async (input, init) => {
 const profilesAnswer = (answer) => async (input, init) =>
   new URL(input).pathname === '/rest/v1/profiles' ? answer() : mockFetch(input, init);
 
-const { requireSuperAdmin, withSuperAdmin, readConfig, decodeClaims } = await import('./02-function-guard.mjs');
+const { requireSuperAdmin, withSuperAdmin, readConfig, decodeClaims, aalOf, amrHasTotp, hasVerifiedTotp } = await import('./02-function-guard.mjs');
 const request = (token) =>
   new Request('https://site.test/api/console/agents', { headers: token ? { authorization: `Bearer ${token}` } : {} });
 const guard = (token, overrides = {}) => requireSuperAdmin(request(token), { env, fetch: mockFetch, ...overrides });
@@ -101,6 +110,9 @@ test('super_admin -> allowed, with id and role from the database', async () => {
   assert.equal(res.ok, true);
   assert.equal(res.role, 'super_admin');
   assert.equal(res.user.id, ADMIN.id);
+  // The console cookie is bound to the Auth session and its assurance level, so the guard hands both back.
+  assert.equal(res.session_id, SESSION);
+  assert.equal(res.aal, 'aal2');
 });
 
 test('SUPABASE_URL with a trailing slash still matches iss', async () => {
@@ -131,9 +143,12 @@ test('two different users in a row in one process: no caching, no leak between r
   const seen = [];
   const handler = withSuperAdmin(async (_req, { user }) => { seen.push(user.id); return Response.json({}); }, { env, fetch: mockFetch });
   roles[USER.id] = 'super_admin';
+  factors[USER.id] = [TOTP_OK];
+  const userAtAal2 = mint('user', { aal: 'aal2', amr: AMR_TOTP });
   await handler(request(TOKENS.admin), {});
-  await handler(request(TOKENS.user), {});
+  await handler(request(userAtAal2), {});
   roles[USER.id] = 'user';
+  factors[USER.id] = [];
   assert.deepEqual(seen, [ADMIN.id, USER.id]);
 });
 
@@ -256,4 +271,124 @@ test('withSuperAdmin runs the handler only after the guard passes', async () => 
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), { id: ADMIN.id });
   assert.equal(ran, 1);
+});
+
+// ---- D10.3: a super_admin route needs TOTP verified in this session (aal2) and a verified TOTP factor ----
+
+const mfaRequired = async (res, why) => {
+  assert.equal(res.ok, false, why);
+  assert.equal(res.response.status, 403, why);
+  assert.deepEqual(await res.response.json(), { error: 'mfa_required' }, why);
+  assert.equal(res.role, undefined, why);
+};
+
+test('super_admin at aal1 -> 403 mfa_required (the role check passed first, so the profile was read)', async () => {
+  calls = [];
+  await mfaRequired(await guard(mint('admin', { aal: 'aal1' })), 'aal1');
+  assert.deepEqual(paths(), ['/auth/v1/user', '/rest/v1/profiles']);
+});
+
+test('super_admin whose token has no aal claim counts as aal1 -> 403 mfa_required', async () => {
+  await mfaRequired(await guard(mint('admin', { aal: undefined })), 'missing');
+});
+
+test('only the exact string "aal2" passes: other values, types and cases count as aal1', async () => {
+  for (const aal of ['aal3', 'AAL2', 'aal 2', '', 'aal2 ', 2, true, null, ['aal2'], { level: 'aal2' }]) {
+    await mfaRequired(await guard(mint('admin', { aal })), JSON.stringify(aal));
+  }
+  assert.equal(aalOf({ aal: 'aal2' }), 'aal2');
+  assert.equal(aalOf({ aal: 'aal1' }), 'aal1');
+  assert.equal(aalOf({}), 'aal1');
+  assert.equal(aalOf(null), 'aal1');
+});
+
+test('aal2 token whose amr has no totp -> 403 mfa_required, even with a verified factor on the user', async () => {
+  const cases = {
+    'amr missing': undefined,
+    'amr is empty': [],
+    'password only': AMR_PASSWORD,
+    'oauth only': [{ method: 'oauth', timestamp: 1 }],
+    'totp only as a plain string, not { method }': ['totp'],
+    'method has another case': [{ method: 'TOTP', timestamp: 1 }],
+    'amr is an object, not a list': { method: 'totp' },
+    'entries that are not objects': [null, 7, 'totp'],
+  };
+  for (const [name, amr] of Object.entries(cases)) await mfaRequired(await guard(mint('admin', { aal: 'aal2', amr })), name);
+  // totp anywhere in the list is enough (it is most recent first, but the guard does not depend on the order).
+  assert.equal((await guard(mint('admin', { amr: [{ method: 'password' }, { method: 'totp' }] }))).ok, true);
+  assert.equal(amrHasTotp({ amr: AMR_TOTP }), true);
+  assert.equal(amrHasTotp({ amr: AMR_PASSWORD }), false);
+  assert.equal(amrHasTotp({}), false);
+  assert.equal(amrHasTotp(null), false);
+});
+
+test('aal2 token but no verified TOTP factor -> 403 mfa_required (a factor unenrolled after login keeps aal2 until the next refresh)', async () => {
+  const cases = {
+    'factors is an empty list': { factors: [] },
+    'factors is absent (Auth omits it when empty)': { factors: undefined },
+    'factors is null': { factors: null },
+    'factors is not a list': { factors: 'totp' },
+    'a TOTP factor that was never verified': { factors: [{ ...TOTP_OK, status: 'unverified' }] },
+    'a verified phone factor is not TOTP': { factors: [{ ...TOTP_OK, factor_type: 'phone' }] },
+    'a verified webauthn factor is not TOTP': { factors: [{ ...TOTP_OK, factor_type: 'webauthn' }] },
+    'a verified recovery-code factor is not TOTP': { factors: [{ ...TOTP_OK, factor_type: 'recovery_code' }] },
+    'list entries that are not objects': { factors: [null, 'totp', 7] },
+  };
+  for (const [name, patch] of Object.entries(cases)) {
+    await mfaRequired(await guard(TOKENS.admin, { fetch: patchAuthUser(patch) }), name);
+  }
+  // One verified TOTP factor among others is enough.
+  const mixed = [{ ...TOTP_OK, status: 'unverified' }, { ...TOTP_OK, factor_type: 'phone' }, TOTP_OK];
+  assert.equal((await guard(TOKENS.admin, { fetch: patchAuthUser({ factors: mixed }) })).ok, true);
+  assert.equal(hasVerifiedTotp({ factors: [TOTP_OK] }), true);
+  assert.equal(hasVerifiedTotp({}), false);
+  assert.equal(hasVerifiedTotp(null), false);
+});
+
+test('all three are required: a verified factor with an aal1 token fails, an aal2 token with no factor fails, and an aal2 token with no totp in amr fails', async () => {
+  await mfaRequired(await guard(mint('admin', { aal: 'aal1' }), { fetch: patchAuthUser({ factors: [TOTP_OK] }) }), 'aal1 with a factor');
+  await mfaRequired(await guard(mint('admin', { aal: 'aal2' }), { fetch: patchAuthUser({ factors: [] }) }), 'aal2 without a factor');
+});
+
+test('a non-admin at aal1 gets forbidden, never mfa_required (the role is checked first)', async () => {
+  const res = await guard(TOKENS.user);                      // a plain user, aal1, no factors
+  assert.equal(res.ok, false);
+  assert.equal(res.response.status, 403);
+  assert.deepEqual(await res.response.json(), { error: 'forbidden' });
+  // The same holds at aal2, with or without factors, and for a user with no profile row.
+  assert.deepEqual(await (await guard(mint('user', { aal: 'aal2' }))).response.json(), { error: 'forbidden' });
+  assert.deepEqual(await (await guard(mint('user', { aal: undefined }), { fetch: patchAuthUser({ factors: undefined }) })).response.json(), { error: 'forbidden' });
+  delete roles[USER.id];
+  assert.deepEqual(await (await guard(TOKENS.user)).response.json(), { error: 'forbidden' });
+  roles[USER.id] = 'user';
+});
+
+test('a demoted admin whose token is still aal1 gets forbidden, not mfa_required', async () => {
+  roles[ADMIN.id] = 'user';
+  const res = await guard(mint('admin', { aal: 'aal1' }), { fetch: patchAuthUser({ factors: [] }) });
+  roles[ADMIN.id] = 'super_admin';
+  assert.deepEqual(await res.response.json(), { error: 'forbidden' });
+});
+
+test('mfa_required is checked on every request: an unenroll takes effect on the next call, with no cache', async () => {
+  assert.equal((await guard(TOKENS.admin)).ok, true);
+  factors[ADMIN.id] = [];                                    // the lead removed the factor in the SQL editor
+  await mfaRequired(await guard(TOKENS.admin), 'after unenroll');
+  factors[ADMIN.id] = [TOTP_OK];
+  assert.equal((await guard(TOKENS.admin)).ok, true);
+});
+
+test('withSuperAdmin does not run the handler for an aal1 super_admin', async () => {
+  let ran = 0;
+  const handler = withSuperAdmin(async () => { ran++; return Response.json({}); }, { env, fetch: mockFetch });
+  const res = await handler(request(mint('admin', { aal: 'aal1' })), {});
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), { error: 'mfa_required' });
+  assert.equal(ran, 0);
+});
+
+test('the guard needs the token\'s session_id (the console cookie is bound to it): missing or not a UUID -> 401', async () => {
+  for (const session_id of [undefined, '', 'abc', 7, null, `${SESSION}; drop`]) {
+    assert.equal((await guard(mint('admin', { session_id }))).response.status, 401, String(session_id));
+  }
 });

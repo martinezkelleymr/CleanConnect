@@ -6,6 +6,8 @@ Sources:
 - https://platform.claude.com/docs/en/build-with-claude/streaming
 - https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking
 - https://platform.claude.com/docs/en/build-with-claude/effort
+- https://platform.claude.com/docs/en/api/rate-limits (spend limits; read 2026-12-08)
+- https://platform.claude.com/docs/en/api/errors (error codes and retries; read 2026-12-08)
 - https://github.com/anthropics/anthropic-sdk-typescript
 
 ## Endpoint and SDK
@@ -25,7 +27,7 @@ Sources:
 
 ## Thinking and effort
 - Use adaptive thinking: `thinking: { type: "adaptive" }`. `budget_tokens` returns 400 on current models. On Opus 5.5 thinking can't be disabled (`{type:"disabled"}` → 400).
-- Depth/cost control: `output_config: { effort: "low"|"medium"|"high"|"xhigh"|"max" }`. **Opus 5.5 defaults to `medium`**: set it explicitly (CleanConnect console: `medium` for chat, `high` for code proposals).
+- Depth/cost control: `output_config: { effort: "low"|"medium"|"high"|"xhigh"|"max" }`. **Opus 5.5 defaults to `medium`**: set it explicitly. **CleanConnect console: `low` for chat** (latency-sensitive; the same value as the `claude-api-integration` skill and `docs/04-agent-console.md` §4, and as `examples/01-chat-stream.mjs`), **`high` for code proposals**. An older version of this note said `medium` for chat; that was wrong.
 - Thinking text is omitted by default; set `display: "summarized"` to show a summary.
 - **No assistant prefill** on current models (400). Use structured outputs or strict tools instead.
 
@@ -39,6 +41,23 @@ Sources:
 
 ## Errors and retries
 - SDK retries twice by default (`maxRetries`), timeout 10 min (TS units: ms). Catch typed errors most-specific first: `Anthropic.RateLimitError`, `Anthropic.AuthenticationError`, `Anthropic.BadRequestError`, `Anthropic.APIError`.
+- The SDK follows an `x-should-retry` header when present; otherwise it retries connection errors, timeouts and 408, 409, 429 and 5xx, waiting for `retry-after` or backing off 0.5 to 8 s. It does not retry an error inside a stream. Source: https://platform.claude.com/docs/en/api/errors
+
+## Spend limits: the two errors (read 2026-12-08)
+Sources: https://platform.claude.com/docs/en/api/rate-limits ("Spend limits", "Reaching your spend cap", "Setting your own spend limit") and https://platform.claude.com/docs/en/api/errors (the 400 and 429 entries).
+
+| Which limit | HTTP status | `error.type` | How to recognize it |
+|---|---|---|---|
+| A spend limit **we set** in the Claude Console (CleanConnect: **$50 a month**, lead decision 2026-12-08) | **400** | `invalid_request_error` | `error.message` starts with **"You have reached your specified API usage limits"** (a workspace limit: "...specified workspace API usage limits"); the message states when access resumes. **There is no error code**, so the start of the message is the only marker |
+| The **tier's own monthly cap** (Start $500, Build $1,000, Scale $200,000; far above our $50) | **429** | `rate_limit_error` | `error.details.error_code` is **`enforced_spend_limit_reached`** (SDK class `Anthropic.EnforcedSpendLimitReachedError`, a subclass of `RateLimitError`). **No `retry-after` header**; access returns at 00:00 UTC on the 1st of next month |
+
+Facts that shape the code:
+- The 400 looks like any bad request, so match **status 400 + `invalid_request_error` + the message prefix**, never the status alone. The other 400s name a problem with the request.
+- The 429 has the same `error.type` as a real rate limit. Tell them apart by `details.error_code`, not by the type. A real rate limit carries `retry-after` and may succeed on a retry; a spend-cap 429 never does until access resumes ("Retrying, including the SDK's automatic retries, fails until access resumes").
+- Because `EnforcedSpendLimitReachedError` extends `RateLimitError`, a `catch (e) { if (e instanceof Anthropic.RateLimitError) ...busy... }` branch swallows it and tells the user to try again. Test for the budget case **first**.
+- Limits on the Claude Code workspace are checked separately and can return a 429 with `retry-after`; we do not use that workspace for the console.
+- The SDK also defines `ContractSpendLimitReachedError` (429, `contract_spend_limit_reached`) and `LinkedOrganizationSpendLimitReachedError` (402, `linked_organization_spend_limit_reached`) in `resources/shared`. They are not in the pages above; treat them as budget errors too.
+- **Never retry a budget error** in our code. Stop the stream or the job, save the checkpoint, set the `anthropic_blocked_until` flag and audit once. Worked example: `isBudgetError` in `examples/01-chat-stream.mjs`, with tests built from the documented bodies.
 
 ## Prompt caching
 - Prefix match over `tools` → `system` → `messages`. Put the stable agent prompt first with `cache_control: { type: "ephemeral" }`; never put timestamps or request IDs in it. Check `usage.cache_read_input_tokens`.
