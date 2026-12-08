@@ -14,6 +14,7 @@ knowledge/<agent-name>/
 | agent-builder | Claude Code subagents + skills docs, Agent Skills best practices | ✓ agent file + skill file validated with `claude plugin validate`, review checklist |
 | software-architect | Netlify Functions/Blobs, Supabase architecture & API keys, ADR practice | ADR (destination charges), design note (job photos) |
 | supabase-integration-expert | Supabase RLS, Auth (passwordless, getUser), REST & keys, Storage, Realtime, testing, production checklist; Netlify Functions | ✓ RLS migration tested on PostgreSQL 16, ✓ function verifying the user (mock Auth/REST) |
+| supabase-auth-engineer | Supabase Auth: passwords and password security, redirect URLs, sessions and PKCE, JWTs and signing keys, profiles trigger, identity linking, CAPTCHA, rate limits, custom SMTP and templates, Sign in with Google, RLS, supabase-js auth methods | ✓ profiles + signup trigger + select-own RLS + no update on role (PostgreSQL 16, port 54330), ✓ function auth guard (mock fetch, publishable key + Bearer) |
 | pwa-mobile-expert | MDN manifest/installable/service worker/caching/viewport, web.dev install, WebKit push | ✓ manifest checker, ✓ service worker offline test in Chromium |
 | security-expert | OWASP sessions/CSRF/passwords/Top 10/LLM, Supabase security, GitHub fine-grained tokens | ✓ scrypt + signed session cookie + CSRF check, STRIDE model of Approve |
 | agent-console-engineer | Claude Messages API, models, streaming, tool use; GitHub contents + Git Data API | ✓ streaming chat via SDK (mock SSE), ✓ path policy, ✓ atomic commit (mock GitHub) |
@@ -30,7 +31,7 @@ cd knowledge && npm install && ./run-all.sh
 ```
 No example calls a real Claude, GitHub, Stripe or Supabase API (CI rule). Needs Node 22, PostgreSQL 16 binaries, Playwright Chromium, Python 3.11+ and the Claude Code CLI.
 
-Last full run: 2026-12-08, all 11 runnable example sets passed.
+Last full run: 2026-12-08, all 12 runnable example sets passed.
 
 ## Maintaining
 - Owner: `agent-builder` (changes get a security review, like `.claude/**`).

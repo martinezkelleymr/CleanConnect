@@ -4,7 +4,7 @@ CleanConnect is a South Florida cleaning marketplace (Miami-Dade, Broward, Palm 
 
 ## Fixed decisions (see `docs/decisions.md`)
 - **PWA on Netlify:** a static front end, plus **Netlify Functions** for Claude, GitHub and other server-side calls. **No other servers.**
-- **Supabase (Free plan):** the browser uses only the project URL and the **publishable key**, with **RLS on every table**. The secret key lives only in Netlify Functions.
+- **Supabase (Free plan):** the browser and the Netlify Functions use only the project URL and the **publishable key**, with **RLS on every table**. There is **no secret key and no `service_role` anywhere** (D6): each function builds a client per request with the publishable key plus the caller's `Authorization: Bearer` token, so writes run as the user under RLS or through narrow `security definer` RPCs.
 - **Agent Console:** Approve **commits straight to `main`**, which triggers a Netlify deploy.
 - **Netlify Free plan:** about 20 deploys a month, 2 code-based rate-limit rules, a 15-minute limit for background functions. Batch changes.
 - **GitHub:** a fine-grained personal access token for this repository only (Contents write, no Workflows).
@@ -27,7 +27,8 @@ The team is defined in `docs/expert-roster.md` and built as project subagents in
 | `orchestrator` (**Conrad**) | Runs the team: plans, delegates, routes hand-offs, enforces the Definition of Done |
 | `agent-builder` (**Ada**) | Meta agent: builds and improves the agents and skills |
 | `software-architect` (**Lloyd**) | System design, boundaries, ADRs |
-| `supabase-integration-expert` (**Rowan**) | Schema, RLS, Auth, Storage, Realtime |
+| `supabase-integration-expert` (**Rowan**) | Schema, RLS, Storage, Realtime |
+| `supabase-auth-engineer` (**Vera**) | Sign-in flows (email + Google), `profiles.role`, auth RLS, the function auth guard |
 | `pwa-mobile-expert` (**Piper**) | Front end, manifest, service worker, offline, install, push |
 | `security-expert` (**Argus**) | Threat modeling, reviews, console security; signs off sensitive changes |
 | `agent-console-engineer` (**Linus**) | Agent Console: Claude API + GitHub commits from Netlify Functions |
