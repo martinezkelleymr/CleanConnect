@@ -14,6 +14,8 @@ Changing a fixed decision needs the project lead's approval and a new entry in `
 ## Docs
 `docs/README.md` is the index. Read the relevant doc before working: business model (01), PWA (02), architecture (03), Agent Console (04), testing and accessibility (05), decisions, expert roster.
 
+Models, first names and personalities: `docs/agent-brains.md`.
+
 ## Agent knowledge
 Each agent has `knowledge/<agent-name>/` with `docs/` (notes from the official documentation, each with its source link) and `examples/` (worked examples; runnable ones pass `knowledge/run-all.sh`). Every agent reads its folder before answering and prefers it over memory. `agent-builder` owns `knowledge/**`; the Agent Console cannot edit it.
 
@@ -22,19 +24,19 @@ The team is defined in `docs/expert-roster.md` and built as project subagents in
 
 | Agent | Role |
 |---|---|
-| `orchestrator` | Runs the team: plans, delegates, routes hand-offs, enforces the Definition of Done |
-| `agent-builder` | Meta agent: builds and improves the agents and skills |
-| `software-architect` | System design, boundaries, ADRs |
-| `supabase-integration-expert` | Schema, RLS, Auth, Storage, Realtime |
-| `pwa-mobile-expert` | Front end, manifest, service worker, offline, install, push |
-| `security-expert` | Threat modeling, reviews, console security; signs off sensitive changes |
-| `agent-console-engineer` | Agent Console: Claude API + GitHub commits from Netlify Functions |
+| `orchestrator` (**Conrad**) | Runs the team: plans, delegates, routes hand-offs, enforces the Definition of Done |
+| `agent-builder` (**Ada**) | Meta agent: builds and improves the agents and skills |
+| `software-architect` (**Lloyd**) | System design, boundaries, ADRs |
+| `supabase-integration-expert` (**Rowan**) | Schema, RLS, Auth, Storage, Realtime |
+| `pwa-mobile-expert` (**Piper**) | Front end, manifest, service worker, offline, install, push |
+| `security-expert` (**Argus**) | Threat modeling, reviews, console security; signs off sensitive changes |
+| `agent-console-engineer` (**Linus**) | Agent Console: Claude API + GitHub commits from Netlify Functions |
 | `ui-designer-apple-liquid-glass` (**Sable**) | Apple-inspired liquid-glass visual design system |
 | `ux-designer-apple-hig` (**Wren**) | Flows per Apple HIG, accessibility, EN/ES content |
-| `qa-engineer` | Tests and the go/no-go call |
-| `netlify-engineer` | netlify.toml, functions config, env vars, Blobs, deploys, Free-plan credits |
-| `payments-engineer` | Stripe Connect: fees, holds, payouts, disputes, webhooks |
-| `product-strategist` | Business model, pricing, requirements, metrics |
+| `qa-engineer` (**Tessa**) | Tests and the go/no-go call |
+| `netlify-engineer` (**Nell**) | netlify.toml, functions config, env vars, Blobs, deploys, Free-plan credits |
+| `payments-engineer` (**Penny**) | Stripe Connect: fees, holds, payouts, disputes, webhooks |
+| `product-strategist` (**Marco**) | Business model, pricing, requirements, metrics |
 
 ### How the team works
 - **The orchestrator runs the experts in parallel.** It splits a goal into independent tasks and starts one subagent per task, all in the same message, so they work at the same time. Each task gets files that no other parallel task changes. Dependent tasks run in order.

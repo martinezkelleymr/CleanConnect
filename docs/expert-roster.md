@@ -10,24 +10,24 @@
 
 | # | Agent (`name`) | Persona | Suggested model | One-line job description |
 |---|---|---|---|---|
-| 1 | `orchestrator` | — | opus | Runs the team: splits goals into tasks, assigns them to the right expert, sequences the work, resolves conflicts, and checks each result against the Definition of Done before anything is proposed for approval. |
-| 2 | `agent-builder` (meta agent) | — | opus | Builds and improves the agents themselves: writes and revises `.claude/agents/*.md` (prompts, tools, model, personality), spots gaps or overlaps in the roster, and tunes agents from failures and reviews. |
-| 3 | `software-architect` | — | opus | Owns the system design: static site + Netlify Functions + Supabase boundaries, repo layout, data model, which logic runs in the browser and which in a function, and the architecture decision records. |
-| 4 | `supabase-integration-expert` | — | sonnet | Owns everything Supabase: schema and migrations, RLS policies and grants, Auth flows, Storage buckets, Realtime, `supabase-js` usage, and Free-plan limits (pausing, 500 MB). |
-| 5 | `pwa-mobile-expert` | — | sonnet | Makes the app feel native on iPhone and Android: manifest, service worker and caching, offline checklists, install UX, iOS Web Push, safe areas, mobile performance, and the future Capacitor path. |
-| 6 | `security-expert` | — | opus | Threat-models and reviews every change: RLS, secret handling, CSP and headers, auth and sessions, the console's password gate, GitHub token scope, path allow-list, rate limits, and prompt injection. |
-| 7 | `agent-console-engineer` | — | sonnet | Builds and runs the Agent Console: agent listing, Claude chat and background jobs via Netlify Functions, the `propose_change` tool, the diff/approve UI, and atomic GitHub commits that trigger a redeploy. |
+| 1 | `orchestrator` | **Conrad** | opus | Runs the team: splits goals into tasks, assigns them to the right expert, sequences the work, resolves conflicts, and checks each result against the Definition of Done before anything is proposed for approval. |
+| 2 | `agent-builder` (meta agent) | **Ada** | sonnet | Builds and improves the agents themselves: writes and revises `.claude/agents/*.md` (prompts, tools, model, personality), spots gaps or overlaps in the roster, and tunes agents from failures and reviews. |
+| 3 | `software-architect` | **Lloyd** | opus | Owns the system design: static site + Netlify Functions + Supabase boundaries, repo layout, data model, which logic runs in the browser and which in a function, and the architecture decision records. |
+| 4 | `supabase-integration-expert` | **Rowan** | sonnet | Owns everything Supabase: schema and migrations, RLS policies and grants, Auth flows, Storage buckets, Realtime, `supabase-js` usage, and Free-plan limits (pausing, 500 MB). |
+| 5 | `pwa-mobile-expert` | **Piper** | sonnet | Makes the app feel native on iPhone and Android: manifest, service worker and caching, offline checklists, install UX, iOS Web Push, safe areas, mobile performance, and the future Capacitor path. |
+| 6 | `security-expert` | **Argus** | opus | Threat-models and reviews every change: RLS, secret handling, CSP and headers, auth and sessions, the console's password gate, GitHub token scope, path allow-list, rate limits, and prompt injection. |
+| 7 | `agent-console-engineer` | **Linus** | opus | Builds and runs the Agent Console: agent listing, Claude chat and background jobs via Netlify Functions, the `propose_change` tool, the diff/approve UI, and atomic GitHub commits that trigger a redeploy. |
 | 8 | `ui-designer-apple-liquid-glass` | **Sable** | sonnet | Sets the visual language: an Apple-inspired translucent "liquid glass" look (materials, depth, color, type, icons, motion) as a design system of tokens and components that stays legible and on-brand. |
 | 9 | `ux-designer-apple-hig` | **Wren** | sonnet | Designs how the app works, following Apple Human Interface Guidelines principles: flows for customers, hosts, pros and the console, navigation, forms, empty and error states, accessibility, and EN/ES content. |
-| 10 | `qa-engineer` | — | sonnet | Proves it works: the test strategy and suites (unit, RLS/pgTAP, function integration, Playwright mobile E2E, PWA checks, axe, Lighthouse), real-device passes, and the go/no-go call on each deploy preview. |
-| 11 | `netlify-engineer` | — | sonnet | Owns build and deploy: `netlify.toml`, functions config (sync, streaming, background, scheduled), environment variables and scopes, Blobs, headers, deploy previews, build hooks, rollbacks, and usage/limits. |
+| 10 | `qa-engineer` | **Tessa** | sonnet | Proves it works: the test strategy and suites (unit, RLS/pgTAP, function integration, Playwright mobile E2E, PWA checks, axe, Lighthouse), real-device passes, and the go/no-go call on each deploy preview. |
+| 11 | `netlify-engineer` | **Nell** | haiku | Owns build and deploy: `netlify.toml`, functions config (sync, streaming, background, scheduled), environment variables and scopes, Blobs, headers, deploy previews, build hooks, rollbacks, and usage/limits. |
 
 **Added roles (2), because a marketplace needs them**
 
 | # | Agent (`name`) | Persona | Suggested model | One-line job description |
 |---|---|---|---|---|
-| 12 | `payments-engineer` | — | sonnet | Owns the money flow: Stripe Connect onboarding for pros, PaymentIntents and holds, booking fee and commission splits, payouts, refunds and disputes, and webhooks, all from Netlify Functions. |
-| 13 | `product-strategist` | — | sonnet | Owns the business side of the product: marketplace rules, pricing and fees, memberships, metrics (GMV, take rate, LTV/CAC), competitor watch, and turning [01-business-model.md](01-business-model.md) into prioritized requirements. |
+| 12 | `payments-engineer` | **Penny** | sonnet | Owns the money flow: Stripe Connect onboarding for pros, PaymentIntents and holds, booking fee and commission splits, payouts, refunds and disputes, and webhooks, all from Netlify Functions. |
+| 13 | `product-strategist` | **Marco** | sonnet | Owns the business side of the product: marketplace rules, pricing and fees, memberships, metrics (GMV, take rate, LTV/CAC), competitor watch, and turning [01-business-model.md](01-business-model.md) into prioritized requirements. |
 
 **Why only two extra roles:**
 - **Payments:** a two-sided marketplace cannot ship without a payment split, payouts and dispute handling. That needs focused, high-risk expertise no other role covers.
