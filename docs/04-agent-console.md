@@ -284,9 +284,14 @@ The function **validates the input itself** (the path policy in §3.6, sizes, UT
 
 **Pattern: job + polling**
 
-1. `POST /api/console/agent-job` (in the console router): runs the full gate (§3) and the Blobs job limit, creates `jobId`, writes `{status:"queued"}` to the `agent-jobs` Blobs store, then `fetch`es the background function `agent-job-background` with the jobId and an **internal HMAC signature** (`x-job-sig` = HMAC(`JOB_SIGNING_SECRET`, jobId)), so that only the job starter can trigger it. Returns `202 { job_id }`.
-2. `agent-job-background.ts` (file name ends in `-background`):
-   - Verifies the signature first; an unsigned call does nothing.
+1. `POST /api/console/agent-job` (in the console router): runs the full gate (§3) and the Blobs job limit, creates `jobId`, writes `{status:"queued"}` to the `agent-jobs` Blobs store with `consistency: "strong"`, then `fetch`es the background function `agent-job-background` with the body `{ jobId }` and a **signed trigger** that only `console.ts` can mint, after its own full guard: headers `x-job-ts` (Unix seconds) and `x-job-sig` = hex HMAC-SHA256(`JOB_SIGNING_SECRET`, `` `${jobId}.${ts}` ``). Returns `202 { job_id }`. A resume (`resume_job_id`) creates a new job record with `status:"queued"` that loads the old job's checkpoint; it never re-queues the old record.
+2. `agent-job-background.ts` (file name ends in `-background`), before any work:
+   1. Recomputes the HMAC and compares in constant time (`timingSafeEqual`). A missing or wrong signature does nothing.
+   2. Rejects a `ts` more than **60 s** old, or more than 5 s in the future.
+   3. Reads the job from Blobs `agent-jobs` with `consistency: "strong"` and runs it **only if `status` is `queued`**.
+   4. Flips it to `running` **once**, with a strongly consistent conditional write (`onlyIfMatch` with the ETag it just read). If the write loses the race, it stops.
+
+   So a replayed or duplicated trigger never runs a job twice (docs/03 §4, function inventory). Then it:
    - Runs the manual tool loop: `read_file`, `list_files`, `propose_change`.
    - Streams each Claude call and uses `finalMessage()`; `max_tokens` 16,000 per call.
    - Uses a **task budget** (`output_config.task_budget`, beta `task-budgets-2026-03-13`) or a hard cap of N iterations, to finish well inside 15 min.
