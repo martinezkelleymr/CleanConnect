@@ -1,6 +1,6 @@
 # 06 Security: sign-in, roles and the function guard
 
-Owner: `security-expert` (Argus). Date: 2026-12-08. Scope: decisions **D6** (no Supabase secret key), **D7** (Supabase Auth) and **D8** (console password gate as a second factor), plus earlier console findings.
+Owner: `security-expert` (Argus). Date: 2026-12-08 (updated the same day for the lead's decisions **D9** and **D10**). Scope: decisions **D6** (no Supabase secret key), **D7** (Supabase Auth), **D8** (console password gate as a second factor), **D9** (Stripe webhook, [ADR 0002](adr/0002-stripe-webhook-verification.md)) and **D10** (launch settings: email codes, SMTP, TOTP, spend, passwords), plus earlier console findings.
 
 **How to read this doc.** Each section ends with a **Rule** (what we do) and, where useful, a **Why**. Numbers are the settings to use. Section 15 lists the findings with severity, fix and owner. Section 16 states my decisions. Sources are at the end.
 
@@ -30,7 +30,8 @@ Since D6, **no function holds a key that bypasses RLS.** Every database read and
 | **Spoofing** | Stolen or guessed password; credential stuffing (Free has no leaked-password check) | 12+ character passwords with mixed characters (5), Turnstile CAPTCHA (8), Supabase IP limits (9) |
 | Spoofing | Pre-account hijack: attacker signs up first with the victim's email | Email confirmation on (6); Supabase links Google only to verified emails and drops unconfirmed identities (7) |
 | Spoofing | Reset or OAuth code sent to an attacker's page | Exact redirect allow-list, no wildcards, no previews on the production project (4); PKCE (6) |
-| Spoofing | Forged Stripe webhook or job trigger | Stripe signature checked in the database function (14); HMAC on internal triggers |
+| Spoofing | Stolen `super_admin` password | TOTP required (`aal2`, D10.3); factor enrolled before the role is granted; console password on top (16) |
+| Spoofing | Forged Stripe webhook or job trigger | Stripe signature checked in the Netlify Function; the database write needs a fresh HMAC under `STRIPE_DB_SECRET` (14, D9); HMAC on internal triggers |
 | **Tampering** | User makes themself `super_admin` or a `pro` | No update grant on `profiles.role`; a guard trigger; roles set only in dashboard SQL (3) |
 | Tampering | Agent proposes a change to sign-in code or the database | Console deny list includes `src/auth/**` and `supabase/**` (12) |
 | Tampering | Cross-site request to the console | Bearer token is required anyway; plus `__Host-` cookie, Origin, `Sec-Fetch-Site` and a token (11) |
@@ -92,9 +93,10 @@ Supabase sends Google sign-ins, confirmation links and reset links only to URLs 
 
 Supabase's leaked-password check (HaveIBeenPwned) is **Pro plan only**. Supabase stores passwords with bcrypt. Without the leaked-password check, length and character rules carry the load.
 
-**Rule** (Auth → Providers → Email):
-- **Minimum length: 12** characters. (Supabase says anything under 8 is not recommended; 12 lifts the minimum search space well above the 2^48 that Supabase lists for 8 mixed characters.)
-- **Required characters: lowercase, uppercase letters and digits.** Symbols are not required; length matters more and symbol rules push people toward predictable patterns.
+**Rule** (Auth → Sign In / Providers → Email; both projects):
+- **Minimum length: 12** characters. **Decided by the lead (D10.5).** Management API `password_min_length = 12`. (Supabase says anything under 8 is not recommended; 12 lifts the minimum search space well above the 2^48 that Supabase lists for 8 mixed characters.)
+- **Required characters: lowercase, uppercase letters and digits.** Dashboard option "Lowercase, uppercase letters and digits"; Management API `password_required_characters = "abcdefghijklmnopqrstuvwxyz:ABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789"` (verified 2026-12-08). Symbols are not required; length matters more and symbol rules push people toward predictable patterns.
+- D10.5 plus this rule is the decided mitigation for the missing leaked-password check on Free (O5).
 - **Secure password change: on** (re-authentication if the session is older than 24 hours) and **require current password when changing: on**.
 - The sign-up page shows the rules up front in EN and ES and allows password managers (`autocomplete="new-password"`, paste allowed).
 - Offer **Continue with Google** prominently. It moves many users off passwords entirely.
@@ -108,30 +110,50 @@ Supabase's leaked-password check (HaveIBeenPwned) is **Pro plan only**. Supabase
 
 **Email confirmation must be on.** With it off, Supabase treats every typed email as confirmed, which is exactly what enables the pre-account hijack in section 7.
 
-**Custom SMTP is required before real users.** Supabase's built-in email sends **only to project team members** and at most **2 emails per hour**. Without custom SMTP, confirmation and reset are broken for real users, and the tempting "fix" (turning confirmation off) is a security hole. Set SPF, DKIM and DMARC on the sending domain. Start with an email limit of **30 per hour** and raise it on evidence.
+**Custom SMTP is required before launch, on both projects (D10.2).** Supabase's built-in email sends **only to project team members** and at most **2 emails per hour**. Without custom SMTP, confirmation and reset are broken for real users, and the tempting "fix" (turning confirmation off) is a security hole. The provider is chosen during implementation.
+- **Production project:** our own sending domain with **SPF, DKIM and DMARC**, separate from marketing mail. Turn **link tracking and click rewriting off**: they send every reset and confirmation link through the provider's servers. Help text and the reply address use **support@cleanconnect.com** (D10.6).
+- **Preview project:** its own SMTP settings with **its own credentials** (never the production ones), a From name that says "CleanConnect (preview)", and a lower hourly limit. Without it the preview project mails only team members, so the flows cannot be tested.
+- **Set `rate_limit_email_sent` explicitly.** If SMTP is set with the Management API (`PATCH /v1/projects/{ref}/config/auth`), put `rate_limit_email_sent` in the **same** PATCH body. By that path the limit **stays at 2 per hour**; only the dashboard path raises it to 30 by itself (Supabase SMTP docs, verified 2026-12-08). Start production at **30 per hour**.
+- The limit is per project, so it is also a denial-of-service lever: someone who gets past CAPTCHA a few dozen times can use it up and block real confirmation and reset mail for the hour. Watch for `over_email_send_rate_limit` and raise it toward the provider's real capacity on evidence. Keep `smtp_max_frequency` at 60 s (the per-user wait).
+- Read the config back with `GET` after every change.
 
-**The server still accepts the emailed code (finding N1, High).** Reset stays a **link** in the UI and in the template, and no template shows `{{ .Token }}` except sign-up. But leaving the code out of the email does **not** switch the code off. Supabase Auth stores a one-time token for every auth email it sends, and `POST /auth/v1/verify` with `{type, email, token}` checks that token and returns a session, whatever the template shows. The control is therefore the code's **length, its lifetime and the `/verify` limit**, not its absence from the email.
+**The server still accepts the emailed code (finding N1, High until the settings below are live).** Reset stays a **link** in the UI and in the template, and no template shows `{{ .Token }}` except sign-up. But leaving the code out of the email does **not** switch the code off. Supabase Auth stores a one-time token for every auth email it sends, and `POST /auth/v1/verify` with `{type, email, token}` checks that token and returns a session, whatever the template shows. The control is therefore the code's **length, its lifetime and the `/verify` limit**, not its absence from the email.
 
 What the Auth server source says (supabase/auth, `master`, read 2026-12-08 from `https://raw.githubusercontent.com/supabase/auth/master/...`; the commit id was not recorded because the GitHub API was not reachable here):
 - `internal/api/verify.go` 229-285 (`verifyPost`): finds the user by email, checks the token, runs `recoverVerify` for `recovery` and `magiclink` (or `signupVerify` for `signup`), then `issueRefreshToken`. No CAPTCHA and no password are involved.
 - `verify.go` 746-760: type `recovery` is checked against the stored recovery token and `signup` against the confirmation token; type `email` accepts a code from **either** column. `verify.go` 796-801 (`isOtpValid`): the stored value may carry the `pkce_` prefix and still matches, so **PKCE-flow tokens are accepted too**. There is no failed-attempt counter: a wrong guess does not burn the code.
 - `internal/api/api.go` 273: `/verify` has only `limitHandler(limiterOpts.Verify)`. Unlike `/signup`, `/recover`, `/resend`, `/magiclink`, `/otp` and `/token` it has **no `verifyCaptcha`**. Turnstile does not protect it.
 - `internal/conf/configuration.go` 1238-1248: there is **one** email OTP length for every email code (sign-up, recovery, magic link, email change). Allowed 6 to 10, default 6. Expiry default 86400 s (1 day).
-- `internal/api/apilimiter/apilimiter.go` 202-205: the verify limiter is `RateLimitVerify / (60*5)` per second with a fixed burst of 30, so the setting is "per 5 minutes per IP" and a fresh IP gets a 30-attempt burst on top.
+- `internal/api/apilimiter/apilimiter.go` 202-205: the verify limiter is `RateLimitVerify / (60*5)` per second with a fixed burst of 30, so the setting is "per 5 minutes per IP" and a fresh IP gets a 30-attempt burst on top. The rate-limits docs page says the same: "bursts up to 30 requests".
 
 The risk: with the defaults (6 digits, 1 day, 30 per 5 min) a few hundred proxy IPs have a real chance of guessing a victim's reset code and taking the account. The same applies to the sign-up code: an attacker who registers a victim's address with their own password and guesses the confirmation code confirms it, and automatic Google linking (section 7) then lets that password open the account that the victim reaches with Google.
 
-**Launch requirements (dashboard or Management API; Vera lists them, the lead sets them):**
+**Launch settings: approved by the lead for the production AND the preview project (D10.1), and verified in the docs on 2026-12-08.**
 
-| Setting | Management API field | Value | Why |
-|---|---|---|---|
-| Email OTP length | `mailer_otp_length` | **10** | One setting for every email code; 10 digits is 10^10 guesses instead of 10^6 |
-| Email OTP expiry | `mailer_otp_exp` | **900 s or less** | Bounds how long a code, a reset link and a confirmation can be guessed |
-| `/verify` rate limit | `rate_limit_verify` | **10 per 5 min per IP or less** | The only control on `/verify`; CAPTCHA does not cover it |
+| Setting | Management API field | Value | Dashboard field | Why |
+|---|---|---|---|---|
+| Email OTP length | `mailer_otp_length` | **10** | Authentication → Sign In / Providers → Email: "Email OTP length" | One setting for every email code; 10 digits is 10^10 guesses instead of 10^6 |
+| Email OTP expiry | `mailer_otp_exp` | **900** (seconds) | Same sheet: "Email OTP expiration" | Bounds how long a code, a reset link and a confirmation can be guessed |
+| `/verify` rate limit | `rate_limit_verify` | **10** (per 5 min per IP; burst 30, fixed) | Authentication → Rate Limits: "Rate limit for token verifications" | The only limit on `/verify`; CAPTCHA does not cover it |
 
-The field names `mailer_otp_length` (6 to 10), `mailer_otp_exp` and `rate_limit_verify` are in the Management API schema (`apps/docs/spec/api_v1_openapi.json`, raw `master`, read 2026-12-08). **Not verified:** whether the dashboard shows the OTP length and the verify limit as form fields (if it does not, the lead sets them with `PATCH https://api.supabase.com/v1/projects/$REF/config/auth`; the access token stays with the lead, never in the repo), and whether the hosted gateway adds limits the open-source server does not have.
+**What was verified** (Vera, from the Management API reference, the dashboard source and the Auth server source; links under Sources): all three fields exist, accept these values, and are shown in the dashboard. So the lead can set them in the dashboard; the Management API is a fallback (section 16, item 4c). Traps to avoid:
+- An OTP length outside 6 to 10 (including 0 or empty) is **silently reset to 6**.
+- An expiry of 0 **silently becomes 86,400 s** (1 day).
+- The dashboard accepts 0 for the verify limit; the API minimum is 1. **Never send 0** for any of the three.
+- So after every change, read the config back with `GET /v1/projects/{ref}/config/auth` (or reopen the dashboard) and compare. Then send one real sign-up email on the preview project and count the digits. The email-template docs still say "6-digit"; the server follows the setting.
+- Not verified: whether Supabase's hosted gateway adds limits on top of the open-source server.
 
-Worked numbers (source defaults for the burst, 300 proxy IPs, one 15-minute code life): each IP gets about 30 burst + 3 × 10 = 60 guesses, so 18,000 guesses in all. At 6 digits that is a **1.8%** chance per code; at 10 digits it is **0.00018%**. At the old defaults (1 day, 30 per 5 min) the same IPs make over 2 million guesses, more than the 1,000,000 six-digit codes. The numbers do not make the code safe on their own: keep the sign-up code to **sign-up confirmation only** (the UI never offers a code for reset), and tell the lead to watch for bursts of 403 `otp_expired` on `/verify` in the Auth logs.
+**The verify limit has a fixed burst of 30.** Supabase builds the limiter with a refill rate from `rate_limit_verify` and a burst of **30 that is set in code and cannot be changed**. So `rate_limit_verify = 10` means: a fresh IP can make **30 attempts at once**, then **10 per 5 minutes** (one every 30 s). It is a refill rate, not a hard cap of 10. The lead's "10 per 5 minutes per IP" is recorded as "refill 10 per 5 min, burst 30" (D10.1). There is no per-account counter, so each new IP gets a full bucket. No tighter setting exists.
+
+**Residual risk, re-assessed with the 10-digit code** (burst 30, refill 10 per 5 min, 900 s per code):
+- One IP gets at most 30 + 30 = **60 guesses per 15-minute code**.
+- 300 proxy IPs: 18,000 guesses. That is a **0.00018%** chance per code (it would be 1.8% at 6 digits).
+- Asking for new codes does not add much: guesses are limited per IP, not per code, and each new code needs a CAPTCHA, a real email to the victim and the 60 s per-user wait. Over a whole day one IP makes about 30 + 2,880 guesses.
+- 1,000 IPs for a full day: about 2.9 million guesses, a **0.03%** chance against one account. An attacker with about 100,000 IPs for a full day reaches about **3%**, and sends the victim dozens of emails while doing it.
+- **Verdict: Low residual risk** for our threat model once the three settings are live on a project. The 10-digit length does the real work; the verify limit and the 15-minute life bound it. Until they are live, N1 stays **High** and blocks launch on that project.
+- Keep the code for **sign-up confirmation only** (the UI never offers a code for reset). The lead watches the Auth logs for bursts of `403 otp_expired` on `/verify`.
+
+**The 15-minute expiry also shortens links.** `mailer_otp_exp` sets the life of every email link too: sign-up confirmation, password reset, email change and invite. After 15 minutes the user gets `otp_expired`. That is good for security: a forwarded, logged or stolen link dies sooner. The UI must make it painless: every screen that waits for an email offers "Send a new email" (EN/ES), and every email says "This link is valid for 15 minutes" (EN/ES). Owners: Vera (flows), Wren (copy).
 
 Any UI that takes a code (the sign-up confirmation screen) must accept **6 to 10 digits** and never hard-code 6: the setting allows 6 to 10, and the tests cover 6, 8 and 10.
 
@@ -140,7 +162,7 @@ Any UI that takes a code (the sign-up confirmation screen) must accept **6 to 10
 2. `resetPasswordForEmail(email, { redirectTo: 'https://<prod>/auth/reset' })` with the client set to **`flowType: 'pkce'`**.
 3. The link returns with `?code=...`. The page exchanges it for a session (`exchangeCodeForSession`) and then **immediately** removes it from the address bar with `history.replaceState`.
    - The code is **single use** and valid for **5 minutes** after it reaches the app (Supabase PKCE docs).
-   - The emailed token (the link and the code behind it) lives for **Email OTP expiry**, set to **900 seconds or less** (the default is 1 day). This is the lifetime an attacker has to guess the code, so it is a launch requirement, not a nicety.
+   - The emailed token (the link and the code behind it) lives for **Email OTP expiry**, set to **900 seconds** (D10.1; the default is 1 day). This is the lifetime an attacker has to guess the code, so it is a launch requirement, not a nicety.
    - PKCE stores the verifier in the browser that asked for the reset, so the link must be opened **on the same device and browser**. The page explains this in EN/ES and offers "Send a new link".
 4. The user sets a new password with `updateUser({ password })`, then the app calls `signOut({ scope: 'others' })` so other devices are signed out.
 5. **No tokens in logs or `Referer`:**
@@ -183,10 +205,10 @@ Accessibility (Wren): check the widget with VoiceOver and TalkBack, and give it 
 
 | What | Counted by | Default | Our setting |
 |---|---|---|---|
-| Emails sent | Project | 2/hour with built-in email | Custom SMTP, start at **30/hour** |
+| Emails sent | Project | 2/hour with built-in email (stays 2/hour if SMTP is set by API) | Custom SMTP on both projects (D10.2); set `rate_limit_email_sent` explicitly, start at **30/hour** (section 6) |
 | Sign-up, recover, resend, magic link, OTP, `PUT /user` | IP | 30 per 5 min, burst 30 | Keep |
 | One user asking again for a confirmation, reset or OTP | User | 60 s wait | Keep |
-| `/verify` (confirmation, reset and magic-link codes; **no CAPTCHA**) | IP | 30 per 5 min (source burst 30) | **Lower to 10 per 5 min or less** (`rate_limit_verify`), with OTP length **10** and OTP expiry **900 s or less**: launch requirements, see section 6 |
+| `/verify` (confirmation, reset and magic-link codes; **no CAPTCHA**) | IP | 30 per 5 min, burst 30 | **`rate_limit_verify` = 10** (refill 10 per 5 min; the burst of 30 is fixed), with OTP length **10** and OTP expiry **900 s**: decided (D10.1), both projects, see section 6 |
 | `/token` (password sign-in **and** refresh) | IP | 150 per 5 min, burst 30 | Keep; CAPTCHA covers guessing |
 
 What this means: one IP can try about **150 passwords every 5 minutes**, and Supabase does not lock accounts. That is why Turnstile on sign-in is a requirement, not a nice-to-have. Supabase's "forward the real user IP" feature needs a secret key, so it is not available under D6; it is also not needed, because sign-in now goes **directly from the browser** to Supabase.
@@ -297,9 +319,9 @@ export async function guard(req: Request, opts: { role?: "super_admin"; admin?: 
 
 | Function | Instead of the user guard | Decision needed |
 |---|---|---|
-| `/api/stripe-webhook` | Stripe signature, checked in the database function (section 14) | Lead: accept option B |
+| `/api/stripe-webhook` and `/api/stripe-webhook-connect` | Stripe signature checked **in the Netlify Function** (`constructEvent`, raw body ≤ 64 KB, 300 s tolerance, plus a refusal of timestamps more than 300 s in the future), each route with its own secret and allow-list, before any parsing or database work; then the object is re-fetched from Stripe and written through `public.apply_stripe_event`, which checks an HMAC under `STRIPE_DB_SECRET` instead of `auth.uid()` (section 14, [ADR 0002](adr/0002-stripe-webhook-verification.md)) | Decided (D9). Design signed off (14.1); built in phase 5 |
 | Scheduled: Supabase keep-alive | Calls `public.keepalive()`, a `security invoker` function that returns `1` and reads no table; `execute` granted to `anon` | None |
-| Scheduled: reminders, nightly sync (later) | A narrow `security definer` RPC per job. It checks HMAC(`JOB_DB_SECRET`, timestamp), stored in Supabase Vault, and rejects timestamps older than 300 s. Build only when a job needs it | Lead: approve per job |
+| Scheduled: reminders, nightly sync (later) | A narrow `security definer` RPC per job. It checks HMAC(`JOB_DB_SECRET`, timestamp), stored in Supabase Vault, and rejects stale timestamps. Proposed (O7): the same shape as D9, that is a 60 s window, an HMAC over the job's typed fields, and a secret used for nothing else. Build only when a job needs it | Lead: approve per job (O7) |
 | Background functions | HMAC-signed internal trigger from the starter function (which ran the full guard) | None |
 
 Nell must confirm whether a deployed scheduled function can also be called by URL. Until confirmed, assume it can, which is why each job RPC checks its own secret.
@@ -308,7 +330,7 @@ Nell must confirm whether a deployed scheduled function can also be called by UR
 
 ## 12. Agent Console controls (earlier findings, folded in)
 
-- **D8, the second factor:** console routes need a `super_admin` Supabase session (`getUser()`) **and** the console password cookie. Details and my position are in section 16.
+- **D8 and D10.3, the extra factors:** console routes need a `super_admin` Supabase session (`getUser()`) at **`aal2`** (TOTP verified in this session, D10.3) **and** the console password cookie. Details and my position are in section 16.
 - **Console session:** `__Host-cc_console`, **30 minutes idle, 8 hours absolute**, checked on the server from the signed payload `{sid, sub, iat, last, exp}`. The cookie is re-signed with a new `last` on each request. Logout adds `sid` to a revoked list in Blobs.
 - **Console password:** scrypt (`N=2^17, r=8, p=1`), compared in constant time. It must be **different** from the lead's Supabase or Google password: at least 20 random characters from a password manager.
 - **Secrets in the Production context only:** `CONSOLE_PASSWORD_HASH`, `CONSOLE_SESSION_SECRET`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `JOB_SIGNING_SECRET`, `JOB_DB_SECRET`. Functions scope only. Deploy previews do not get them, so the console returns 503 on previews.
@@ -318,9 +340,16 @@ Nell must confirm whether a deployed scheduled function can also be called by UR
   3. **Env + redeploy** (minutes, costs 1 deploy): `CONSOLE_ENABLED=false`.
   - A fourth lever is always available: demote the role (section 3).
 - **Spend caps:**
-  - A monthly limit in the Anthropic Console (proposed **$50**; the lead sets it).
-  - A daily token budget in Blobs (proposed **1,000,000 tokens**).
+  - A monthly limit in the Anthropic Console: **$50, decided (D10.4)**. The lead sets it; Anthropic enforces it (04 §3.4).
+  - A daily budget in Blobs: **still open (O4)**. Proposed so far: 1,000,000 tokens. My recommendation is below.
   - `max_tokens` per call: **4,000** for chat, **16,000** for proposals.
+- **Daily budget: my recommendation (for the lead, O4).**
+  - The problem: Linus's numbers (04 §3.4) show 1,000,000 tokens a day costs about $4 to $20 at Opus 5.5 prices, so $50 can be gone in **3 to 13 days**. That is a cost denial of service: a stolen admin session or a prompt-injected agent loop can burn the month in a day or two, and the console then stops until the 1st.
+  - Count **estimated spend, not raw tokens.** Input, output and cache reads differ in price by up to 50 times, so a token count cannot predict cost.
+  - **Daily limit: 150 cents of estimated spend** (America/New_York day), from `usage` × the price table that 04 §3.4 already keeps, in integer cents. 31 days × $1.50 = $46.50, so the month always fits under $50 and Anthropic's hard stop is never the first limit hit.
+  - **Backstop: keep 1,000,000 tokens a day**, so a wrong price table cannot remove the limit.
+  - Check the budget **before** each call. One call can overshoot by at most its `max_tokens` (16,000 output tokens, about 32 cents).
+  - If the lead prefers a token-only rule: about **250,000 tokens a day** (Linus's figure). It usually lasts the month, but an output-heavy day can still cost about $5.
 - **At most 5 approvals a day**, plus the deploy counter (warn 15, block 18 per month).
 - **Audit log** (Blobs `audit`, 12 months): console login ok/fail, chat, job, proposal, approve/reject, commit SHA, kill-switch changes. Never secrets, tokens or personal data.
 - **Canonical path policy** (deny always wins; checked when a proposal is saved **and** at commit; ≤ 20 files, ≤ 200 KB; reject `..`, absolute paths, backslashes, NUL, `%2e`/`%2f`, paths over 300 characters, non-UTF-8):
@@ -341,35 +370,91 @@ Prefer `security invoker` + RLS. Use `security definer` only when RLS cannot exp
 
 1. **One business action** per function (e.g. `accept_job(booking_id)`), not a generic "update row".
 2. `security definer set search_path = ''`, and **every** name is schema-qualified (`public.bookings`, `auth.uid()`).
-3. Privileges: `revoke all on function ... from public, anon, authenticated;` then `grant execute ... to authenticated` (or to `anon` only for the webhook and keep-alive cases in 11.3). Supabase grants execute to `anon` by default, so the revoke is not optional.
+3. Privileges: `revoke all on function ... from public, anon, authenticated;` then `grant execute ... to authenticated`. `anon` gets execute only for the named cases in 11.3: `apply_stripe_event` (the only `security definer` one), and `keepalive` and `quote_price` (both `security invoker`). Supabase grants execute to `anon` by default, so the revoke is not optional.
 4. The first lines check identity and role: `if auth.uid() is null then raise exception 'not_authenticated' using errcode = '28000'; end if;`, then read the role from `public.profiles`, then check that the caller **owns or is assigned to** the target row. An execute grant does not limit which rows come back.
+   - **Named exception: `public.apply_stripe_event`** (D9, [ADR 0002](adr/0002-stripe-webhook-verification.md)). Its caller is the Stripe webhook, which has no user, so it cannot check `auth.uid()`. It is executable by `anon` only (not `authenticated`). Its first checks are argument formats, then |now − ts| ≤ 60 s, then an **HMAC-SHA256 under `STRIPE_DB_SECRET`** read from Vault. **That HMAC replaces the identity check.** Instead of "owns the row", it matches the booking's stored PaymentIntent id, currency and amount. Every other item on this list still applies to it.
+   - Any new `anon` exception needs my sign-off and the lead's approval (O7 for scheduled data jobs).
 5. Validate every argument: type, length, allowed values, cents ≥ 0. No dynamic SQL from arguments; if unavoidable, use `format('%I', ...)` / `%L`.
 6. Return only the columns the caller needs. Never `returns setof public.<table>`.
 7. Never set or change `profiles.role` (the guard trigger blocks it anyway).
 8. Write an audit row for money, status and trust changes.
 9. Error messages say what failed, never what data exists.
 10. Owned by `postgres`, created by a migration (not by hand), and lives in `public` only if it must be callable through the API. Trigger-only functions go in `private` (like `private.handle_new_user()`), and `private` stays out of the exposed schemas.
-11. **pgTAP:** anon denied (`42501`), stranger denied, wrong role denied, happy path. Plus one **catch-all test** that scans `pg_proc`: every `prosecdef` function in `public` has `search_path=''` in `proconfig` and no `execute` for `anon` unless it is on a short named exception list.
+11. **pgTAP:** anon denied (`42501`), stranger denied, wrong role denied, happy path. Plus one **catch-all test** that scans `pg_proc` in `public`: every `prosecdef` function has `search_path=''` in `proconfig`, and **no** function (definer or invoker) has `execute` for `anon` unless it is on the named list: `apply_stripe_event`, `keepalive`, `quote_price`. For `apply_stripe_event` the test also asserts that `authenticated` has no `execute`.
 12. Supabase Security Advisor shows no warnings for the function.
 
 ---
 
-## 14. The Stripe webhook under D6
+## 14. The Stripe webhook under D6 (D9, ADR 0002)
 
-Without a secret key, the webhook function cannot write `bookings.status` or payout rows by itself. The options:
+**Decided (D9, lead decision 4).** Stripe's signature is checked **in the Netlify Function**, not in the database. The full design is [ADR 0002](adr/0002-stripe-webhook-verification.md) (final, commit `72b602f`). It replaces my earlier option B (signature checked in SQL). What is rejected, and why:
+- **Signature in SQL (old option B):** the lead ruled out a database function. It also kept the Stripe secret in a second store.
+- **A Supabase Edge Function:** it is another server (D1), and Supabase gives every Edge Function RLS-bypassing keys by default (D6).
+- **A secret key for the webhook only (old option D):** still rejected. It brings back the key D6 removed, on the most exposed endpoint.
 
-| Option | How it works | Risk | Verdict |
+**The design in short:**
+1. **Two routes, two secrets.** `/api/stripe-webhook` (`STRIPE_WEBHOOK_SECRET`) takes the five payment and dispute types. `/api/stripe-webhook-connect` (`STRIPE_CONNECT_WEBHOOK_SECRET`) takes only `account.updated`. Each route refuses the other's types.
+2. The function reads the raw body and refuses more than 64 KB (`413`) before any HMAC work.
+3. It runs `stripe.webhooks.constructEvent` with a 300 s tolerance, **and** its own check that the signature timestamp is not more than 300 s in the **future** (stripe-node does not reject future timestamps). Any failure is `400`. Nothing is parsed or written before this.
+4. `event.livemode` must match the deploy context; a type off the route's allow-list gets `200` and no database call.
+5. It **re-fetches** the object from Stripe with `STRIPE_RESTRICTED_KEY`: **Read** on PaymentIntents, Disputes and connected Accounts, nothing else. It uses the retrieved values, not the event body.
+6. It calls `public.apply_stripe_event(...)` as `anon` with typed fields, a timestamp and an HMAC-SHA256 under `STRIPE_DB_SECRET` (a secret we make; not a Stripe secret).
+7. The RPC checks formats (amount 1 to `MAX_PAYMENT_CENTS` = 500,000), then |now − ts| ≤ 60 s, then the HMAC (secret read from Vault, compared as HMACs under a random key), then the allow-list. It records each event id once, locks the booking, matches the stored PaymentIntent id, `usd` and the amount, and moves state forward only. A non-`usd` currency is recorded as `rejected_mismatch`. "Not ready yet" (no PaymentIntent stored yet, or a dispute before its capture) raises `CS409`, which rolls back and becomes `503`, so Stripe retries.
+8. The function answers 2xx only after the RPC has committed. The webhook never calls a Stripe write API. A secured hold on an `expired` or `cancelled` booking (`needs_cancel`) is released by the customer's own cancel path, `release_hold` under the user's token (ADR §8.4).
+
+**Why `anon` plus an HMAC is acceptable here.** `apply_stripe_event` is the one `security definer` function that `anon` may execute (section 13, item 4). It has no user, so it cannot check `auth.uid()`; the HMAC takes that place. Without `STRIPE_DB_SECRET`, an anonymous caller can only make Postgres run cheap format checks and one short HMAC. With the secret, an attacker can still only move a **real** booking **forward**, and only with that booking's stored PaymentIntent id, amount and currency.
+
+### 14.1 Security review of ADR 0002 (Argus, 2026-12-08)
+
+**What I reviewed:** ADR 0002 as finalized by Penny on 2026-12-08 (commit `72b602f`), including §8 (payments details), and D9 as updated to match.
+
+**STRIDE pass:**
+
+| STRIDE | Threat | Control in the ADR | Verdict |
 |---|---|---|---|
-| **A. Shared secret in Vault** | The function verifies Stripe's signature, then calls an RPC with a static secret; the RPC compares it to a Vault secret | The RPC is callable by `anon` through public REST. Anyone who learns the static secret can apply **any** event, forever, until rotated | Acceptable but weaker |
-| **B. Stripe signature checked in the database** (recommended) | The function passes the **raw body** and the `Stripe-Signature` header to `public.apply_stripe_event(raw text, sig text)`. The RPC reads the webhook secret from Vault and recomputes HMAC-SHA256 with `pgcrypto`. It accepts any matching `v1` signature, rejects timestamps older than **300 s**, and stores the event id so each event runs **once**. Then it applies only the allowed state change for the matching `payment_intent` id | There is no static bearer secret: every call needs a fresh, Stripe-signed message. The webhook secret lives in 2 places (Netlify for early rejection, Vault for the real check); rotation must update both | **Recommended** |
-| C. Defer | Payments are not live yet (README: Supabase Pro first). Leave the webhook unbuilt and let `payments-engineer` decide later | None now; the design gap stays open | Fallback |
-| D. Exception to D6 | Give only the webhook function a secret key | Brings back the RLS-bypassing key that D6 removed | Rejected |
+| Spoofing | Forged Stripe request | `constructEvent` on the raw body, 300 s tolerance, before any parsing | OK |
+| Spoofing | A captured delivery with a future timestamp, replayed later | The function's own check refuses a timestamp more than 300 s ahead (stripe-node only checks age) | OK, good catch by Penny |
+| Spoofing | An event signed for one endpoint sent to the other | Separate secrets; each route has its own allow-list; `event.account` must equal the Account's id | OK |
+| Spoofing | Leaked webhook secret | Object re-fetched with a different key; only an object id is taken from the event | OK |
+| Spoofing | Direct anonymous call to the RPC through Supabase REST | HMAC under `STRIPE_DB_SECRET` over every field, 60 s window | OK |
+| Tampering | Changed field in a signed call | The HMAC covers every field; format checks forbid `\|`, so the string is unambiguous; one shared test vector for TypeScript and SQL | OK |
+| Tampering | Replay, duplicates, out-of-order events | Ledger insert per event id; 60 s window; the retrieved status decides; forward-only; `CS409` rolls back so nothing is lost | OK |
+| Tampering | Wrong amount, currency or booking | Amounts are only compared, never set; a per-status amount field; `capture_cents` stored before capture; non-`usd` is a mismatch | OK |
+| Tampering | A customer stores someone else's PaymentIntent id on their booking (`attach_payment` takes a client-supplied id) and gets our write key to act on it | Penny's check before the `needs_cancel` cancel | **Partial: S9** |
+| Repudiation | "Which event changed this booking?" | Ledger row with outcome; audit row (section 13, item 8) | OK, but the alert path is not defined (S2) |
+| Information disclosure | Secrets or personal data leak | Webhook secrets only in Netlify; the RPC returns one word; the ledger has RLS on and no grants; logs hold no body, header or secret | OK; add tests (S6) |
+| Denial of service | Anonymous spam on the RPC or the routes | Format and amount checks before hashing; body cap before HMAC; short canonical string | Acceptable (like `quote_price`) |
+| Elevation of privilege | Abuse of an `anon` `security definer` function; the restricted key gains rights later | Revoke from `public`, `anon`, `authenticated`; grant `anon` only; `search_path = ''`; one action. Restricted key is Read on three resources; adding any permission needs my review; a test proves it cannot cancel | OK |
 
-**Recommendation: B**, designed with Penny (business transitions) and Rowan (SQL, Vault, `pgcrypto`). Requirements:
-- The RPC never trusts amounts from the payload. It only moves a status forward for the booking that already stores that `payment_intent` id.
-- Signature comparison: compare HMACs of both values under a random per-call key, so timing does not leak; SQL has no constant-time compare.
-- pgTAP tests: bad signature, old timestamp, replayed event id, unknown intent, and a disallowed status jump.
-- Rowan must confirm `pgcrypto` is enabled in the `extensions` schema of our project.
+**Findings:**
+
+| # | Severity | Issue | Fix | Owner |
+|---|---|---|---|---|
+| S9 | Medium | `attach_payment` stores a **client-supplied** PaymentIntent id, and any signed-in customer can call it straight through REST. A customer who learns another person's `pi_` id can store it on their own booking. Every later Stripe **write** that uses the stored id then acts on the victim's PaymentIntent with our write key. Penny's check covers the `release_hold` cancel. It does not yet cover the other write paths that read the stored id: the "prevention" cancels in `bookings-create` (stale rows) and `bookings-cancel` (`requested` booking), and the captures in `complete_job` and `cancel_booking`. The worst case is cancelling a stranger's card hold. Money cannot move to the attacker, because the destination and amounts are fixed on the PaymentIntent | **Confirmed, and extended:** before **every** Stripe write on a stored id (cancel, capture, refund), the function retrieves the PaymentIntent and requires `metadata.booking_id` = this booking, `currency = 'usd'`, and the amount the action expects. On a mismatch: no Stripe call, `409`, and an alert (it is a sign of abuse). One helper in `_lib`, so no path can skip it. Better still, Penny's alternative in 03 §5.3: the function writes the id it just created, and the client never supplies it | Penny (design), Linus (helper), Tessa (one test per write path) |
+| S2 | Medium | "Logged and alerted" has no defined alert path. Netlify Free keeps function logs for 1 day, so `stripe_object_not_found` (a sign of a leaked webhook secret), `rejected_mismatch`, `needs_cancel`, `stripe_hold_lost`, repeated `CS401` and `CS409` over 1 hour could go unseen | The webhook writes one entry per alert to the `audit` Blobs store, and the console shows unread alerts. Stripe's failure emails go to the lead. The weekly review reads `public.stripe_events` for any outcome other than `applied`, `stale` or `duplicate` (SQL editor) | Linus (audit and console), Nell (Blobs), Penny (Stripe settings) |
+| S3 | Low | Deploy previews and branch deploys build code from branches. Any live Stripe value in those contexts is exposed to that code. ADR §8.3 also points the test-mode endpoints at one stable branch-deploy URL | Every live Stripe value (`STRIPE_SECRET_KEY`, `STRIPE_RESTRICTED_KEY`, both `whsec_` secrets) and the production `STRIPE_DB_SECRET` are set in the **Production context only**. The branch deploy gets test-mode values tied to the preview Supabase project. The `livemode` check must fail closed if the key prefix is neither `rk_live_` nor `rk_test_` | Nell, Penny |
+| S4 | Low | The ADR says `STRIPE_DB_SECRET` is "32 random bytes as hex", but not whether the HMAC key is the hex text or the decoded bytes. TypeScript and SQL could differ and every call would fail | Fix the encoding in the ADR (I suggest the hex text as UTF-8 bytes on both sides); the shared test vector pins it | Rowan, Linus |
+| S5 | Low | A real event over 64 KB gets `413` on every retry and is lost | Keep the alert on `413`. If one ever appears, raise the cap for that route or switch to Stripe's thin events. The re-fetch means the body is only needed for its id and type | Penny, Linus |
+| S6 | Low | Missing negative tests around secrets | pgTAP: `anon` and `authenticated` cannot read `vault.decrypted_secrets` or `public.stripe_events`. No RPC error message contains the secret or the computed HMAC. The function is `volatile`, so PostgREST serves it only by POST and its arguments never sit in a URL | Tessa, Rowan |
+| S8 | Low | `public.max_payment_cents()` is a new function in `public`. Supabase grants `execute` to `anon` by default, and the catch-all test (section 13, item 11) fails on any `anon`-executable function that is not on the named list | `revoke execute ... from public, anon, authenticated`; the `security definer` RPCs that call it run as the owner, so they still can. Do not add it to the exception list | Rowan |
+
+**Closed by the final ADR:**
+- **S1** (no typed fields for `account.updated`): closed. The function derives one word, `enabled`, `restricted` or `pending` (ADR §4.2), which fits `p_status`. Order is kept by the signed `p_ts` against `pros.stripe_synced_at`.
+- **S7** (partial captures): closed. `capture_cents` is stored by a user-token RPC before capture, and `amount_received` must equal it.
+
+**Penny's new items, each checked:**
+- The second endpoint and secret: needed (Connect events have their own scope) and correctly isolated. OK.
+- The future-timestamp refusal: correct, needed and tested. OK.
+- `CS409` → `503`: it is raised only after the HMAC, so an anonymous caller cannot trigger it. The rollback keeps the ledger clean for the retry. OK, with the 1-hour alert (S2).
+- Non-`usd` → `rejected_mismatch`: right; a retry cannot change a real Stripe object. OK.
+- Restricted key, Read on three resources only: right; `payment_intent_write` stays None, and a test-mode check proves cancel fails. OK.
+- `MAX_PAYMENT_CENTS` = 500,000: fine as a security bound. One SQL source and a test that it equals the TypeScript constant. See S8 for its grant.
+- `needs_cancel` released through `release_hold` under the user's token: right; the webhook stays read-only toward Stripe. The `metadata.booking_id` check: **confirmed as mandatory**, and extended to every write path (S9).
+
+**Verdict: SIGN-OFF** on the design in ADR 0002 (commit `72b602f`). There is no Critical or High finding.
+- Conditions: **S9 and S2** are fixed in the design **before the phase 5 build starts**. S9 is a payments-path change that Penny owns (ADR §8.4 and 03 §5.3); S2 is a small console and Blobs addition. S3 to S6 and S8 go into the phase 5 build and its tests.
+- This signs off the **design**. I review the SQL migration, the two webhook routes, the write-path helper and the pgTAP and Vitest suites again before payments go live.
+- Payments still need the Supabase Pro upgrade first (section 5 and the README), which also turns on leaked-password protection (O5).
 
 This blocks **payments go-live**, not the sign-in work.
 
@@ -381,23 +466,29 @@ This blocks **payments go-live**, not the sign-in work.
 |---|---|---|---|---|
 | F1 | **High** | Wildcard or deploy-preview redirect URLs on the production project allow account takeover through reset and sign-in codes (section 4) | Exact URLs only; previews use a second Supabase project | Rowan (config), lead (dashboard) |
 | F2 | **High** | Tokens in `localStorage` + refresh tokens that never expire on Free: any XSS is a lasting account takeover | Strict CSP with `connect-src` pinned to the project host; no `innerHTML`; `src/auth/**` denied to the console | Nell (headers), Piper (front end) |
-| F3 | **High** | Built-in email reaches only team members (2/hour), so confirmation and reset fail for real users; turning confirmation off would enable pre-hijack | Custom SMTP with SPF/DKIM/DMARC before launch; Confirm Email stays on | Rowan, lead (email provider account) |
+| F3 | **High** | Built-in email reaches only team members (2/hour), so confirmation and reset fail for real users; turning confirmation off would enable pre-hijack | **Decided (D10.2):** custom SMTP before launch on **both** projects, SPF/DKIM/DMARC, link tracking off, `rate_limit_email_sent` set explicitly (section 6); Confirm Email stays on | Lead (provider account, dashboard), Vera (settings list) |
 | F4 | **High** | Warm function instances are shared across users; a module-level client or role cache would leak identity or keep a revoked role | New client per request; no module caches; a unit test calls the guard twice with two users | Linus |
-| F5 | **High** | No way for the Stripe webhook to write status under D6 | Option B (section 14) | Penny, Rowan; lead decides |
-| F6 | Medium | No leaked-password check on Free; 150 password tries per 5 min per IP | 12 characters + mixed case + digits; Turnstile on sign-in; Google sign-in prominent; turn on the check at Pro | Rowan, Piper |
+| F5 | **High** | No way for the Stripe webhook to write status under D6 | **Decided (D9):** [ADR 0002](adr/0002-stripe-webhook-verification.md), design signed off in 14.1 with conditions S9 and S2. Stays High until built and re-reviewed | Penny, Rowan, Linus |
+| F6 | Medium | No leaked-password check on Free; 150 password tries per 5 min per IP | 12 characters (decided, D10.5) + mixed case + digits; Turnstile on sign-in; Google sign-in prominent; turn on the check at Pro (O5) | Vera, Piper |
 | F7 | Medium | Role escalation through a future grant or RPC mistake | Column grants + guard trigger + `private.role_changes` + catch-all pgTAP test | Rowan, Tessa |
 | F8 | Medium | `getClaims()` accepts signed-out or banned users for up to 1 hour | `getUser()` on all admin routes; role read fresh everywhere | Linus |
 | F9 | Medium | Reset code in the URL can leak through history, logs or `Referer` | `replaceState`; `no-referrer` on `/auth/*`; no URL or body logging | Piper, Linus |
 | F10 | Medium | The two Netlify rules are earmarked for `/api/console/login`, which is now one route among many | Rule 1 agent-chat (10/60 s), rule 2 console router `/api/console/:action` (30/60 s) | Nell, Linus |
-| F11 | Medium | Path policy drift: `docs/04-agent-console.md` and the `llm-safety` skill still allow `supabase/migrations/**` and deny only some function files; approvals are listed as 20/day | Replace with the canonical list (12) and 5/day | Linus (doc 04), agent-builder (skills) |
-| F12 | Medium | The `secrets-sessions-rate-limits` skill sets the console cookie `Path=/api` and `Max-Age=28800` with no idle limit; `__Host-` requires `Path=/` | `__Host-cc_console`, `Path=/`, 30 min idle / 8 h absolute in the signed payload | agent-builder |
+| F11 | Medium | Path policy drift: `docs/04-agent-console.md` and the `llm-safety` skill still allow `supabase/migrations/**` and deny only some function files; approvals are listed as 20/day | Replace with the canonical list (12) and 5/day. Path list **fixed** (re-checked 2026-12-08: 04 §3.6 and `llm-safety` match section 12). **Still open:** `secrets-sessions-rate-limits` says approvals 20/day, and it and `netlify-functions` still put a Netlify rule on `/api/console/login` instead of the console router (F10) | Linus (doc 04), agent-builder (skills) |
+| F12 | Medium | The `secrets-sessions-rate-limits` skill sets the console cookie `Path=/api` and `Max-Age=28800` with no idle limit; `__Host-` requires `Path=/` | `__Host-cc_console`, `Path=/`, 30 min idle / 8 h absolute in the signed payload. **Fixed in the skill** (re-checked 2026-12-08), but it still lacks `session_id` and `aal` in the payload (04 §3.2). My own example `knowledge/security-expert/examples/01-console-session.mjs` also lacks `sub`, `session_id` and `exp` | agent-builder |
 | F13 | Medium | Scheduled jobs have no user token | Keep-alive via a no-data `security invoker` RPC; data jobs via a per-job HMAC RPC (11.3) | Nell, Rowan |
-| F14 | Medium | The console password is "something you know", like the Supabase password; if both are the same, D8 adds nothing | Different, ≥ 20-character password; bind the cookie to `sub`; add TOTP (section 16) | Lead, Linus |
+| F14 | Medium | The console password is "something you know", like the Supabase password; if both are the same, D8 adds nothing | Different, ≥ 20-character password; bind the cookie to `sub` and `session_id`. **TOTP is now required (D10.3)**, which gives a true second factor | Lead, Linus |
 | F15 | Low | Supabase sign-out defaults to all devices, which surprises users | Always pass `scope` (10) | Piper, Wren |
 | F16 | Low | Sign-up and reset messages could reveal who has an account | One neutral message in EN/ES | Wren |
 | F17 | Low | `style-src 'unsafe-inline'` | Move inline styles to files, then drop it | Sable, Piper |
+| N1 | **High** until applied; **Low** after | `POST /auth/v1/verify` accepts any emailed code (sign-up, recovery, magic link, PKCE-flow tokens) with no CAPTCHA and no attempt counter, whatever the template shows (section 6) | **Decided (D10.1)** on both projects: OTP length 10, expiry 900 s, `rate_limit_verify` 10 (burst 30, fixed). Read back with `GET`; count the digits in a real preview email | Lead (settings), Vera (list and tests) |
+| F18 | Medium | Supabase lets an `aal1` session enroll the **first** TOTP factor. Someone who has an admin's password could plant their own authenticator before the real owner | Enroll and verify TOTP **before** the role is granted; the grant SQL refuses without a verified factor; the guard requires `aal2`, a verified factor and `totp` in `amr`; lock enrollment ("Verify Enabled") afterwards (16, item 4a) | Lead, Vera (guard), Rowan (SQL check) |
+| F19 | Medium | A lost authenticator reset leaves the account with no factor for a while; anyone with the password could enroll one in that window | Backup authenticator from day one; break-glass **demotes first**, then removes factors and sessions, re-enrolls, re-grants (16, item 4b) | Lead, Vera (runbook) |
+| F20 | Medium | The Supabase Management API token is an account-level credential. A classic token can read the project's API keys (`GET /v1/projects/{ref}/api-keys?reveal=true`), including the RLS-bypassing secret key D6 forbids | Dashboard first; if a token is needed, a scoped, short-lived token without key-reading permissions, on the lead's machine only, revoked after use; add the `sbp_` shape to the CI secret scan (16, item 4c) | Lead; Tessa and Nell (CI scan); agent-builder (skills) |
+| F21 | Low | A 1,000,000-token daily budget lets one bad day (stolen admin session, injected agent loop) spend $4 to $20 and drain the $50 month in 3 to 13 days | Daily limit of 150 cents of estimated spend, 1,000,000 tokens as a backstop (section 12; lead decides O4) | Lead, Linus |
+| S2–S9 | Medium and Low | ADR 0002 review findings (S1 and S7 closed) | See 14.1 | See 14.1 |
 
-**Release gate:** F1 to F4 block the launch of sign-in. F5 blocks payments go-live. Medium items must be done or have a dated owner before launch.
+**Release gate:** F1 to F4 and N1 block the launch of sign-in. F18 and F19 block console go-live. F5 blocks payments go-live; for ADR 0002, S9 and S2 must be fixed in the design before the phase 5 build starts. Medium items must be done or have a dated owner before launch.
 
 ---
 
@@ -409,14 +500,62 @@ This blocks **payments go-live**, not the sign-in work.
 - To make the rule mean something, the Supabase client factory (where `flowType` and storage are set) **must live in `src/auth/`**.
 - Limits: any code under `src/**` runs on the same origin and can still read `localStorage`. So the real defences stay the pinned CSP and the human reading the diff. The console diff view should flag new `localStorage`, `fetch(`, `sb-` key access and new external URLs outside `src/auth/` (Linus).
 
-**2. D8: keep it, with three conditions and one addition.**
+**2. D8: keep it, with three conditions. The addition is now decided: TOTP (D10.3).**
 - Keep it because the Free plan cannot time-limit Supabase sessions; the console cookie is what gives the admin a **30-minute idle and 8-hour absolute** limit. It also stops a stolen Supabase token, by itself, from reaching Approve.
 - Condition 1: the console password is different from every other password the lead uses (≥ 20 random characters).
-- Condition 2: the cookie carries the user id (`sub`) and must match the `getUser()` result on every request, so neither the cookie alone nor the session alone is enough.
-- Condition 3: the console login route itself needs a valid `super_admin` session, so the password form is never exposed to the open internet.
-- **Addition (needs the lead's approval):** require **Supabase TOTP MFA** for `super_admin` (the guard checks the token's `aal` claim is `aal2`). TOTP is free and on by default in every Supabase project. It is a true second factor (something you have), which the console password is not.
+- Condition 2: the cookie carries the user id (`sub`) and the Supabase `session_id`, and both must match the verified token on every request (04 §3.2), so neither the cookie alone nor the session alone is enough.
+- Condition 3: the console login route itself needs a valid `super_admin` session at `aal2`, so the password form is never exposed to the open internet.
+- **TOTP is required for every `super_admin` (D10.3).** The guard refuses anything below `aal2` with `403 mfa_required` (03 §5.2). TOTP is free on every Supabase plan. It is a true second factor (something you have), which the console password is not. Supabase does **not** enforce it for us: it only reports `aal`, so the guard is the control. My recommendations for the gaps are in item 4.
 
-**3. Stripe webhook under D6: option B** (Stripe signature verified inside a `security definer` RPC with the secret in Vault), designed jointly by Penny and Rowan, before payments go live. If the lead prefers to wait, option C (defer) is acceptable. Option D (a secret key just for the webhook) is not.
+**3. Stripe webhook under D6: ADR 0002 (D9).** The signature is checked in the Netlify Function (two routes, two secrets); the database write goes through the HMAC-checked `apply_stripe_event`. I sign off the final design (14.1), with S9 and S2 fixed before the phase 5 build starts. Option D (a secret key just for the webhook) and a Supabase Edge Function stay rejected.
+
+**4. TOTP for `super_admin` (D10.3): my recommendations.**
+
+**(a) The first-factor gap.** Supabase lets an `aal1` session enroll the **first** factor (a second factor needs `aal2`). So anyone who knows an admin's password could enroll their own authenticator before the real owner does. I recommend the proposed default, done in this order:
+1. The new admin signs up as a normal `user` and confirms their email.
+2. With the lead on a call, they enroll TOTP and verify one code. They must see the **enroll** screen. If the app shows a code challenge instead, a factor already exists: stop, and treat it as an incident.
+3. Right away they enroll a **second** authenticator as a backup, on another device (this needs `aal2`, which they now have).
+4. The lead checks in the SQL editor that the user has exactly the expected verified factors, created minutes ago:
+   `select id, friendly_name, factor_type, status, created_at from auth.mfa_factors where user_id = '<uuid>';`
+5. Only then the lead grants the role, with a statement that changes nothing if no verified factor exists:
+   ```sql
+   update public.profiles set role = 'super_admin'
+   where id = '<uuid>'
+     and exists (select 1 from auth.mfa_factors f
+                 where f.user_id = '<uuid>' and f.factor_type = 'totp' and f.status = 'verified');
+   ```
+   "UPDATE 0" means no verified factor: do not grant.
+6. The guard requires **all three** on every `super_admin` request: the token's `aal` is `aal2`; the `getUser()` response lists at least one verified TOTP factor; and, as defence in depth, the token's `amr` list contains `totp`. Any miss is `403 mfa_required`.
+7. **Lock enrollment afterwards: yes**, on the production project. Set TOTP to **"Verify Enabled"** (Management API `mfa_totp_enroll_enabled = false`, `mfa_totp_verify_enabled = true`). Then nobody can enroll a new factor, so the gap stays closed against later password theft too. Open enrollment only while a new admin enrolls, then lock it again.
+   - **Never** set TOTP to "Disabled" or `mfa_totp_verify_enabled = false`: that blocks the code check for every admin.
+   - Side effect: an admin cannot add a replacement authenticator alone. That is intended; the lead does it (b).
+   - Also set `mfa_max_enrolled_factors = 2` (Vera's suggestion): one phone plus one backup.
+   - The preview project has no console (its console secrets are not set), so the lock is needed on production only.
+- Not verified: the `auth.mfa_factors` column names (`factor_type`, `status`) come from the Auth server schema, not from our project. Vera or Rowan runs both statements on the preview project first.
+
+**(b) Lost authenticator: the break-glass path.**
+- **Prevent it:** every admin has two verified authenticators from day one (a, step 3), on different devices. Losing one is then not an emergency: sign in with the other (`aal2`), remove the lost one, and the lead opens enrollment briefly to add a new backup. (Whether a user can unenroll while enrollment is locked is not verified; if not, use the steps below.)
+- **Both lost.** The lead runs this in the dashboard SQL editor, in this order:
+  1. Confirm who is asking, out of band (voice or in person). Never on the strength of an email alone.
+  2. **Demote first:** `update public.profiles set role = 'user' where id = '<uuid>';`. This closes the window: while the account has no factor, anyone with the password could enroll one, but without the role it reaches nothing. `private.role_changes` records it.
+  3. Remove the factors: use the dashboard (Authentication → Users) if it offers it; otherwise `delete from auth.mfa_factors where user_id = '<uuid>';`.
+  4. Sign the user out everywhere: `delete from auth.sessions where user_id = '<uuid>';`. No `aal2` token and no console cookie (it is bound to the `session_id`) then outlives the reset.
+  5. Re-enroll and re-grant exactly as in (a), steps 2 to 7: open enrollment, enroll two authenticators, check, grant, lock enrollment again.
+  6. Write it down in the weekly review. The console audit log cannot see SQL changes; `private.role_changes` shows the demote and the re-grant.
+- **The real root of trust is the lead's own accounts.** Whoever controls the lead's Supabase dashboard login can do all of the above. So the lead's Supabase, GitHub, Netlify, Stripe and Anthropic accounts each need their own MFA (Supabase production checklist).
+- Not verified: the dashboard's factor-removal button, and that deleting a factor row also cleans up its challenges. Test the whole path on the preview project before launch (Vera, Rowan). Do not rely on the undocumented recovery-code routes in the Auth source.
+
+**(c) The Management API token (for the lead).**
+- **Use the dashboard first.** Every D10.1 setting, the password rules, MFA and SMTP are dashboard fields (verified 2026-12-08). A token is only a fallback, or a quick way to read the config back.
+- **Why it matters.** It is an **account-level** credential, stronger than anything we keep in Netlify. A classic token has the whole account's rights. For example, it can read the project's API keys with `GET /v1/projects/{ref}/api-keys?reveal=true`, including the RLS-bypassing secret key that D6 keeps out of our system. A leaked classic token would undo D6.
+- **Rules:**
+  - A **scoped (fine-grained) token**, never a classic one. Only the two projects. Only `auth_config_read` and `auth_config_write`, plus `project_admin_write` only if the PATCH refuses without it. **No `api_gateway_keys_*` permission.** The shortest expiry offered, at most one day.
+  - Created and used **only on the lead's own machine**. Never in the repo, an `.env*` file, `netlify.toml`, Netlify env vars, CI, the Agent Console, a function, a chat, an issue or an agent session.
+  - Enter it without shell history (`read -rs SUPABASE_ACCESS_TOKEN && export SUPABASE_ACCESS_TOKEN`), and `unset` it after. Put `smtp_pass` in a `chmod 600` file sent with `curl -d @file`, then delete the file.
+  - Filter `GET` output with `jq` to the keys being checked. The full response holds secrets (`smtp_pass`, the Google client secret, the CAPTCHA secret). Never paste it anywhere.
+  - **Revoke it** on the account tokens page right after use, even though it would expire. Note the date in the weekly review.
+  - If it may have leaked: revoke it, read the auth config back and compare, and rotate anything it could read.
+- **CI:** add the Supabase token shape `sbp_` to the secret-scan value shapes (F20).
 
 ---
 
@@ -439,9 +578,21 @@ Supabase (canonical page, then the raw source actually fetched on 2026-12-08):
 - Vault: https://supabase.com/docs/guides/database/vault (raw: .../guides/database/vault.mdx)
 - Supabase Auth source, routes and session check: https://github.com/supabase/auth (raw: https://raw.githubusercontent.com/supabase/auth/master/internal/api/api.go and .../internal/api/auth.go)
 
+Added for D9 and D10 (verified 2026-12-08; Vera's verification notes, plus my own check of the API-keys endpoint):
+- Management API, update and read auth config (field names, ranges, token permissions `auth_config_read`, `auth_config_write`, `project_admin_write`): https://supabase.com/docs/reference/api/v1-update-auth-service-config and https://supabase.com/docs/reference/api/v1-get-auth-service-config
+- Management API, project API keys (`reveal`, permission `api_gateway_keys_secret_read`; read by me on 2026-12-08): https://supabase.com/docs/reference/api/v1-get-project-api-keys
+- Changing rate limits ("bursts up to 30 requests"; a PATCH with `rate_limit_verify`): https://supabase.com/docs/guides/auth/rate-limits and https://supabase.com/docs/guides/auth/rate-limits/change
+- Verify limiter burst and OTP defaults in the Auth source: https://raw.githubusercontent.com/supabase/auth/master/internal/api/apilimiter/apilimiter.go and https://raw.githubusercontent.com/supabase/auth/master/internal/conf/configuration.go
+- Dashboard forms (OTP length and expiry, rate limits, TOTP "Verify Enabled", SMTP): https://raw.githubusercontent.com/supabase/supabase/master/apps/studio/components/interfaces/Auth/AuthProvidersFormValidation.tsx , .../Auth/RateLimits/RateLimits.tsx , .../Auth/MfaAuthSettingsForm/TotpMfaForm.tsx , .../Auth/SmtpForm/SmtpForm.tsx
+- Email OTP expiry also sets link lifetime: https://supabase.com/docs/guides/auth/auth-email-passwordless
+- Custom SMTP (API path keeps 2 per hour until `rate_limit_email_sent` is set): https://supabase.com/docs/guides/auth/auth-smtp
+- MFA, `aal` and `amr`, first-factor enrollment at `aal1`: https://supabase.com/docs/guides/auth/auth-mfa , https://supabase.com/docs/guides/auth/jwt-fields , https://raw.githubusercontent.com/supabase/auth/master/internal/api/mfa.go
+- Production checklist (MFA on the Supabase account, OTP expiry ≤ 1 hour): https://supabase.com/docs/guides/security/production-checklist
+- Stripe webhooks (signature, 300 s tolerance, retries, ordering): https://docs.stripe.com/webhooks ; ADR 0002 and its sources
+
 Others:
 - Cloudflare Turnstile CSP: https://developers.cloudflare.com/turnstile/reference/content-security-policy/ (raw: https://raw.githubusercontent.com/cloudflare/cloudflare-docs/production/src/content/docs/turnstile/reference/content-security-policy.mdx)
 - Netlify rate limiting (2 code-based rules on Free): https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/ (via `knowledge/netlify-engineer/docs/functions-types-and-limits.md`)
 - OWASP Session Management, CSRF and Password Storage cheat sheets: see `knowledge/security-expert/docs/owasp-sessions-csrf-passwords.md`
 
-Gaps (not verified from this environment): hCaptcha's CSP host list (docs.hcaptcha.com returned 403); whether a deployed Netlify scheduled function can be called by URL; whether Netlify builds deploy previews for pull requests from forks with this site's settings.
+Gaps (not verified from this environment): hCaptcha's CSP host list (docs.hcaptcha.com returned 403); whether a deployed Netlify scheduled function can be called by URL; whether Netlify builds deploy previews for pull requests from forks with this site's settings; whether Supabase's hosted gateway adds limits on `/verify`; the `auth.mfa_factors` column names and the dashboard's factor-removal button on our projects (section 16, item 4); whether a user can unenroll a factor while enrollment is locked.
