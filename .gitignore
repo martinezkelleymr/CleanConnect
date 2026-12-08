@@ -1,0 +1,20 @@
+# Dependencies (this also covers knowledge/node_modules)
+node_modules/
+
+# Environment files: values never go in git. .env.example is the only exception.
+.env
+.env.*
+!.env.example
+
+# Build and tool output
+dist/
+.netlify/
+test-results/
+playwright-report/
+coverage/
+
+# OS and editor files
+.DS_Store
+
+# Supabase CLI local state
+supabase/.temp/

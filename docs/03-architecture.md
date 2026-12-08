@@ -24,10 +24,10 @@
 ## 2. Supabase (Free plan)
 
 ### Keys
-- **Publishable key (`sb_publishable_...`)** goes in the browser. It maps to the Postgres role `anon` (signed out) or `authenticated` (signed in), so **RLS decides what it can reach** [P1].
-- **Secret key (`sb_secret_...`)** maps to `service_role`, which **bypasses RLS**. Use it only in Netlify Functions. Never bundle it, log it or return it [P1].
+- **Publishable key (`sb_publishable_...`)** is the only Supabase key in the project, in the browser **and** in Netlify Functions. It maps to the Postgres role `anon` (signed out) or `authenticated` (signed in), so **RLS decides what it can reach** [P1].
+- **There is no secret key and no `service_role` anywhere (D6).** Each function builds a client per request from `SUPABASE_URL`, the publishable key and the caller's `Authorization: Bearer <access_token>`, so it runs as the user under RLS.
 - Supabase is **deprecating the legacy `anon` / `service_role` JWT keys in early 2027**, so use the new key types from day one [P1].
-- Postgres checks **grants before RLS**. A missing grant gives a permission error; a policy that matches no rows gives an empty result [P1].
+- Postgres checks **grants before RLS**. A missing grant gives a permission error; a policy that matches no rows gives an empty result. Over REST, a blocked `PATCH` returns `200` with `[]`, and a missing grant returns `401` with code `42501` [P1].
 
 ### Free plan limits to design around [P2][P3]
 - 500 MB database per project, 1 GB file storage, 5 GB egress, 50,000 monthly active users, 2 active projects.
@@ -36,19 +36,29 @@
   - Moving to Pro ($25/mo) before taking paying customers.
 - No automatic backups on Free. Schedule a `pg_dump` (for example, a GitHub Action) to private storage.
 
+### Auth (D7)
+- **Methods:** email + password (sign up, log in, log out, forgot with `resetPasswordForEmail`, reset with `updateUser`) and **Continue with Google** (`signInWithOAuth({ provider: 'google' })`, PKCE flow). Phone OTP comes later (it needs an SMS provider).
+- **Email confirmation is on.** A new account cannot sign in until the user confirms the email.
+- **Custom SMTP is required.** The default Supabase SMTP sends only to project team members, so real users would never get confirmation or reset emails. Set up a transactional provider before launch. Leaked-password protection is Pro plan only.
+- **Redirect URL allow-list** (Auth, URL configuration): the production URL and the deploy-preview pattern `https://deploy-preview-*--<site>.netlify.app`. Set the Site URL to production. Keep the list exact; no bare wildcards.
+- **Roles** live in `public.profiles.role` and are never read from `user_metadata` (users can edit it). Only the project lead sets a role, in the Supabase dashboard SQL editor, never through the API.
+
 ### Core schema (first draft)
 
 ```sql
--- roles: customer | host | pro | admin  (a user can be several)
+-- role: user | pro | host | super_admin. Granted only by the lead (dashboard SQL editor).
 create table public.profiles (
   id uuid primary key references auth.users on delete cascade,
-  full_name text, phone text, preferred_lang text default 'en' check (preferred_lang in ('en','es','pt','ht')),
-  roles text[] not null default '{customer}', created_at timestamptz default now()
+  role text not null default 'user' check (role in ('user','pro','host','super_admin')),
+  full_name text,
+  phone text,
+  preferred_lang text default 'en' check (preferred_lang in ('en','es')),
+  created_at timestamptz not null default now()
 );
 create table public.pros (
   id uuid primary key references public.profiles on delete cascade,
-  bio text, service_zips text[], hourly_floor numeric, rating numeric default 0,
-  background_check_status text default 'pending', stripe_account_id text,  -- written by functions only
+  bio text, service_zips text[], hourly_floor_cents int, rating numeric default 0,
+  background_check_status text default 'pending', stripe_account_id text,  -- protected: written only by security definer RPCs
   active boolean default false
 );
 create table public.properties (
@@ -66,7 +76,7 @@ create table public.bookings (
   service text not null, scheduled_at timestamptz not null,
   status text not null default 'requested'
     check (status in ('requested','accepted','in_progress','completed','cancelled','disputed')),
-  price_cents int not null, booking_fee_cents int not null, commission_cents int not null,  -- set by a function
+  price_cents int not null, booking_fee_cents int not null, commission_cents int not null,  -- protected: set by a security definer RPC
   stripe_payment_intent text, created_at timestamptz default now()
 );
 create table public.reviews (
@@ -79,13 +89,47 @@ alter table public.pros       enable row level security;
 alter table public.properties enable row level security;
 alter table public.bookings   enable row level security;
 alter table public.reviews    enable row level security;
+```
 
--- examples
-create policy "own profile" on public.profiles
+#### Signup trigger (creates the profile)
+The only function in a non-exposed schema. It inserts the `id` and nothing else, so `role` always comes from the column default (`'user'`). It never reads `raw_user_meta_data`, which the user controls.
+
+```sql
+create schema private;
+revoke all on schema private from public, anon, authenticated;
+
+create function private.handle_new_user() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.profiles (id) values (new.id);
+  return new;
+end $$;
+revoke all on function private.handle_new_user() from public, anon, authenticated;
+
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function private.handle_new_user();
+```
+
+#### `profiles`: grants and RLS
+Supabase grants new `public` tables to `anon` and `authenticated` by default, so strip that first and add back only what is needed.
+
+```sql
+revoke all on public.profiles from anon, authenticated;
+grant select on public.profiles to authenticated;
+grant update (full_name, phone, preferred_lang) on public.profiles to authenticated;  -- never role
+revoke insert, delete on public.profiles from anon, authenticated;  -- rows come from the trigger and cascade from auth.users
+
+create policy "profiles_select_own" on public.profiles
   for select to authenticated using ((select auth.uid()) = id);
-create policy "update own profile" on public.profiles
-  for update to authenticated using ((select auth.uid()) = id) with check ((select auth.uid()) = id);
+create policy "profiles_update_own" on public.profiles
+  for update to authenticated
+  using ((select auth.uid()) = id) with check ((select auth.uid()) = id);
+```
 
+**Removed:** the earlier "update own profile" policy with a table-wide update grant. It let any user set their own `role` (rated Critical by Argus). The column-level grant above is what protects `role`; the policy only limits which row can be edited.
+
+#### Other tables (examples)
+```sql
 create policy "public active pros" on public.pros
   for select to anon, authenticated using (active);
 
@@ -95,15 +139,55 @@ create policy "owner manages properties" on public.properties
 create policy "parties read bookings" on public.bookings
   for select to authenticated using ((select auth.uid()) in (customer_id, pro_id));
 -- No insert/update policy for bookings: they are created and moved between statuses
--- only by Netlify Functions (secret key), so prices and statuses cannot be forged.
+-- only through security definer RPCs, so prices and statuses cannot be forged.
 ```
 
 **Guidelines:**
-- Columns with money or trust signals (`price_cents`, `rating`, `background_check_status`, `stripe_account_id`) are written **only** by functions.
+- Columns with money or trust signals (`price_cents`, `status`, `rating`, `background_check_status`, `stripe_account_id`, `role`) are written **only** by `security definer` RPCs (or, for `role`, by the lead in the dashboard). No client policy or column grant covers them (D6).
+- Every such RPC: `revoke execute ... from public, anon`; check `auth.uid()` and the caller's role inside; `set search_path = ''`; schema-qualify every name. Functions call it with the caller's own token.
 - Wrap `auth.uid()` in `select` inside policies (better performance), and index columns used in policies.
 - Write RLS tests (see [05-testing-accessibility.md](05-testing-accessibility.md)).
 - **Storage:** a private bucket `job-photos/{booking_id}/...`. A policy lets the assigned pro upload and both parties read.
-- **Auth:** email OTP / magic link and Google; phone OTP later (it needs an SMS provider). Configure the Site URL and redirect URLs for the Netlify domain and deploy-preview URLs.
+
+#### `profiles` tests (pgTAP-style)
+Run as each role with `set local role` plus `set local request.jwt.claims`. The plain-SQL form of each case was run against Postgres 16 with the Supabase shim; the pgTAP wrapper itself was not run (pgTAP is not installed here).
+
+```sql
+begin;
+select plan(8);
+-- fixtures: two users; the trigger creates their profiles
+insert into auth.users (id, raw_user_meta_data) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '{"role":"super_admin"}'),  -- hostile metadata
+  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '{}');
+
+select is((select role from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+  'user', 'trigger creates the row with role user and ignores metadata role');
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}';
+select is((select count(*) from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), 1::bigint,
+  'a user reads their own row');
+select is((select count(*) from public.profiles where id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'), 0::bigint,
+  'a user cannot read another user''s row');
+select lives_ok($$update public.profiles set full_name = 'Ana' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
+  'a user can edit their own name');
+select throws_ok($$update public.profiles set role = 'super_admin' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
+  '42501', null, 'a user cannot change their role (permission denied)');
+select throws_ok($$delete from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'$$,
+  '42501', null, 'a user cannot delete their profile');
+reset role;
+set local role anon;
+select throws_ok($$select * from public.profiles$$, '42501', null, 'anon has no access');
+reset role;
+select is((select role from public.profiles where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+  'user', 'role is still user after the attempts');
+select * from finish();
+rollback;
+```
+
+Notes for the tests:
+- Updating another user's row is not an error: RLS hides it, so it touches 0 rows. Over REST that is `200` with `[]`. Assert on the row count, not on an error.
+- Changing `role` is an error (`42501`) because the column has no update grant. Over REST it surfaces as a PostgREST error carrying `42501` (not verified here), not an empty `200`.
 
 ## 3. Netlify
 
