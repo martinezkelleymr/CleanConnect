@@ -1,7 +1,7 @@
 # 07 — Build plan: sign-in, roles, the function guard, the console gate, payments
 
 > Owner: software-architect (Lloyd). Date: 2026-12-08. Status: plan; nothing is built yet.
-> Inputs: [decisions.md](decisions.md) (D1–D8 and open items O1–O7), [03-architecture.md](03-architecture.md), [04-agent-console.md](04-agent-console.md), [06-security.md](06-security.md), [specs/auth-requirements.md](specs/auth-requirements.md).
+> Inputs: [decisions.md](decisions.md) (D1–D10 and the open items), [03-architecture.md](03-architecture.md), [04-agent-console.md](04-agent-console.md), [06-security.md](06-security.md), [ADR 0002](adr/0002-stripe-webhook-verification.md), [specs/auth-requirements.md](specs/auth-requirements.md).
 > The orchestrator (Conrad) runs each phase. Each phase has one owner who answers for its exit test; helpers are listed after the owner. Experts hand work to each other only through the orchestrator.
 
 ## How to read this plan
@@ -28,12 +28,12 @@ Phases 2 and 3 can run in parallel once phase 1 passes: they touch different fil
 
 | Phase | Owner | Deploys | Blocked by (open) |
 |---|---|---|---|
-| 0. Accounts and setup | Project lead, with Vera (Supabase Auth settings) and Nell (Netlify) | 1 (headers + ignore rule) | O3 SMTP provider; Google Cloud ownership (spec Q9); password length |
+| 0. Accounts and setup | Project lead, with Vera (Supabase Auth settings) and Nell (Netlify) | 1 (headers + ignore rule) | Google Cloud ownership (spec Q9) |
 | 1. Schema and RLS | Rowan (schema), Vera (`profiles`, trigger, role guard) | 0 | Roles (spec Q1–Q3); price table values (Marco, Penny) |
-| 2. Auth UI | Piper (pages), with Wren (flows, EN/ES), Sable (visual), Vera (`src/auth/`) | 1–2 | Terms consent (spec Q6); OTP wording (spec Q5) |
+| 2. Auth UI | Piper (pages), with Wren (flows, EN/ES), Sable (visual), Vera (`src/auth/`) | 1–2 | Terms consent (spec Q6); OTP wording (spec Q5). Gate: Maria approves the Spanish (D10.7) |
 | 3. Function guard, quote, booking create | Vera (`_lib/guard.ts`), with Nell (`_lib/http.ts`, `_lib/ratelimit.ts`, function config) | 1 | None (payment part is phase 5) |
-| 4. Console gate | Linus, with Nell (rules, env vars) | 1–2 | O1 TOTP; O4 spend numbers; O6 |
-| 5. Payments | Penny, with Rowan (webhook RPC, Vault, pgcrypto) | 2–3 | O2 webhook option B; O7 scheduled data jobs; Supabase Pro; legal and tax advice |
+| 4. Console gate | Linus, with Nell (rules, env vars) | 1–2 | O4 daily token budget; O6 |
+| 5. Payments | Penny, with Rowan (webhook RPC, Vault, pgcrypto) | 2–3 | O7 scheduled data jobs; Supabase Pro; legal and tax advice. Webhook design: D9, ADR 0002 |
 
 Total: about 6–9 production deploys across the phases. Batch each phase into as few approvals as possible.
 
@@ -45,30 +45,39 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Tasks**
 1. **Two Supabase Free projects:** production, and a separate preview project with test data only (06 §4). Both on the new API keys (publishable key; **no secret key is created or copied anywhere**, D6).
-2. **Custom SMTP** (open item O3): pick a transactional provider; a sending domain with SPF, DKIM and DMARC; link tracking off; set the Auth email limit to 30 per hour. Built-in Supabase mail reaches only team members, so real users cannot sign up without this.
-3. **Google OAuth client** (type Web) in a Google Cloud project the lead owns: consent screen with the real name and logo, brand verification started; the only authorized redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`. The Google client secret goes into the Supabase dashboard only.
-4. **Redirect URLs** (Auth → URL Configuration), production project: Site URL = `https://<prod>`; allow-list exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcards, no previews, no `localhost`, no query strings. The preview project gets its own list, and the Netlify deploy-preview, branch and local contexts point `SUPABASE_URL`, the publishable key and the CSP `connect-src` at the preview project only (03 §2–§3).
-5. **Supabase Auth settings** (06 §§5–10):
+2. **Custom SMTP** (D10.2, required before launch): choose the transactional provider during implementation; a sending domain with SPF, DKIM and DMARC; link tracking off; set the Auth email limit to 30 per hour. Built-in Supabase mail reaches only team members, so real users cannot sign up without this.
+3. **Support mailbox** (D10.6): create `support@cleanconnect.com` and make sure it receives mail. It is the contact address in the email templates, help and error copy (Wren).
+4. **Google OAuth client** (type Web) in a Google Cloud project the lead owns: consent screen with the real name and logo, brand verification started; the only authorized redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`. The Google client secret goes into the Supabase dashboard only.
+5. **Redirect URLs** (Auth → URL Configuration), production project: Site URL = `https://<prod>`; allow-list exactly `https://<prod>/auth/callback` and `https://<prod>/auth/reset`. No wildcards, no previews, no `localhost`, no query strings. The preview project gets its own list, and the Netlify deploy-preview, branch and local contexts point `SUPABASE_URL`, the publishable key and the CSP `connect-src` at the preview project only (03 §2–§3).
+6. **Supabase Auth settings** (06 §§5–10):
    - Confirm email **on**.
-   - **Email-code launch requirements (06 §6, finding N1, High; each one blocks launch):** email OTP length **10** (Management API `mailer_otp_length`; one value for every email code); email OTP expiry **900 s or less** (`mailer_otp_exp`); `/verify` rate limit **10 per 5 min per IP or less** (`rate_limit_verify`). The Auth server accepts the emailed recovery and sign-up codes at `/verify` even when no template shows them, with no CAPTCHA, so these three are the only controls. If the dashboard does not show the length or the verify limit, the lead sets them with `PATCH /v1/projects/$REF/config/auth` (token held by the lead, never in the repo). Apply them to the **preview project too**.
-   - Passwords: minimum **12** characters, lower + upper + digits; secure password change **on**; require current password **on**.
+   - **Email-code launch requirements (D10.1; 06 §6, finding N1, High; each one blocks launch):** email OTP length **10** (Management API `mailer_otp_length`; one value for every email code); email OTP expiry **900 s** (`mailer_otp_exp`); `/verify` rate limit **10 per 5 min per IP** (`rate_limit_verify`). The Auth server accepts the emailed recovery and sign-up codes at `/verify` even when no template shows them, with no CAPTCHA, so these three are the only controls.
+     - **Verify first:** before changing anything, Vera confirms each setting name, unit and allowed range in the official Supabase docs (Management API reference and Auth rate limits) and records the links. Any setting that turns out to be unsupported goes back to the lead before launch.
+     - **Then apply** to the production **and** the preview project: in the dashboard where it is shown; otherwise the lead sends `PATCH /v1/projects/{ref}/config/auth` (Management API token held by the lead, never in the repo). Read each value back with `GET`.
+   - Passwords (D10.5): minimum **12** characters in the dashboard, lower + upper + digits; secure password change **on**; require current password **on**. Same on the preview project.
+   - **MFA (D10.3):** TOTP enabled (the default) on both projects. Phone MFA stays off.
    - Manual linking **off**; anonymous sign-ins **off**.
    - CAPTCHA: **Cloudflare Turnstile** on sign-up, sign-in and reset (secret in the Supabase dashboard).
    - Refresh-token rotation and reuse detection **on** (default); access-token lifetime 3600 s (default).
    - Leaked-password protection: **not available on Free** (O5); turn on at the Pro upgrade.
-6. **Email templates** in EN and ES (confirmation, reset), copy by Wren, short, one button, plain link, "ignore if you didn't ask".
-7. **Netlify:** env vars per 03 §3 (the four public values with the Builds scope; secrets with the Functions scope only; console secrets in the Production context only); the exclusion-form `ignore` rule; the CSP with `connect-src` pinned to the project host; `Referrer-Policy: no-referrer` on `/auth/*`.
+7. **Email templates** in EN and ES (confirmation, reset), copy by Wren, short, one button, plain link, "ignore if you didn't ask", and `support@cleanconnect.com` as the help contact. The Spanish versions go to Maria for approval (D10.7).
+8. **Netlify:** env vars per 03 §3 (the four public values with the Builds scope; secrets with the Functions scope only; console secrets in the Production context only); the Stripe names from D9 wait for phase 5; the exclusion-form `ignore` rule; the CSP with `connect-src` pinned to the project host; `Referrer-Policy: no-referrer` on `/auth/*`.
+9. **Anthropic spend limit** (D10.4): set the monthly limit to **$50** in the Anthropic Console.
+10. **TOTP enrollment for each `super_admin`** (D10.3): each `super_admin` enrolls an authenticator on the production project (the enroll page from phase 2, spec 4.11) **before their first console use**, and keeps the recovery note offline. The lead records which accounts are enrolled. This step finishes after phase 2 ships the page; phase 4 does not open the console to an account without it.
 
 **Exit test**
-- Sign up with an address that is **not** a project team member: the confirmation email arrives from the custom domain and passes SPF and DKIM.
-- **Email-code settings (N1):** `GET /v1/projects/$REF/config/auth` (lead, with the Management API token) shows `mailer_otp_length` = 10, `mailer_otp_exp` ≤ 900 and `rate_limit_verify` ≤ 10 on production and on the preview project. A sign-up on the preview project sends a confirmation code of exactly 10 digits. A burst of wrong-code `POST /auth/v1/verify` calls from one IP gets `429` within the first 31 tries (the source burst is 30; if the hosted service lets more through, record the number and tell Vera). A recovery code older than 900 s is refused with `403 otp_expired`.
+- Sign up with an address that is **not** a project team member: the confirmation email arrives from the custom domain and passes SPF, DKIM and DMARC.
+- A test email to `support@cleanconnect.com` arrives.
+- Sign-up with an 11-character password is refused; 12 characters with lower, upper and digit is accepted (production and preview).
+- The Anthropic Console shows a $50 monthly limit.
+- **Email-code settings (N1, D10.1):** the verify-first links are recorded; `GET /v1/projects/{ref}/config/auth` (lead, with the Management API token) shows `mailer_otp_length` = 10, `mailer_otp_exp` = 900 and `rate_limit_verify` = 10 on production and on the preview project. A sign-up on the preview project sends a confirmation code of exactly 10 digits. A burst of wrong-code `POST /auth/v1/verify` calls from one IP gets `429` within the first 31 tries (the source burst is 30; if the hosted service lets more through, record the number and tell Vera). A recovery code older than 900 s is refused with `403 otp_expired`.
 - The production project's Redirect URLs list has exactly two entries. A reset or OAuth request with a `redirectTo` outside the allow-list (including a deploy-preview URL) is sent to the Site URL, not to that address.
 - A deploy preview's CSP `connect-src` names the preview project's host, not the production host.
 - Continue with Google completes on the preview project.
 - `netlify env:list` shows no `SUPABASE_SECRET_KEY` and no `sb_secret_` value; the four public values are the only ones with the Builds scope.
 - A docs-only commit does not build; a root `*.html` change does.
 
-**Blocked by:** O3 (SMTP provider and who pays). The three email-code settings (N1) must be set before any real user signs up; they need no decision, only the lead's dashboard or Management API access. Google Cloud ownership and brand verification (spec Q9). **Password length:** Argus requires 12 (06 §5); the spec's stories say 8 [A]. This plan uses 12; Marco and Wren update the copy.
+**Blocked by:** Google Cloud ownership and brand verification (spec Q9). Everything else is decided (D10): the SMTP provider is picked during this phase; the email-code settings, the 12-character minimum and the support mailbox need only the lead's dashboard, Management API or mail-domain access, and must be done before any real user signs up.
 
 ---
 
@@ -107,13 +116,17 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 2. Pages: sign up, log in, forgot, `/auth/callback` (code exchange, `replaceState`, then `next` from `sessionStorage` through the same-origin guard; never from the URL), `/auth/reset` (exchange, new password, `signOut({ scope: "others" })`), account (log out with `scope: "local"`; "log out of all devices" with `scope: "global"`).
 3. The booking draft survives the sign-up detour (browser storage plus a draft id); the "email confirmed, please log in" fallback when the confirmation link opens in another browser or outside the installed iOS PWA.
 4. Turnstile widget on sign-up, log-in and forgot, with an EN/ES label.
-5. EN/ES strings for every message in spec §§4 and 6, with the neutral messages (sign-up with an existing email, forgot password, wrong email or password).
+5. EN/ES strings for every message in spec §§4 and 6, with the neutral messages (sign-up with an existing email, forgot password, wrong email or password), the 12-character password rule and `support@cleanconnect.com` as the help contact.
+6. **MFA pages** (D10.3; spec 4.11 and 4.12): `/auth/mfa/enroll` (QR code, manual key, 6-digit code, recovery note) and `/auth/mfa` (one code field) with supabase-js `mfa.enroll`, `mfa.challenge` and `mfa.verify`; after a `super_admin` logs in at `aal1`, send them here before the Agents page. Vera owns the calls in `src/auth/`; Piper the pages.
+7. **Spanish approval** (D10.7): Wren sends every Spanish sign-in string (pages, errors, emails) to Maria; her approval is recorded with the string-catalog version.
 
 **Exit test**
 - Playwright on iPhone, Pixel and desktop, in EN and ES, against the preview project (with a test mailbox), covers stories S1–S7: sign up → confirm → signed in as `user`; unconfirmed log-in shows the resend screen; wrong password shows the generic message; forgot → reset → old password fails and other devices are signed out; Google happy path and cancel; log out is local and Back shows no private data.
 - `next` never appears in a redirect URL. `/auth/callback?next=//evil.example` ignores the query and lands on Home; a `sessionStorage` `next` of `//evil.example`, `/\evil.example` or `https://evil.example/x` also lands on Home; a valid `/book?draft=…` is honoured once and then cleared.
 - axe: no serious or critical violations; VoiceOver and TalkBack smoke test of sign-up and log-in.
 - The CI scan finds no secret patterns in `dist/`.
+- MFA pages: a `super_admin` with no factor is sent to enroll; after a valid code the session is `aal2`; a wrong code shows the EN/ES error and stays at `aal1`.
+- **Release gate (D10.7):** Maria's written approval covers the exact Spanish string-catalog version that ships. No approval, no production deploy of the auth pages.
 
 **Blocked by:** spec Q6 (terms and privacy consent, minimum age). Spec Q5 (remove "OTP" from the interaction-design skill wording; agent-builder). Offline log-out behaviour (spec S3) must be verified by Vera.
 
@@ -124,13 +137,13 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 **Owner:** Vera for `netlify/functions/_lib/guard.ts` (`requireUser`, `requireRole`). Nell for `_lib/http.ts` (error mapping), `_lib/ratelimit.ts` (Blobs counters) and function config. Lloyd reviews against 03 §§4–5.
 
 **Tasks**
-1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request; checks **in code** for `aud === 'authenticated'`, `iss === ${SUPABASE_URL}/auth/v1`, `role === 'authenticated'`, a UUID `sub` and `is_anonymous !== true` (plus `getUser()` matching `sub` on super_admin routes); role read fresh; 401 vs 403; 503 on an Auth outage **or any profile-query error**.
+1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request; checks **in code** for `aud === 'authenticated'`, `iss === ${SUPABASE_URL}/auth/v1`, `role === 'authenticated'`, a UUID `sub` and `is_anonymous !== true` (plus `getUser()` matching `sub` on super_admin routes); role read fresh; 401 vs 403; 503 on an Auth outage **or any profile-query error**; `requireRole(caller, "super_admin")` also requires `aal2`, else `403 mfa_required` (D10.3).
 2. `quote.ts`: public, Blobs throttle per hashed IP, calls `quote_price` as `anon`.
 3. `bookings-create.ts`: guard → Blobs limit → validate → `create_booking` RPC → (Stripe part left as a stub for phase 5). Production flag **off** until phase 5, unless Marco wants unpaid booking requests at launch.
 4. `keepalive.ts`: `@daily`, calls `public.keepalive()`.
 
 **Exit test** (Vitest, Supabase local, no real Stripe)
-- Guard: missing token → 401 `no_token`; tampered token → 401 `invalid_token`; expired → 401; a correctly signed token with `aud` ≠ `authenticated`, an `iss` from another project, `role: anon`, a non-UUID `sub` or `is_anonymous: true` → 401; token of a session deleted in `auth.sessions` → 401 on a `getUser` route; no profile row → 403; `user` on a `super_admin` route → 403; Auth unreachable → 503; the profile query returns an error → 503 (not 403, not success).
+- Guard: missing token → 401 `no_token`; tampered token → 401 `invalid_token`; expired → 401; a correctly signed token with `aud` ≠ `authenticated`, an `iss` from another project, `role: anon`, a non-UUID `sub` or `is_anonymous: true` → 401; token of a session deleted in `auth.sessions` → 401 on a `getUser` route; no profile row → 403; `user` on a `super_admin` route → 403 `forbidden`; `super_admin` at `aal1` → 403 `mfa_required`; `super_admin` at `aal2` → allowed; Auth unreachable → 503; the profile query returns an error → 503 (not 403, not success).
 - **Warm-instance test:** one process, two requests from two different users; each sees only its own role and rows.
 - `bookings-create` with a body that includes `price_cents` ignores it; the stored price equals `/api/quote` for the same property and service. 11 add-ons → 400 `invalid_input` from the schema, before any RPC. A fourth open unpaid booking → 409 `open_booking_limit` (the RPC's error, mapped).
 - An RPC that touches 0 rows is returned as 404, not success.
@@ -146,48 +159,53 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Checklist** (moved here from the old 04 §7, updated for D6–D8)
 - [ ] `scripts/build-agents-json.mjs` + `personality` frontmatter on every agent; the summary is served only to a verified `super_admin`.
-- [ ] `_lib/console-session.ts`: the gate in 04 §3 (kill switch → `getUser` → role → `__Host-cc_console` cookie bound to `sub` with 30 min idle / 8 h absolute → CSRF with Origin, `Sec-Fetch-Site` and `X-Console-CSRF`).
-- [ ] Console login: requires a `super_admin` session first; scrypt (`N=2^17, r=8, p=1`) verify in constant time; 5 failures per 15 min per user and per IP; audit.
-- [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily token budget.
+- [ ] `_lib/console-session.ts`: the gate in 04 §3 (kill switch → `getUser` → role → **`aal2`** (D10.3, else `403 mfa_required`) → `__Host-cc_console` cookie bound to `sub` with 30 min idle / 8 h absolute → CSRF with Origin, `Sec-Fetch-Site` and `X-Console-CSRF`).
+- [ ] Console login: requires a `super_admin` session at `aal2` first; scrypt (`N=2^17, r=8, p=1`) verify in constant time; 5 failures per 15 min per user and per IP; audit.
+- [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily token budget (proposed 1,000,000, O4).
 - [ ] Netlify **rule 1** on `agent-chat` (10 per 60 s) and **rule 2** on the `console` router (30 per 60 s).
 - [ ] `_lib/paths.ts`: the canonical allow/deny lists from 04 §3.6 (with `src/auth/**` denied) + unit tests (traversal, `%2e`, backslashes, NUL, length, deny wins, ≤ 20 files, ≤ 200 KB).
 - [ ] `agent-chat.ts` (streaming, `max_tokens` 4,000), the `agent-job` action + `agent-job-background.ts` (trigger signed with HMAC over `jobId.ts`, `ts` at most 60 s old, runs only a `queued` job flipped once to `running` with a strongly consistent `onlyIfMatch` write; 13-minute checkpoint; `max_tokens` 16,000), `job/:id`, `proposal/:id`.
 - [ ] `approve/:id` (Git Data API, stale-base check, idempotency, audit), `reject/:id`, `logout`, `session`.
 - [ ] Three-layer kill switch: provider revoke, Blobs `console-flags`, `CONSOLE_ENABLED` + redeploy; each tested.
 - [ ] `/console` UI: Agents list, chat pane, job progress, escaped diff viewer with the risky-pattern flags (06 §16), Approve/Reject, the deploy and approval counters, EN/ES.
-- [ ] Netlify env vars set (Functions scope, Production only); fine-grained PAT created (D4); Anthropic spend limit set (O4).
+- [ ] Netlify env vars set (Functions scope, Production only); fine-grained PAT created (D4); Anthropic spend limit of $50/month confirmed (D10.4).
+- [ ] Every `super_admin` account has a verified TOTP factor (phase 0 task 10) before the console is opened to it.
 
 **Exit test** (function tests with mocked Claude and GitHub; no real calls in CI)
-- Every console action and `agent-chat`: no token → 401; `user`/`pro` token → 403; `super_admin` without the console cookie → 401 `console_session_required`; cookie whose `sub` differs from the token's user → 401; idle over 30 min or past 8 h → 401; POST without CSRF token, with a foreign `Origin` or `Sec-Fetch-Site: cross-site` → 403.
-- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401.
+- Every console action and `agent-chat`: no token → 401; `user`/`pro` token → 403 `forbidden`; `super_admin` at `aal1` (including console `login`) → 403 `mfa_required`; `super_admin` without the console cookie → 401 `console_session_required`; cookie whose `sub` differs from the token's user → 401; idle over 30 min or past 8 h → 401; POST without CSRF token, with a foreign `Origin` or `Sec-Fetch-Site: cross-site` → 403.
+- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401. Unenroll the factor and delete the sessions (the lost-authenticator reset) → the next request is 401, and after a new log-in the console needs a new enrollment.
 - Sixth approval in a day → 429 `approvals_exhausted`. Stale proposal → 409. Second approve of the same proposal → 409 `already_committed`.
 - A proposal touching `src/auth/client.ts`, `netlify/functions/x.ts`, `supabase/migrations/x.sql`, `docs/decisions.md` or `public/sw.js` is refused at save and at commit.
 - Kill switch: Blobs flag off → every console route 503 within seconds, without a deploy.
 - Background trigger: a bad signature, a `ts` older than 60 s, or a replay of a valid trigger for a job that is no longer `queued` → refused, and the job runs at most once.
 - Deploy previews: the console returns 503 (no console secrets there).
 
-**Blocked by:** O1 (TOTP for `super_admin`; if approved, add the `aal2` check and its test here). O4 (spend numbers). O6 (deny `docs/06-security.md`).
+**Blocked by:** O4 (the daily token budget only; the $50 limit is decided). O6 (deny `docs/06-security.md`). TOTP is decided (D10.3) and built here.
 
 ---
 
 ## Phase 5. Payments
 
-**Owner:** Penny (`payments-engineer`). Rowan writes the webhook RPC (Vault, pgcrypto); Argus signs off; Marco confirms the business rules.
+**Owner:** Penny (`payments-engineer`). Rowan writes the webhook RPC and ledger (Vault, pgcrypto); Nell adds the Stripe env names; Argus signs off; Marco confirms the business rules.
 
 **Tasks** (Penny designs the details; constraints from D6 and 03 §5.3)
 1. The Stripe step of `bookings-create`, using the amounts **returned by `create_booking`**, `metadata.booking_id`, and an idempotency key per booking.
-2. `public.apply_stripe_event(raw, sig)` (option B): `security definer`, `set search_path = ''`; raw body capped at 64 KB in the function (before the HMAC) and again in SQL; signature verified in SQL with the secret from Vault, 300 s skew, each event id once, forward-only status changes, `metadata.booking_id` and amount checked against the booking; sets `payment_secured_at`, and never revives an `expired` booking (it cancels or refunds that intent instead).
+2. **The webhook per [ADR 0002](adr/0002-stripe-webhook-verification.md) (D9):**
+   - `stripe-webhook.ts` (Penny, Nell): 64 KB byte cap from the stream → `constructEvent` with `STRIPE_WEBHOOK_SECRET` and 300 s → allow-list → re-fetch with `STRIPE_RESTRICTED_KEY` → canonical string + HMAC under `STRIPE_DB_SECRET` → RPC → 2xx only after commit; `CS401`/`CS408`/`CS422` → 500, transient → 503.
+   - `public.stripe_events` ledger and `public.apply_stripe_event(...)` (Rowan): `anon` only, `security definer`, `set search_path = ''`; formats → \|now − ts\| ≤ 60 s → HMAC from Vault (random-key double HMAC) → allow-list → event id once → lock → PaymentIntent id, `usd` and amount match → forward-only change. Sets `payment_secured_at`; never revives an `expired` booking (outcome `needs_cancel`).
+   - Penny finalises the event allow-list, the transition table and who cancels a `needs_cancel` intent.
+   - The lead creates `STRIPE_DB_SECRET` (Netlify + Vault, one value per project) and the read-only restricted key.
 3. Fee rules in SQL: rounding, the 7% booking fee with the $5 minimum, the 13% / 10% commission, the Plus 3% fee.
 4. Cancellation, completion and capture; pro onboarding (Account Link) and `stripe_account_id` written by a narrow RPC.
 5. The pre-visit hold (a scheduled data job) and any other scheduled data job, each with its own HMAC-checked RPC (O7).
 
 **Exit test**
-- pgTAP for `apply_stripe_event`: bad signature, timestamp older than 300 s, replayed event id, unknown intent, a disallowed status jump, mismatched `metadata.booking_id` or amount, a body over 64 KB, an event for an `expired` booking: all refused, no row changed.
-- Function test: a webhook body over 64 KB → 413 `payload_too_large` before any HMAC work.
+- pgTAP for `apply_stripe_event` (ADR 0002, Verification): `authenticated` denied; wrong HMAC → `CS401`; `ts` 61 s off → `CS408`; altered field → `CS401`; bad format or type → `CS422`; same event id twice → `duplicate`, one change; wrong PaymentIntent id, amount or currency → `rejected_mismatch`, no booking change; backward move → `stale`; `expired` booking → `needs_cancel`, not revived; rotation value accepted; the shared canonical-string test vector matches.
+- Function tests: a webhook body over 64 KB → 413 before any HMAC work; bad or old Stripe signature → 400 and no RPC call; non-allow-listed type → 200 and no RPC call; the RPC gets the **re-fetched** values; Stripe retrieve 5xx → 503; RPC error → 500 or 503; no body, header or secret in the logs.
 - Function tests with a mocked Stripe: amounts in the Stripe call equal the RPC's; retries reuse the idempotency key.
 - End-to-end in Stripe test mode on the preview project (manual, once): quote → book → hold → complete → capture.
 
-**Blocked by:** O2 (webhook option B; fallback C keeps payments off). O7 (scheduled data jobs). The Supabase Pro upgrade and legal and tax advice before real money (README key decision 8). Leaked-password protection (O5) turns on with Pro.
+**Blocked by:** Argus's sign-off on ADR 0002 (if refused, payments stay off: option C). O7 (scheduled data jobs). The Supabase Pro upgrade and legal and tax advice before real money (README key decision 8). Leaked-password protection (O5) turns on with Pro.
 
 ---
 
@@ -220,15 +238,14 @@ Gates for N2 and N3 come from the re-review. The gates for the L items are **pro
 
 | Open item | Phase it blocks | Who answers |
 |---|---|---|
-| O3 Custom SMTP provider and sending domain | 0 (and every real sign-up) | Lead |
 | Google Cloud project owner and brand verification (spec Q9) | 0 | Lead |
-| Password minimum 12 (Argus) vs 8 (spec) | 0, 2 (copy) | Lead; this plan uses 12 |
 | Roles: `host` reserved, `pro` by hand, host who is also a pro (spec Q1–Q3) | 1 | Lead |
 | Price table values and fee rounding | 1 (seed), 5 | Marco, Penny, lead |
 | Terms and privacy consent, minimum age (spec Q6) | 2 | Lead (legal) |
-| O1 TOTP for `super_admin` | 4 | Lead |
-| O4 Spend numbers | 4 | Lead |
+| O4 Daily token budget (the $50 limit is decided, D10.4) | 4 | Lead |
 | O6 Deny `docs/06-security.md` to the console | 4 | Lead |
-| O2 Stripe webhook option B | 5 | Lead |
+| Event allow-list, transitions and the `needs_cancel` path (ADR 0002) | 5 | Penny; Argus signs off |
 | O7 Scheduled data jobs | 5 | Lead, per job |
-| O5 Leaked-password protection (Pro only) | Pro upgrade | Lead |
+| O5 Leaked-password protection (Pro only; mitigation decided, D10.5) | Pro upgrade | Lead |
+
+Decided on 2026-12-08 and no longer open: SMTP before launch (D10.2), password minimum 12 (D10.5), TOTP for `super_admin` (D10.3), the $50 Anthropic limit (D10.4), the Stripe webhook design (D9). Maria's Spanish approval (D10.7) is a release gate in phase 2, not an open question.

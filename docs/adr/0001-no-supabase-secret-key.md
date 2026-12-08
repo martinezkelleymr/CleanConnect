@@ -1,6 +1,6 @@
 # ADR 0001: No Supabase secret key; Functions act as the caller
 
-- **Status:** Accepted (decision D6, requested by the project lead on 2026-12-08). Two consequences are still open for the lead: the Stripe webhook design (O2) and each scheduled data job (O7) in [decisions.md](../decisions.md).
+- **Status:** Accepted (decision D6, requested by the project lead on 2026-12-08). The Stripe webhook design (O2) is now decided by D9 and [ADR 0002](0002-stripe-webhook-verification.md); each scheduled data job (O7) is still open in [decisions.md](../decisions.md).
 - **Date:** 2026-12-08
 - **Author:** software-architect (Lloyd). Reviewed against [06-security.md](../06-security.md) (Argus).
 - **Supersedes:** the clause in earlier docs that gave Netlify Functions a Supabase secret key (`SUPABASE_SECRET_KEY`), amending D1.
@@ -34,7 +34,7 @@ We will not create, store or use a Supabase secret key or the `service_role`, an
 **Costs and how we handle them**
 - **Prices via RPC.** Because a user's token works directly against PostgREST, a function is not a security boundary for data. Bookings have no insert or update grant for clients; they are created only by `public.create_booking(...)`, which computes `price_cents`, `booking_fee_cents` and `commission_cents` from `public.service_prices` in integer cents and reads the property size from the caller's own property row. The public quote uses the same SQL function (`public.quote_price`), so quote and charge cannot drift (03 §5.3).
 - **Roles via SQL.** No admin screen can grant roles. The lead uses the SQL editor; a guard trigger refuses role changes made inside API requests, and changes are audited in `private.role_changes` (06 §3; SQL in 03 §2, built in phase 1). Self-service pro approval later needs a `super_admin`-only RPC (spec §2.3).
-- **Stripe webhook.** It carries no user token. Proposed (open item O2): the function passes the raw body and signature to `public.apply_stripe_event`, which verifies Stripe's signature in SQL with the secret from Vault (pgcrypto, 300 s skew, each event id once) and only moves a booking forward when the signed event matches it. Until the lead approves, payments stay off (option C).
+- **Stripe webhook.** It carries no user token. **Revised 2026-12-08: superseded by [ADR 0002](0002-stripe-webhook-verification.md) (D9).** The lead ruled that Stripe's signature is verified in a Netlify Function, not in SQL; the text below is kept as history. Original proposal (open item O2): the function passes the raw body and signature to `public.apply_stripe_event`, which verifies Stripe's signature in SQL with the secret from Vault (pgcrypto, 300 s skew, each event id once) and only moves a booking forward when the signed event matches it. Until the lead approves, payments stay off (option C).
 - **Scheduled jobs.** The keep-alive calls `public.keepalive()`, which reads no table. Data jobs (reminders, the pre-visit Stripe hold) each need an HMAC-checked RPC and the lead's approval (O7). This is more SQL than a privileged key would need.
 - **Auth calls stay in the browser.** Supabase's IP forwarding for server-side sign-in needs a secret key, so sign-up, log-in and reset run in the browser; Auth's per-IP limits then count the real user.
 - **More `security definer` functions to review.** Each is a small privilege escalation by design. Mitigation: the 06 §13 checklist, a catch-all pgTAP test over `pg_proc`, and Argus's sign-off.
@@ -53,7 +53,7 @@ We will not create, store or use a Supabase secret key or the `service_role`, an
 
 ## Verification
 
-- pgTAP: `authenticated` cannot insert into or update `bookings` (`42501`); `create_booking` refuses another user's property; `anon` cannot execute `create_booking`; the catch-all test finds no `security definer` function in `public` without `search_path=''` or with `anon` execute outside the named exceptions (`keepalive` is `security invoker`; `apply_stripe_event` only if O2 is approved).
+- pgTAP: `authenticated` cannot insert into or update `bookings` (`42501`); `create_booking` refuses another user's property; `anon` cannot execute `create_booking`; the catch-all test finds no `security definer` function in `public` without `search_path=''` or with `anon` execute outside the named exceptions (`keepalive` is `security invoker`; `apply_stripe_event`, the HMAC-checked exception in ADR 0002).
 - CI: the secret scan (03 §4) fails on secret value shapes (including `sb_secret_`) anywhere in the repo or `dist/`, and on the bare name `SUPABASE_SECRET_KEY` outside the paths that only forbid it.
 - Function tests: the guard rejects missing, tampered and revoked tokens, and tokens with the wrong `aud`, `iss` or `role`, a non-UUID `sub` or `is_anonymous: true`; a failed profile query gives 503; a non-`super_admin` gets 403 from every console route.
 

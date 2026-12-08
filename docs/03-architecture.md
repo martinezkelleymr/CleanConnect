@@ -1,6 +1,6 @@
 # 03 — Architecture: Static Netlify Site + Netlify Functions + Supabase
 
-> Research date: 2026-12-08. Sources are at the bottom. Decisions: D1–D8 in [decisions.md](decisions.md); the no-secret-key choice is explained in [ADR 0001](adr/0001-no-supabase-secret-key.md). Security rules this design follows: [06-security.md](06-security.md). Build order: [07-build-plan.md](07-build-plan.md).
+> Research date: 2026-12-08. Sources are at the bottom. Decisions: D1–D10 in [decisions.md](decisions.md); the no-secret-key choice is explained in [ADR 0001](adr/0001-no-supabase-secret-key.md), the Stripe webhook in [ADR 0002](adr/0002-stripe-webhook-verification.md). Security rules this design follows: [06-security.md](06-security.md). Build order: [07-build-plan.md](07-build-plan.md).
 > Owners: §2 is `supabase-integration-expert` (Rowan) and `supabase-auth-engineer` (Vera); every other section is `software-architect` (Lloyd).
 
 ## 1. Overview
@@ -18,7 +18,7 @@ flowchart LR
   end
   subgraph Supabase["Supabase (Free plan)"]
     GoTrue["Auth (email + password, Google)"]
-    PG[("Postgres + RLS<br/>security definer RPCs<br/>Vault: webhook secret")]
+    PG[("Postgres + RLS<br/>security definer RPCs<br/>Vault: STRIPE_DB_SECRET")]
     Store["Storage + Realtime (RLS)"]
   end
   Stripe["Stripe"]
@@ -38,6 +38,7 @@ flowchart LR
   Fn -- "Approve: one atomic commit" --> GH
   GH -- "push to main" --> CDN
   Stripe -- "signed webhook" --> Fn
+  Fn -- "webhook only: anon + HMAC, apply_stripe_event (ADR 0002)" --> PG
 ```
 
 **There is no Supabase secret key and no `service_role` anywhere** (D6): not in the browser, not in Functions, not in env vars. A Netlify Function has exactly the database power of the person who called it, never more.
@@ -410,7 +411,9 @@ Names come from [`.env.example`](../.env.example), which lists names only. Value
 | `STRIPE_PUBLISHABLE_KEY` | **Yes** (build allow-list) | Builds | All; `pk_live_` in Production, `pk_test_` elsewhere | No |
 | `VAPID_PUBLIC_KEY` | **Yes** (build allow-list) | Builds, Functions | All | No |
 | `STRIPE_SECRET_KEY` | No | Functions | All; live key in Production only | Yes |
-| `STRIPE_WEBHOOK_SECRET` | No | Functions | All; one per endpoint and mode. Also stored in Supabase Vault for webhook option B (§5.5) | Yes |
+| `STRIPE_WEBHOOK_SECRET` | No | Functions | All; one per endpoint and mode. Netlify only, never in Vault (D9) | Yes |
+| `STRIPE_RESTRICTED_KEY` | No | Functions | All; read-only restricted key used only by `stripe-webhook` to re-fetch objects (ADR 0002); live key in Production only | Yes |
+| `STRIPE_DB_SECRET` | No | Functions | All; also in Supabase Vault as `stripe_db_secret` of the matching project. HMAC key for `apply_stripe_event`; **not** a Stripe secret; different values for production and preview (ADR 0002) | Yes |
 | `ANTHROPIC_API_KEY` | No | Functions | **Production only** | Yes |
 | `GITHUB_TOKEN`, `GITHUB_REPO` | No | Functions | **Production only** | Token: yes |
 | `CONSOLE_PASSWORD_HASH`, `CONSOLE_SESSION_SECRET` | No | Functions | **Production only** | Yes |
@@ -419,7 +422,7 @@ Names come from [`.env.example`](../.env.example), which lists names only. Value
 | `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | No | Functions | **Production only** | Private key: yes |
 | `ALERT_WEBHOOK_URL` (optional) | No | Functions | **Production only** | Yes |
 
-Not in `.env.example` yet: `JOB_DB_SECRET` (06 §11.3). It is added only when the first scheduled **data** job is approved by the lead; the keep-alive does not need it.
+Not in `.env.example` yet: `STRIPE_RESTRICTED_KEY` and `STRIPE_DB_SECRET` (added with phase 5, D9), and `JOB_DB_SECRET` (06 §11.3), which is added only when the first scheduled **data** job is approved by the lead; the keep-alive does not need it.
 
 **Decision: the build allow-list (pending `security-expert` review).**
 - The build exposes **exactly four** values to the browser bundle: `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `STRIPE_PUBLISHABLE_KEY`, `VAPID_PUBLIC_KEY`. All four are public by design: Stripe.js needs the publishable key, and `PushManager.subscribe()` needs the VAPID public key.
@@ -551,9 +554,9 @@ Every route runs the guard in §5.2 unless the **Auth** column says otherwise. B
 | `POST /api/quote` | `quote.ts` (sync) | **None (public).** No sign-in (spec §3.1) | Blobs `rate-limits`: 20 per 10 min and 200 per day per hashed IP | `{ service, zip, beds, baths, addons: string[] }`, with at most **10** unique add-on codes | `200 { price_cents, booking_fee_cents, total_cents, currency: "usd", price_version }` |
 | `POST /api/bookings-create` | `bookings-create.ts` (sync) | `requireUser` (getClaims) | Blobs: 10 per hour per user. **SQL:** at most 3 open unpaid bookings per user (§5.3) | `{ property_id, service, scheduled_at, addons: string[], draft_id }`, with at most **10** unique add-on codes | `201 { booking_id, status: "requested", price_cents, booking_fee_cents, total_cents, stripe: {...} }` (the Stripe part is Penny's) |
 | `POST /api/bookings-cancel` | `bookings-cancel.ts` (sync) | `requireUser` (getClaims) | Blobs: 10 per hour per user | `{ booking_id }` | `200 { booking_id, status: "cancelled", charge_cents }` (Penny) |
-| `POST /api/stripe-webhook` | `stripe-webhook.ts` (sync) | **Exception:** Stripe signature (§5.5) | None (Stripe is the caller) | Raw body, **at most 64 KB** (checked before any HMAC work; larger → `413 payload_too_large`), + `Stripe-Signature` | `200 { received: true }` |
-| `POST /api/agent-chat` | `agent-chat.ts` (streaming) | `requireUser` (**getUser**) + `requireRole('super_admin')` + console cookie + CSRF | **Netlify rule 1: 10 per 60 s** per IP+domain; Blobs: 30 per hour per user, daily token budget | `{ agent, messages[] }` | `200` `text/event-stream`: `data: {"text":...}` … `data: {"done":true,"stop_reason":...}` |
-| `/api/console/:action` and `/api/console/:action/:id` | `console.ts` (sync router) | `requireUser` (**getUser**) + `requireRole('super_admin')` + console cookie (except `login`) + CSRF on POST | **Netlify rule 2: 30 per 60 s** per IP+domain; Blobs counters per action (below) | See the console actions table | See below |
+| `POST /api/stripe-webhook` | `stripe-webhook.ts` (sync) | **Exception:** Stripe signature verified in the function (`constructEvent`, 300 s), then the HMAC-checked RPC (§5.5, ADR 0002). Uses `STRIPE_WEBHOOK_SECRET`, `STRIPE_RESTRICTED_KEY`, `STRIPE_DB_SECRET` | None (Stripe is the caller) | Raw body, **at most 64 KB** (bytes counted from the stream, before any HMAC work; larger → `413 payload_too_large`), + `Stripe-Signature` | `200 { received: true }` only after the RPC commits (or for an ignored type). Errors: `400 invalid_signature`; `500 internal` and `503 retry_later` make Stripe retry |
+| `POST /api/agent-chat` | `agent-chat.ts` (streaming) | `requireUser` (**getUser**) + `requireRole('super_admin')` (role **and** `aal2`) + console cookie + CSRF | **Netlify rule 1: 10 per 60 s** per IP+domain; Blobs: 30 per hour per user, daily token budget | `{ agent, messages[] }` | `200` `text/event-stream`: `data: {"text":...}` … `data: {"done":true,"stop_reason":...}` |
+| `/api/console/:action` and `/api/console/:action/:id` | `console.ts` (sync router) | `requireUser` (**getUser**) + `requireRole('super_admin')` (role **and** `aal2`, including `login`) + console cookie (except `login`) + CSRF on POST | **Netlify rule 2: 30 per 60 s** per IP+domain; Blobs counters per action (below) | See the console actions table | See below |
 | (internal) `agent-job-background` | `agent-job-background.ts` (background) | **Exception:** signed trigger that only `console.ts` can mint, after its own full guard: headers `x-job-ts` (Unix seconds) and `x-job-sig` = hex HMAC-SHA256(`JOB_SIGNING_SECRET`, `` `${jobId}.${ts}` ``). The background function: (1) recomputes the HMAC and compares in constant time (`timingSafeEqual`); (2) rejects a `ts` more than **60 s** old, or more than 5 s in the future; (3) reads the job from Blobs `agent-jobs` with `consistency: "strong"` and runs it **only if `status` is `queued`**; (4) flips it to `running` **once**, with a strongly consistent conditional write (`onlyIfMatch` with the ETag it just read). If the write loses the race, it stops. So a replayed or duplicated trigger never runs a job twice | n/a | `{ jobId }` | `202` (progress in Blobs `agent-jobs`) |
 | (scheduled `@daily`) | `keepalive.ts` (scheduled) | **Exception:** no user; calls `public.keepalive()` as `anon` (§5.5) | n/a | none | logs ok / fail only |
 
@@ -577,15 +580,15 @@ Planned for the payments phase (Penny designs): pro onboarding (Stripe Account L
 
 | Status | Codes | Client does |
 |---|---|---|
-| 400 | `invalid_input` | Fix the form (field errors come from client-side validation, not from the server message) |
+| 400 | `invalid_input`; `invalid_signature` (Stripe webhook only) | Fix the form (field errors come from client-side validation, not from the server message). Webhook: n/a, Stripe is the caller |
 | 401 | `no_token`, `invalid_token`, `console_session_required` (+ `WWW-Authenticate: Bearer`) | Refresh the session once and retry once; then sign in (or console login) again |
-| 403 | `forbidden`, `csrf_failed` | Do not retry. Show "You don't have access" (EN/ES) |
+| 403 | `forbidden`, `csrf_failed`, `mfa_required` (super_admin at `aal1`, D10.3) | Do not retry. `forbidden`/`csrf_failed`: show "You don't have access" (EN/ES). `mfa_required`: send the user to `/auth/mfa` (or `/auth/mfa/enroll` with no verified factor), then retry once |
 | 404 | `not_found` (also returned when RLS hides the row: an RPC or `PATCH` touching 0 rows is not success) | Show not found |
 | 409 | `invalid_transition`, `slot_unavailable`, `open_booking_limit`, `stale_proposal`, `already_committed` | Reload state; for `open_booking_limit`, show "Finish or cancel a pending booking first" (EN/ES) |
 | 413 | `payload_too_large` (Stripe webhook body over 64 KB) | n/a (Stripe is the caller; the function logs it) |
 | 422 | `zip_not_served`, `service_unavailable` | Explain (EN/ES) |
 | 429 | `rate_limited`, `approvals_exhausted`, `deploy_budget_blocked` (+ `Retry-After`) | Wait |
-| 503 | `disabled` (kill switch), `auth_unavailable` (Supabase Auth unreachable: fail closed) | Show "temporarily unavailable" |
+| 503 | `disabled` (kill switch), `auth_unavailable` (Supabase Auth unreachable: fail closed), `retry_later` (Stripe webhook: Stripe or Postgres transient error) | Show "temporarily unavailable". Webhook: Stripe retries |
 | 500 | `internal` | Show a generic error; the function logs a request id, never the body or token |
 
 ## 5. Data flows
@@ -687,11 +690,14 @@ export async function requireUser(req: Request, verify: Verify): Promise<Caller>
   if (pe || !Array.isArray(rows) || rows.length > 1) throw http(503, "auth_unavailable");
   if (rows.length === 0) throw http(403, "forbidden");                  // no profile row: fail closed
   if (typeof rows[0].role !== "string") throw http(503, "auth_unavailable");
-  return { sb, userId: c.sub, role: rows[0].role };
+  const aal = c.aal === "aal2" ? "aal2" : "aal1";                       // anything else counts as aal1
+  return { sb, userId: c.sub, role: rows[0].role, aal };
 }
 
 export function requireRole(caller: Caller, role: "super_admin" | "pro"): void {
-  if (caller.role !== role) throw http(403, "forbidden");
+  if (caller.role !== role) throw http(403, "forbidden");               // role first: non-admins never learn about MFA
+  if (role === "super_admin" && caller.aal !== "aal2")                  // D10.3: TOTP verified in this session
+    throw http(403, "mfa_required");
 }
 ```
 
@@ -700,12 +706,14 @@ Status mapping, as a checklist for the tests:
 - Bad signature, expired, wrong `aud`, `iss`, `role`, a `sub` that is not a UUID, `is_anonymous: true`, revoked session (on `getUser` routes): `401 invalid_token`.
 - Auth or JWKS unreachable, Auth 5xx, or **any error from the profile query**: `503 auth_unavailable`.
 - No profile row, or the wrong role: `403 forbidden`.
+- `super_admin` with a session at `aal1` (no TOTP challenge passed, or no verified factor): `403 mfa_required` (D10.3). The `aal` claim comes from the token verified in step 1; on super_admin routes `getUser()` has also confirmed the session still exists.
 
 **Order in every handler** (the same order everywhere, so reviews are mechanical):
 
 1. **Kill switch** (console routes only): Blobs `console-flags.enabled` and `CONSOLE_ENABLED`; off → `503 disabled`. No other work is done.
 2. **Auth:** `requireUser(req, "claims")` for ordinary routes; `requireUser(req, "user")` for every super_admin route (Agents data, chat, jobs, proposals, Approve, console login). Both modes check the claims above. `"user"` also calls `getUser()`, which asks Supabase Auth, so it catches signed-out, deleted and banned users that a still-valid JWT would hide for up to an hour. Treat `GET /auth/v1/user` as **rate limited until verified** (06 §9.1): call it only on super_admin routes, once per request, never in a loop.
 3. **Role:** `requireRole(caller, "super_admin")` where needed. The role comes from `public.profiles`, read **on this request** with the caller's own client. Never from `user_metadata`, a JWT claim, the request body or a cache.
+   - **MFA (D10.3):** for `super_admin`, `requireRole` then requires the token's `aal` claim to be `aal2`; otherwise `403 mfa_required`. This covers every super_admin route, including console `login`. A lost authenticator is reset by the lead in SQL (unenroll the factor **and** delete the user's sessions, so no `aal2` token outlives it).
    - Console routes then verify the `__Host-cc_console` cookie: signature, `exp`, idle time, `sid` not revoked, and **`cookie.sub === caller.userId`**; then CSRF on POST. Missing or expired cookie → `401 console_session_required`; CSRF failure → `403 csrf_failed`.
 4. **Rate limit:** Blobs counters keyed by the **verified** user id (the Netlify rules already limit by IP before the function runs).
 5. **Validation:** schema-check the body. Unauthenticated callers never see validation errors.
@@ -771,7 +779,7 @@ public.create_booking(p_property_id uuid, p_service text, p_scheduled_at timesta
 
 Steps 2, 3, 5, 6 and 10 were checked as a plain-SQL sketch against Postgres 16 with the Supabase shim on 2026-12-08: same slot → `slot_unavailable`; fourth open unpaid booking → `open_booking_limit`; 11 add-ons → `invalid_input`; a 31-minute-old unpaid booking is expired, and its slot and cap place are free again; `anon` cannot execute.
 
-**`attach_payment(booking_id, stripe_id)`:** callable by `authenticated`; only the booking's customer, only while `status = 'requested'`, the booking is less than 30 minutes old and no Stripe id is stored yet. **For Penny:** a Stripe event that secures payment for a booking that has already expired must not revive it. Cancel or refund that intent instead. A user can call it directly with a made-up id, so it must never be trusted alone: the webhook RPC (§5.5) only moves a booking forward when the **Stripe-signed** event's `metadata.booking_id` equals the booking and its amount equals `total_cents`. Penny may prefer to have the function write the id inside a different RPC; the invariant stays.
+**`attach_payment(booking_id, stripe_id)`:** callable by `authenticated`; only the booking's customer, only while `status = 'requested'`, the booking is less than 30 minutes old and no Stripe id is stored yet. **For Penny:** a Stripe event that secures payment for a booking that has already expired must not revive it. Cancel or refund that intent instead. A user can call it directly with a made-up id, so it must never be trusted alone: the webhook RPC (§5.5, ADR 0002) only moves a booking forward when the PaymentIntent, **verified by Stripe's signature and re-fetched from Stripe**, carries that stored id, `metadata.booking_id` equal to the booking, and an amount equal to `total_cents`. Penny may prefer to have the function write the id inside a different RPC; the invariant stays.
 
 **pgTAP tests (Tessa):** direct insert into `bookings` → `42501`; direct `update bookings set price_cents` → `42501`; `create_booking` for someone else's property → `not_found`; `create_booking` ignores any price input (there is none) and matches `quote_price`; anon → `42501`; a fourth open unpaid booking → `open_booking_limit`; an unpaid booking aged past 30 minutes (fixture `created_at` moved back) no longer counts and its slot can be booked again; 11 add-ons → `invalid_input` (in both `create_booking` and `quote_price`).
 
@@ -786,9 +794,9 @@ Clients subscribe to `bookings` changes. RLS applies to Realtime as well, so a u
 
 | Function | How it is trusted instead | Database access | Status |
 |---|---|---|---|
-| **Stripe webhook** | **Option B (06 §14):** the function does an early check of the `Stripe-Signature` with `STRIPE_WEBHOOK_SECRET` (cheap rejection), first refuses a raw body over **64 KB** (`413 payload_too_large`, before any HMAC work), then passes the **raw body** and the header to `public.apply_stripe_event(raw text, sig text)`. That RPC is `security definer` with **`set search_path = ''`** and schema-qualified names (pgcrypto as `extensions.hmac`). It refuses `octet_length(raw) > 65536` again before hashing, reads the webhook secret from **Supabase Vault**, recomputes HMAC-SHA256 with **pgcrypto**, compares safely (HMAC both values under a random key), rejects timestamps more than **300 s** old, stores the event id so each event is applied **once**, and then makes only the allowed forward status change for the booking that already stores that Stripe id, after checking `metadata.booking_id` and the amount. It never trusts amounts from the payload to set money columns | `anon` executes that one RPC (on the named exception list of the 06 §13 catch-all test) | **OPEN: needs the lead's approval** (decisions.md). Fallback: option C, defer. A secret key for the webhook is rejected |
+| **Stripe webhook** (D9, [ADR 0002](adr/0002-stripe-webhook-verification.md)) | **In the function, before any parsing or database work:** refuse a raw body over **64 KB** (`413`), then `stripe.webhooks.constructEvent(raw, sig, STRIPE_WEBHOOK_SECRET, 300)`; any failure → `400 invalid_signature`. A type not on the allow-list → `200`, no database call. Then re-fetch the object from Stripe with the read-only `STRIPE_RESTRICTED_KEY` and send the **retrieved** values. **In Postgres:** `public.apply_stripe_event(event_id, type, object_id, intent_id, booking_id, amount_cents, currency, status, ts, sig)`, `security definer`, `set search_path = ''`. It checks formats, then \|now − ts\| ≤ **60 s**, then `sig` = HMAC-SHA256 under `STRIPE_DB_SECRET` from Vault over the canonical string (compared as HMACs under a random per-call key), then the allow-list; inserts the event id into `public.stripe_events` (each event **once**); locks the booking; checks the stored PaymentIntent id, `usd` and the amount against `total_cents`; applies only a forward transition. Named SQLSTATEs: `CS401` bad signature, `CS408` stale call, `CS422` bad input (function → `500`, Stripe retries); transient Postgres or Stripe errors → `503 retry_later`. Mismatches are recorded (`rejected_*`, `needs_cancel`) and answered `200` with an alert. 2xx only after commit | `anon` executes that one RPC (on the named exception list of the 06 §13 catch-all test); the `stripe_events` ledger has RLS on and no grants | **Decided (D9).** Design reviewed by Argus, Penny, Rowan before phase 5. A secret key and an Edge Function are rejected (ADR 0002) |
 | **Scheduled keep-alive** | Nothing to trust: it calls `public.keepalive()`, a `security invoker` SQL function with `set search_path = ''` that returns `1` and reads no table; `execute` revoked from `public` and `authenticated`, granted to `anon` only | None beyond a trivial query, enough to keep the Free project from pausing | Decided |
-| Scheduled data jobs (reminders, nightly sync, the pre-visit Stripe hold) | One narrow `security definer` RPC per job that checks HMAC(`JOB_DB_SECRET`, timestamp) from Vault and rejects timestamps older than 300 s (06 §11.3) | Only that job's action | **OPEN, per job:** the lead approves each one. Not built yet |
+| Scheduled data jobs (reminders, nightly sync, the pre-visit Stripe hold) | One narrow `security definer` RPC per job that checks HMAC(`JOB_DB_SECRET`, timestamp) from Vault and rejects timestamps older than 300 s (06 §11.3). Proposed: align with D9 (60 s window, HMAC over the job's typed fields) | Only that job's action | **OPEN, per job:** the lead approves each one. Not built yet |
 | Background agent job | Signed trigger from `console.ts`, which ran the full super_admin guard: HMAC over `` `${jobId}.${ts}` ``, `ts` at most 60 s old, and the job runs only from status `queued`, flipped once with a strongly consistent conditional write (§4, function inventory) | No Supabase access needed | Decided |
 
 Nell must confirm whether a deployed scheduled function can also be called by URL; until confirmed, assume yes, which is why every data-job RPC checks its own secret and the keep-alive touches no data.
@@ -812,3 +820,6 @@ Nell must confirm whether a deployed scheduled function can also be called by UR
 - Netlify — Ignore builds: https://docs.netlify.com/build/configure-builds/ignore-builds/
 - Netlify — Rate limiting (2 code-based rules on Free; `config.rateLimit`): https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/
 - Netlify — Scheduled functions: https://docs.netlify.com/build/functions/scheduled-functions/
+- Supabase — Edge Functions default secrets (why an Edge Function is rejected, ADR 0002): https://supabase.com/docs/guides/functions/secrets
+- Supabase — MFA (`aal2`): https://supabase.com/docs/guides/auth/auth-mfa
+- Stripe — Webhooks: https://docs.stripe.com/webhooks
