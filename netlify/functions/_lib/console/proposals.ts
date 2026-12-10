@@ -107,6 +107,11 @@ export type PrepareResult = { ok: true; proposal: Proposal; diffs: FileDiff[] } 
  * Errors are safe to return to the model as an is_error tool_result; nothing is stored here.
  */
 export async function prepareProposal(input: PrepareInput, repo: RepoReader, now = Date.now()): Promise<PrepareResult> {
+  // CL-13: only agent jobs and Revert create proposals (chat has no tools); checked at runtime, not just by type.
+  const src = input.source as { kind?: unknown; id?: unknown } | null | undefined;
+  if (!src || (src.kind !== 'job' && src.kind !== 'revert') || typeof src.id !== 'string' || !src.id) {
+    return { ok: false, errors: ['proposal source must be an agent job or a revert'] };
+  }
   const policy = checkFiles(input.files);
   if (policy.length) return { ok: false, errors: policy };
   const baseSha = await repo.getHeadSha();

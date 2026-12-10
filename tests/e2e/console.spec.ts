@@ -98,7 +98,7 @@ test.describe('Agent Console', () => {
     await expect(page.getByText('The console is read-only')).toBeVisible();
     await pickAgent(page);
     await expect(page.getByRole('button', { name: 'Send' })).toHaveAttribute('aria-disabled', 'true');
-    expect((await axeSeriousOrCritical(page)).map((v) => v.id)).toEqual([]);
+    expect((await axeSeriousOrCritical(page)).map((v) => JSON.stringify(v.nodes.map((n) => n.html)))).toEqual([]);
   });
 
   test('a non-admin gets the no-access screen and nothing about agents', async ({ page }) => {

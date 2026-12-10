@@ -42,8 +42,7 @@ export type ErrorContext = 'book' | 'assign' | 'cancel' | 'job' | 'hours' | 'pro
 // Same wording as pros.error.rateLimited (Wren's catalog has one sentence for every page).
 export const RATE_LIMITED_KEY = 'book.error.rateLimited';
 
-/** Not in the catalog yet (listed in the hand-off); src/pages/_mk.ts carries the fallback text. */
-export const ASSIGN_LIMIT_KEY = 'bookings.error.assignLimit';
+export const ASSIGN_LIMIT_KEY = 'bookings.error.assignmentLimit';
 
 const TABLE: Record<ErrorContext, Partial<Record<ErrorWord, string>> & { default: string }> = {
   book: {
@@ -73,6 +72,7 @@ const TABLE: Record<ErrorContext, Partial<Record<ErrorWord, string>> & { default
     not_found: 'pro.err.gone',
     forbidden: 'pro.err.forbidden',
     payment_required: 'pro.err.payment',
+    pro_unavailable: 'pro.error.acceptUnavailable', // accept_job with payments on and no payout setup
     outside_job_window: 'pro.err.window',
     network: 'pro.err.offline',
     default: 'pro.err.changed',

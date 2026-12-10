@@ -1,4 +1,4 @@
--- Phase 1, migration 4: the payments switch and booking expiry (decision D11, pending lead approval).
+-- Phase 1, migration 4: the payments switch and booking expiry (decision D11, accepted 2026-12-10; open-request cap 10 while payments are off).
 -- Source of truth: docs/specs/booking-expiry.md (Penny). Additive: never edits an applied migration.
 --
 -- One flag, private.feature_flags.payments_enabled, OFF until phase 5. Only the lead changes it, in the dashboard

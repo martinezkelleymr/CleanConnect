@@ -1,5 +1,5 @@
 -- Phase 1, migration 5: the provider model (ADR 0003, option (c) hybrid: the customer picks a free pro, the lead
--- assigns the rest). PROPOSED: needs the project lead's approval. Depends on 20261210100300 (D11 flag).
+-- assigns the rest). Accepted 2026-12-10 (D12). Depends on 20261210100300 (D11 flag).
 -- Source of truth: docs/adr/0003-provider-model.md sections 4 and 5, Argus's requirements R1 to R12, T5 to T7, U1 to U8.
 -- Additive. Everything for this one decision is in this file so it stays reversible. The only non-additive pieces are
 -- one column-grant revoke (hourly_floor_cents leaves the public select list) and `create or replace` of three
@@ -89,8 +89,9 @@ create policy "pros: a customer reads the pro on their own booking" on public.pr
     select 1 from public.bookings b where b.pro_id = pros.id and b.customer_id = (select auth.uid())));
 
 -- Every service zip must exist in service_areas. Trigger-only, so it lives in private (D6 allows that).
+-- security invoker (W4-9): the caller already reads service_areas (public select policy), so no extra privilege is needed.
 create function private.check_pro_zips() returns trigger
-language plpgsql security definer set search_path = '' as $$
+language plpgsql security invoker set search_path = '' as $$
 begin
   if exists (select 1 from unnest(new.service_zips) z where not exists (select 1 from public.service_areas a where a.zip = z)) then
     raise exception 'invalid_input' using errcode = '22023', detail = 'service_zips';
@@ -193,8 +194,10 @@ create policy "pro_availability: a pro removes own" on public.pro_availability
 
 -- At most 21 windows per pro, and no overlap on the same weekday. The pros row lock serialises one pro's writes.
 -- (No btree_gist extension needed.)
+-- security invoker (W4-9): the writer is always the pro themself (select, update and insert policies are all
+-- pro_id = auth.uid(), and the pros update policy lets them lock their own row) or the lead as table owner.
 create function private.check_pro_availability() returns trigger
-language plpgsql security definer set search_path = '' as $$
+language plpgsql security invoker set search_path = '' as $$
 begin
   perform 1 from public.pros p where p.id = new.pro_id for update;
   if tg_op = 'INSERT' and (select count(*) from public.pro_availability a where a.pro_id = new.pro_id) >= 21 then
@@ -287,10 +290,12 @@ create index booking_events_booking_idx on private.booking_events (booking_id);
 
 -- ------------------------------------------------------------------------- rate limit (W4-1)
 -- Fixed windows per user: an hour and a UTC day, one shared budget for list_available_pros and assign_pro.
--- KNOWN LIMIT: Postgres has no autonomous transaction, so a call that raises (not_found, invalid_input, pro_unavailable...)
--- rolls its own increment back and is NOT counted; only calls that complete are. That is the case that matters here
--- (scraping the roster with successful list calls); every refusal is one word and leaks nothing. Once the limit is hit
--- the counter stays at the limit (the refusal rolls back too), so the user is blocked until the window ends.
+-- Postgres has no autonomous transaction, so a call that RAISES rolls its own increment back. Design: assign_pro
+-- increments first, then runs its checks inside a BEGIN ... EXCEPTION sub-block and RETURNS the refusal word instead of
+-- raising, so the transaction commits and the increment stays: failed probes cost budget (W4-1). Only 'rate_limited' and
+-- 'not_authenticated' still raise (a raised rate_limited rolls back, so the counter just stays at the limit).
+-- list_available_pros keeps raising (it returns a table, so it cannot return a word): its refusals (invalid_input,
+-- not_found) concern the caller's own property or the request shape, expose no roster data, and stay free.
 create table private.rate_counters (
   user_id      uuid not null references public.profiles (id) on delete cascade,
   scope        text not null check (scope in ('hour', 'day')),
@@ -320,6 +325,36 @@ begin
   end if;
 end $$;
 revoke all on function private.rate_limit_hit(uuid) from public, anon, authenticated;
+
+-- Scheduled prune (W4-10). Called by pg_cron once a day (registered below), never by a client: no execute for any client
+-- role, and keepalive() is untouched, so anon's execute list does not change. Retention: rate counters 2 days (the longest
+-- window is a UTC day), name-change audit rows 365 days. Returns the number of rows deleted. Security invoker: it runs as
+-- the owner (pg_cron job, or the lead's SQL), which owns both tables.
+create function private.prune_counters() returns int
+language plpgsql security invoker set search_path = '' as $$
+declare v_a int; v_b int;
+begin
+  delete from private.rate_counters where window_start < now() - interval '2 days';
+  get diagnostics v_a = row_count;
+  delete from private.pro_name_changes where created_at < now() - interval '365 days';
+  get diagnostics v_b = row_count;
+  return v_a + v_b;
+end $$;
+revoke all on function private.prune_counters() from public, anon, authenticated;
+
+-- Schedule it where pg_cron exists (Supabase Free has it). Skipped, with a notice, where it does not (a plain local
+-- Postgres); then the lead runs `select private.prune_counters();` now and then. Never fails the migration.
+do $cron$
+begin
+  if exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    create extension if not exists pg_cron with schema pg_catalog;
+    perform cron.schedule('cleanconnect-prune-counters', '17 4 * * *', 'select private.prune_counters()');
+  else
+    raise notice 'pg_cron is not available: private.prune_counters() is not scheduled';
+  end if;
+exception when others then
+  raise notice 'prune schedule not created: %', sqlerrm;
+end $cron$;
 
 -- ------------------------------------------------------------------------- pro_block_reason (the one eligibility rule)
 -- security invoker, NO execute for any client role: only definer RPCs (running as the owner), the trigger and the
@@ -464,40 +499,53 @@ revoke all on function public.list_available_pros(uuid, text, timestamptz) from 
 grant execute on function public.list_available_pros(uuid, text, timestamptz) to authenticated;
 
 -- assign_pro: only the booking's customer assigns (R5). No pro can assign themself.
+-- CONTRACT (changed in this migration, W4-1): it returns text. 'assigned' on success; a business refusal is RETURNED as its
+-- word ('pro_unavailable', 'invalid_input', 'not_found', 'invalid_transition', 'assignment_limit'), not raised, so the rate
+-- counter increment commits (see the note above the counter table). It still RAISES 'not_authenticated' (28000),
+-- 'rate_limited' (P0001) and 42501 for a role without execute. Nothing is written when a word is returned.
 create function public.assign_pro(p_booking_id uuid, p_pro_id uuid) returns text
 language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := auth.uid(); b public.bookings; v_rules record;
 begin
   if v_uid is null then raise exception 'not_authenticated' using errcode = '28000'; end if;
-  perform private.rate_limit_hit(v_uid);                                                  -- W4-1: 'rate_limited'
-  select * into v_rules from private.provider_rules();
-  if p_booking_id is null or p_pro_id is null then raise exception 'invalid_input' using errcode = '22023'; end if;
-  select * into b from public.bookings x where x.id = p_booking_id and x.customer_id = v_uid for update;
-  if not found then raise exception 'not_found' using errcode = 'P0002'; end if;
-  if b.status <> 'requested' or b.scheduled_at <= now() then
-    raise exception 'invalid_transition' using errcode = '55000', detail = b.status || ' -> assigned';
-  end if;
-  if b.pro_id is not distinct from p_pro_id then return 'assigned'; end if;              -- idempotent
-  if exists (select 1 from private.booking_events e
-              where e.booking_id = p_booking_id and e.actor = p_pro_id
-                and e.action in ('decline_job', 'release_job', 'release_job_late')) then
-    raise exception 'pro_unavailable' using errcode = 'P0001';
-  end if;
-  -- W4-4: at most max_assignments customer assignments per booking (the booking row is locked, so this cannot race).
-  if (select count(*) from private.booking_events e
-       where e.booking_id = p_booking_id and e.action in ('assign_pro', 'reassign_pro')) >= v_rules.max_assignments then
-    raise exception 'assignment_limit' using errcode = 'P0001';
-  end if;
-  perform 1 from public.pros p where p.id = p_pro_id for update;                         -- lock order: booking, then pro
-  if public.pro_block_reason(p_pro_id, b.property_id, b.service, b.scheduled_at, p_booking_id, true) is not null then
-    raise exception 'pro_unavailable' using errcode = 'P0001';                          -- one word for every reason
-  end if;
-  perform set_config('cleanconnect.rpc_audited', 'on', true);                            -- this RPC writes the audit row
-  update public.bookings set pro_id = p_pro_id where id = p_booking_id;                  -- the trigger re-checks trust rules
-  perform set_config('cleanconnect.rpc_audited', 'off', true);
-  insert into private.booking_events (booking_id, actor, action, from_status, to_status)
-  values (p_booking_id, v_uid, case when b.pro_id is null then 'assign_pro' else 'reassign_pro' end, 'requested', 'requested');
-  return 'assigned';
+  perform private.rate_limit_hit(v_uid);               -- W4-1: 'rate_limited'. OUTSIDE the sub-block: this write must survive a refusal.
+  begin
+    select * into v_rules from private.provider_rules();
+    if p_booking_id is null or p_pro_id is null then raise exception 'invalid_input' using errcode = '22023'; end if;
+    select * into b from public.bookings x where x.id = p_booking_id and x.customer_id = v_uid for update;
+    if not found then raise exception 'not_found' using errcode = 'P0002'; end if;
+    if b.status <> 'requested' or b.scheduled_at <= now() then
+      raise exception 'invalid_transition' using errcode = '55000';
+    end if;
+    if b.pro_id is not distinct from p_pro_id then return 'assigned'; end if;              -- idempotent
+    if exists (select 1 from private.booking_events e
+                where e.booking_id = p_booking_id and e.actor = p_pro_id
+                  and e.action in ('decline_job', 'release_job', 'release_job_late')) then
+      raise exception 'pro_unavailable' using errcode = 'P0001';
+    end if;
+    -- W4-4: at most max_assignments customer assignments per booking (the booking row is locked, so this cannot race).
+    if (select count(*) from private.booking_events e
+         where e.booking_id = p_booking_id and e.action in ('assign_pro', 'reassign_pro')) >= v_rules.max_assignments then
+      raise exception 'assignment_limit' using errcode = 'P0001';
+    end if;
+    perform 1 from public.pros p where p.id = p_pro_id for update;                         -- lock order: booking, then pro
+    if public.pro_block_reason(p_pro_id, b.property_id, b.service, b.scheduled_at, p_booking_id, true) is not null then
+      raise exception 'pro_unavailable' using errcode = 'P0001';                          -- one word for every reason
+    end if;
+    perform set_config('cleanconnect.rpc_audited', 'on', true);                            -- this RPC writes the audit row
+    update public.bookings set pro_id = p_pro_id where id = p_booking_id;                  -- the trigger re-checks trust rules
+    perform set_config('cleanconnect.rpc_audited', 'off', true);
+    insert into private.booking_events (booking_id, actor, action, from_status, to_status)
+    values (p_booking_id, v_uid, case when b.pro_id is null then 'assign_pro' else 'reassign_pro' end, 'requested', 'requested');
+    return 'assigned';
+  exception when sqlstate 'P0001' or sqlstate '22023' or sqlstate 'P0002' or sqlstate '55000' then
+    -- The sub-block's own writes are rolled back; the counter increment above is not. Only our own words are returned
+    -- (the trigger raises the same 'pro_unavailable'); anything else is unexpected and propagates.
+    if sqlerrm in ('pro_unavailable', 'invalid_input', 'not_found', 'invalid_transition', 'assignment_limit') then
+      return sqlerrm;
+    end if;
+    raise;
+  end;
 end $$;
 revoke all on function public.assign_pro(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.assign_pro(uuid, uuid) to authenticated;

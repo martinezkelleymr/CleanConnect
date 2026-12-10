@@ -91,7 +91,8 @@ describe('the cap and the legacy mapper', () => {
 describe('Rowan additions', () => {
   it('assignment_limit points to Any available pro', () => {
     expect(errorWord({ message: 'assignment_limit', code: 'P0001' })).toBe('assignment_limit');
-    expect(messageKeyFor('assign', 'assignment_limit')).toBe('bookings.error.assignLimit');
+    expect(messageKeyFor('assign', 'assignment_limit')).toBe('bookings.error.assignmentLimit');
+    expect(messageKeyFor('job', 'pro_unavailable')).toBe('pro.error.acceptUnavailable');
   });
   it('the reserved public name comes back as invalid_input on the profile name field', () => {
     expect(messageKeyFor('profile', 'invalid_input')).toBe('pro.error.publicNameReserved');

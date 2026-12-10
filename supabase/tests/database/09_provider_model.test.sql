@@ -2,7 +2,7 @@
 -- Roles: anon, customer (owner of the property), stranger, assigned pro, other pros, a plain user, the lead (owner role,
 -- no JWT claims). Times: a Monday is computed from now() so the file never goes stale; DST cases use fixed dates.
 begin;
-select plan(296);
+select plan(312);
 
 -- ---------------------------------------------------------------- fixtures (database owner, no service_role: D6)
 -- Fixed times as session settings, so a client-role statement can read them: next Monday 10:00 / 15:00 and Tuesday 10:00
@@ -376,40 +376,34 @@ select is((select count(*) from private.booking_events where booking_id = 'f0000
 -- every refusal is the same word with no detail
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3')$$, 'P0001', 'pro_unavailable', 'refused: inactive pro');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4')$$, 'P0001', 'pro_unavailable', 'refused: wrong zip');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5')$$, 'P0001', 'pro_unavailable', 'refused: no such service');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6')$$, 'P0001', 'pro_unavailable', 'refused: paused');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1')$$, 'P0001', 'pro_unavailable', 'refused: a plain user');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000003', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0001', 'pro_unavailable', 'refused: outside the pro''s hours');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0001', 'pro_unavailable', 'refused: overlaps P1''s pending job');
-select lives_ok($$do $t$ declare d text; begin
-    begin perform public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'); raise exception 'no error';
-    exception when sqlstate 'P0001' then
-      get stacked diagnostics d = pg_exception_detail;
-      if coalesce(d, '') <> '' then raise exception 'detail leaked: %', d; end if;
-    end; end $t$
-$$, 'the refusal carries no detail');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 'pro_unavailable', 'refused: inactive pro');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4'), 'pro_unavailable', 'refused: wrong zip');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5'), 'pro_unavailable', 'refused: no such service');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6'), 'pro_unavailable', 'refused: paused');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1'), 'pro_unavailable', 'refused: a plain user');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000003', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'pro_unavailable', 'refused: outside the pro''s hours');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'pro_unavailable', 'refused: overlaps P1''s pending job');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 'pro_unavailable', 'the refusal is the bare word: no detail, no reason');
 reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7","role":"authenticated"}';
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000005', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7')$$, 'P0001', 'pro_unavailable', 'refused: a pro cannot take their own booking');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000005', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'), 'pro_unavailable', 'refused: a pro cannot take their own booking');
 reset role;
 -- no pro can assign themself; strangers and anon are refused
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0002', 'not_found', 'a pro cannot assign themself to a customer''s booking');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'not_found', 'a pro cannot assign themself to a customer''s booking');
 reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5","role":"authenticated"}';
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0002', 'not_found', 'a stranger cannot assign');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'not_found', 'a stranger cannot assign');
 reset role;
 set local role anon;
 select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '42501', null, 'anon cannot execute assign_pro');
 reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
-select throws_ok($$select public.assign_pro(null, 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '22023', 'invalid_input', 'a null booking id is refused');
+select is(public.assign_pro(null, 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'invalid_input', 'a null booking id is refused');
 -- replace a pending pro, then accepted is final
 select is(public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'), 'assigned', 'C replaces the pending pro');
 reset role;
@@ -420,9 +414,9 @@ select is(public.accept_job('f0000000-0000-0000-0000-000000000001'), 'accepted',
 reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '55000', 'invalid_transition', 'after acceptance no assignment is possible');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000006', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '55000', 'invalid_transition', 'a cancelled booking cannot be assigned');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000007', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '55000', 'invalid_transition', 'an expired booking cannot be assigned');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'invalid_transition', 'after acceptance no assignment is possible');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000006', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'invalid_transition', 'a cancelled booking cannot be assigned');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000007', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'invalid_transition', 'an expired booking cannot be assigned');
 reset role;
 
 -- ================================================================ the trigger, as the lead (owner role, no JWT claims)
@@ -601,7 +595,7 @@ select lives_ok($$select public.release_job('f0000000-0000-0000-0000-00000000002
 reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000023', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2')$$, 'P0001', 'pro_unavailable', 'a pro who declined is not re-assigned by the customer');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000023', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'), 'pro_unavailable', 'a pro who declined is not re-assigned by the customer');
 reset role;
 select set_config('request.jwt.claims', '', true);
 select lives_ok($$update public.bookings set pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2' where id = 'f0000000-0000-0000-0000-000000000023'$$, 'but the lead can assign them again');
@@ -708,7 +702,7 @@ set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
 select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 'assigned', 'W4-4: the 5th assignment is allowed');
 select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 'assigned', 'W4-4: repeating the same pro stays idempotent at the cap');
-select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7')$$, 'P0001', 'assignment_limit', 'W4-4: the 6th assignment is assignment_limit');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'), 'assignment_limit', 'W4-4: the 6th assignment is assignment_limit');
 reset role;
 update public.bookings set pro_id = 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7' where id = 'f0000000-0000-0000-0000-000000000004';
 select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-000000000004'), 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'::uuid, 'W4-4: the cap binds the customer, not the lead');
@@ -745,7 +739,7 @@ select lives_ok($$select count(*) from public.list_available_pros('e1000000-0000
 select throws_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '1 hour')$$, '22023', 'invalid_input', 'W4-1: (setup) an invalid call is refused as usual');
 reset role;
 select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour' and window_start = current_setting('t.hour')::timestamptz), 1,
-  'W4-1: KNOWN LIMIT, pinned: a call that raises rolls its count back, so only the completed call is counted');
+  'W4-1: list_available_pros still raises on a refusal (it returns a table), so only its completed call is counted; assign_pro refusals ARE counted (below)');
 select is((select count(*) from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and window_start < now() - interval '2 days'), 0::bigint,
   'W4-1: the caller''s counters older than two days were deleted');
 select ok(not has_table_privilege('authenticated', 'private.rate_counters', 'select') and not has_table_privilege('anon', 'private.rate_counters', 'insert')
@@ -754,6 +748,49 @@ select ok(not has_table_privilege('authenticated', 'private.rate_counters', 'sel
 select results_eq($$select rate_per_hour, rate_per_day, max_assignments, reserved_names from private.provider_rules()$$,
   $$values (60, 300, 5, array['cleanconnect', 'support', 'admin', 'staff', 'official', 'moderator', 'verified'])$$, 'provider_rules(): the rate limits, the assignment cap and the reserved words');
 delete from private.rate_counters;
+
+-- ---- W4-1 (Lloyd): failed assign_pro attempts consume budget. Refusals are returned as words, so the increment commits.
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 'pro_unavailable', 'W4-1: a refused probe returns the word (no error)');
+select is(public.assign_pro(null, 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'invalid_input', 'W4-1: invalid input is returned as a word');
+select is(public.assign_pro('f0000000-0000-0000-0000-0000000000ff', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'not_found', 'W4-1: a booking that is not yours is returned as not_found');
+reset role;
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour'), 3, 'W4-1: three failed probes counted in the hour window');
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'day'), 3, 'W4-1: and in the day window');
+update private.rate_counters set calls = 58 where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 'pro_unavailable', 'W4-1: failed probe 59 is answered');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 'pro_unavailable', 'W4-1: failed probe 60 is answered');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3')$$, 'P0001', 'rate_limited', 'W4-1: failed probes alone exhaust the budget: the 61st call is rate_limited');
+reset role;
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour'), 60, 'W4-1: the counter sits at the limit');
+delete from private.rate_counters;
+
+-- ---- W4-10: the scheduled prune (private.prune_counters). Run here as the owner, as pg_cron or the lead would.
+insert into private.rate_counters (user_id, scope, window_start, calls) values
+  ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'hour', now() - interval '4 days', 7),
+  ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'day',  now() - interval '3 days', 9),
+  ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'hour', current_setting('t.hour')::timestamptz, 2);
+insert into private.pro_name_changes (pro_id, old_name, new_name, created_at) values
+  ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'Old', 'Older',  now() - interval '400 days'),
+  ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'Mid', 'Newer',  now() - interval '300 days');
+select is(private.prune_counters(), 3, 'W4-10: prune deletes 2 old counters and 1 name change older than a year');
+select is((select count(*) from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1'), 1::bigint, 'W4-10: the current counter stays');
+select is((select count(*) from private.pro_name_changes where old_name = 'Mid' and new_name = 'Newer'), 1::bigint, 'W4-10: a 300-day-old name change stays');
+select is((select count(*) from private.pro_name_changes where old_name = 'Old'), 0::bigint, 'W4-10: the 400-day-old name change is gone');
+select is(private.prune_counters(), 0, 'W4-10: a second run deletes nothing');
+select ok(not has_function_privilege('anon', 'private.prune_counters()', 'execute') and not has_function_privilege('authenticated', 'private.prune_counters()', 'execute')
+          and not (select p.prosecdef from pg_proc p where p.oid = 'private.prune_counters()'::regprocedure),
+  'W4-10: prune_counters is security invoker and no client role can execute it');
+delete from private.rate_counters;
+select ok(not (select p.prosecdef from pg_proc p where p.oid = 'private.check_pro_zips()'::regprocedure)
+      and not (select p.prosecdef from pg_proc p where p.oid = 'private.check_pro_availability()'::regprocedure)
+      and (select p.prosecdef from pg_proc p where p.oid = 'private.check_pro_name()'::regprocedure)
+      and (select p.prosecdef from pg_proc p where p.oid = 'private.check_pro_application()'::regprocedure)
+      and (select p.prosecdef from pg_proc p where p.oid = 'private.check_booking_pro()'::regprocedure),
+  'W4-9: zips and availability triggers are invoker; name, application and booking-pro triggers stay definer (they read private.*)');
 
 -- ---- W4-8: reserved words in public_name, and the audit of name changes
 set local role authenticated;

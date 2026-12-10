@@ -171,7 +171,15 @@ $('#choose-form').addEventListener('submit', async (e) => {
   chooseConfirm.removeAttribute('aria-busy');
   if (!res.ok) {
     if (res.word === 'pro_unavailable') { chooseMsg('bookings.error.proUnavailable'); await fillChoose(); chooseMsg('bookings.error.proUnavailable'); return; }
-    if (res.word === 'assignment_limit') { chooseMsg(res.messageKey); return; }
+    if (res.word === 'assignment_limit') {
+      // Shown in the flash (calm, above the list); the sheet closes.
+      chooseDlg.close();
+      const el = $('#flash');
+      el.textContent = tx(res.messageKey);
+      el.hidden = false;
+      el.focus();
+      return;
+    }
     chooseMsg(res.messageKey);
     if (res.word === 'invalid_transition' || res.word === 'not_found') { chooseDlg.close(); await load(true); }
     return;

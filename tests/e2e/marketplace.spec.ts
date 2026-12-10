@@ -57,11 +57,11 @@ test.describe('public pages', () => {
     await page.click('#clear');
     await expect(page.locator('#results li')).toHaveCount(2);
     await page.goto(`/pros/?id=${PRO1}`);
-    await expect(page.locator('h1')).toHaveText('Ana R.');
+    await expect(page.locator('#profile-view h1')).toHaveText('Ana R.');
     await expect(page.getByRole('link', { name: /Book with Ana R\./ })).toHaveAttribute('href', `/book/?pro=${PRO1}`);
     await clean(page, 'profile');
     await page.goto('/pros/?id=not-a-uuid');
-    await expect(page.locator('h1')).toContainText("couldn't find");
+    await expect(page.locator('#profile-view h1')).toContainText("couldn't find");
     expect(sb.unmocked).toEqual([]);
   });
 
@@ -174,7 +174,7 @@ test.describe('bookings', () => {
     await clean(page, 'choose sheet');
     await page.getByLabel('Ana R.').check();
     await page.click('#choose-confirm');
-    await expect(page.locator('#choose-error')).toContainText('Any available pro');
+    await expect(page.locator('#flash')).toContainText('Any available pro');
   });
 });
 

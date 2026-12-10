@@ -60,7 +60,7 @@ async function doAccept(j: JobRow, ctx: ProCtx, btn: HTMLButtonElement): Promise
   if (ctx.offline()) { ctx.say('pro.err.offline'); return; }
   btn.setAttribute('aria-busy', 'true');
   const r = await jobAction('accept_job', j.booking_id);
-  if (!r.ok) { ctx.say(r.messageKey); await reload(ctx, panelOf(btn), null); return; }
+  if (!r.ok) { ctx.say(r.messageKey); if (r.word === 'pro_unavailable') await ctx.refreshStatus(); await reload(ctx, panelOf(btn), null); return; }
   await reload(ctx, panelOf(btn), null);
   ctx.say('pro.toast.accepted');
   panelOf(btn).querySelector<HTMLElement>(`[data-open="${j.booking_id}"]`)?.focus();
@@ -189,7 +189,7 @@ async function showDetail(id: string, ctx: ProCtx, panel: HTMLElement): Promise<
     a.addEventListener('click', async () => {
       if (ctx.offline()) return ctx.say('pro.err.offline');
       const r = await jobAction('accept_job', id);
-      if (!r.ok) { ctx.say(r.messageKey); await reload(ctx, panel, null); return; }
+      if (!r.ok) { ctx.say(r.messageKey); if (r.word === 'pro_unavailable') await ctx.refreshStatus(); await reload(ctx, panel, null); return; }
       await reload(ctx, panel, null);
       ctx.say('pro.toast.accepted');
     });
