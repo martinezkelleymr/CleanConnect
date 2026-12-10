@@ -285,3 +285,42 @@ No new service, no scheduled job, no secret key (D6). All writes are RLS-guarded
 - **Wren and Piper:** the pro and public screens, flows and EN/ES copy; offline behavior for Today and job detail.
 - **Nell:** confirm no new function is needed beyond what the RPCs need (the claim and board calls can be direct RPCs under the user's token); Web Push trigger options on the Free plan.
 - **Ada (agent-builder):** none for this file; the lead's approval/vetting SQL snippet needs a home in the runbook.
+
+## 11. ADR 0003 values (Marco, final, 2026-12-10)
+
+Owner: product-strategist (Marco). These are the values the ADR marks `[A]` for product. They are assumptions, not sourced facts, and they live in one place in the migration so a change is one edit. Status: proposal for the project lead, together with ADR 0003 (option c, hybrid). Section 3 (the open pool, `claim_job`, `list_open_jobs`) is superseded if the lead approves the ADR.
+
+| Value | Final | Why | Review when |
+|---|---|---|---|
+| Planned job length (availability and overlap check) | **180 min, flat** | Covers a standard clean and most STR turnovers. Deep and move-out cleans run longer, so the overlap check under-counts them. The pro can decline. A per-service length is a later change. | Median completed duration per service is known (after about 50 jobs). |
+| `access_notes` window (`get_job_access`) | **2 h before to 12 h after** `scheduled_at` | I withdraw my 24 h before: Argus's stricter 2 h costs us little, because pros arrive at the start time and the lockbox is needed on site. | A pro reports not getting the code on a real job. |
+| `start_job` window | **2 h before to 4 h after** `scheduled_at` | Matches the notes window and allows a late start. Later than 4 h is a lead call. | Count of `outside_job_window` refusals. |
+| Wait before re-applying after a rejection | **30 days** | Long enough to stop spam, short enough for a pro who fixes the gap. | Share of re-applications approved. |
+| Retention of rejected and withdrawn applications (phone, legal name) | **90 days, then delete or anonymize** | Phone is personal data and a rejected applicant is not our customer. Approved applicants' data stays with the `pros` row. Counsel confirms before launch. | Counsel review (doc 01 open item). |
+| A request counts as stuck (the lead's query) | **12 h** unassigned, or assigned and unanswered | Enough for a pro to answer overnight. Sort requests that start within 24 h first, whatever their age. | Median time to accept. |
+| `pros.languages` list | **en, es, ht, pt, fr** (at most 5) | Matches South Florida: Spanish, Haitian Creole, Portuguese, French. Adding a code later is a check-constraint change. | A real applicant needs another code. |
+| Application page path | **`/pro/apply/`** | The apply form needs sign-in and belongs to the pro area. `/pros/` stays public (list and profiles). This replaces `/pros/apply/` in section 9. The "3 business days" reply promise stays an [A] the lead must be able to keep. | None. |
+
+### Report: ADR 0003 option (c) hybrid versus the open pool (M2)
+
+**I agree with (c).** Reasons:
+- **Argus T6 is decisive.** My pool let any approved pro claim, read an address and release. Anti-harvest limits would be extra build and extra review for a launch with 10 to 25 pros. Choosing the pro is also the better customer promise.
+- **My pool's gate does not hold at launch.** I said the board shows only jobs with secured payment. With `payments_enabled` off, nothing is ever secured, so the board is empty or shows unpaid requests to everyone.
+- **Fill rate for hosts is protected.** The customer sees only pros who are free, and "Any available pro" plus the lead's assignment covers the rest. At launch volume the lead can assign within minutes, which is the same as a 30-minute fill target (a metric, not a promise).
+
+Costs to accept, with the metric each moves:
+1. **Fill rate depends on the lead's manual assignment.** Track requests accepted within 30 minutes and the stuck count daily. If stuck requests pass about 5 per day, the manual path is the supply limit and a pool (with its own ADR and Argus review) comes back.
+2. **A host with several properties wants a favorite pro per property.** This is the "Book again" item (L1), now closer to the release. Recommend it as the next story, since it moves repeat-GMV share and bookings per host property.
+3. **A declined or silent pick delays the host.** The customer message must say that plainly and offer "pick another pro" in one tap (copy for Wren: key `booking.pro.declined`).
+4. **Pro-side cost:** pros lose the choice of jobs. Acceptable at launch, but watch pro NPS and the release rate.
+
+### Report: the open-request cap (Argus E2 versus Penny D11)
+
+Argus wants 3, counting `accepted` jobs that have not started. Penny wants 10, counting `requested` only, while payments are off. My recommendation:
+
+- **Payments off: one cap of 10, counting `requested` plus `accepted` not started.** This takes Argus's point (a customer cannot pile up unpaid accepted jobs that tie up pro time) and Penny's point (3 would be a lifetime lock, since nothing is released after 30 minutes).
+- **Payments on: 3 unpaid `requested`, as in 03 §5.3.** Accepted and secured jobs are paid, so they are not abuse and do not count.
+- **Why not 3 while payments are off:** a host with four properties has four or more turnovers open at once. A cap of 3 that counts accepted jobs blocks my first segment (hosts, modeled LTV:CAC about 14x) within the first week. This is the largest business risk in the choice.
+- **Why not 10 counting `requested` only:** Argus's abuse case stays open through accepted jobs.
+- **Metric and trigger:** count `open_booking_limit` errors per week by role. If a real host hits it twice, raise the cap to 25 by editing the one value (the lead's SQL), and have Argus re-check the abuse bound (the Blobs limit of 10 creations an hour stays in front). Everything here is an [A].
+- Needs: Argus and Penny confirm that the combined 10 meets their intent; Rowan puts both caps in the same single-value place as the numbers above.
