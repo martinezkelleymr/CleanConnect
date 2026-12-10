@@ -187,8 +187,10 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
  * never in the Production context (Tessa and Argus, 2026-12-10). Outside test mode the overrides are ignored, so a
  * leaked or mistaken env var cannot send the GitHub token or the Anthropic key to another host.
  */
+/** CL-9 (Argus): CONTEXT must be present and one of the non-production contexts; unset counts as production. */
+export const TEST_CONTEXTS: readonly string[] = ['dev', 'deploy-preview', 'branch-deploy'];
 export function testOverridesAllowed(env: Record<string, string | undefined>): boolean {
-  return env.CC_TEST_MODE === '1' && env.CONTEXT !== 'production';
+  return env.CC_TEST_MODE === '1' && typeof env.CONTEXT === 'string' && TEST_CONTEXTS.includes(env.CONTEXT);
 }
 
 /** A loopback http(s) URL with no path, query or credentials: the only override target (local mocks). */

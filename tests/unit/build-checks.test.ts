@@ -3,9 +3,9 @@
 // Every case builds a fixture tree in a temp folder; no test reads or writes the real dist/ or src/.
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-ignore plain .mjs script, no declaration file
 import * as stamp from '../../scripts/stamp-sw.mjs';
@@ -14,6 +14,7 @@ import * as graph from '../../scripts/check-module-graph.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = resolve(HERE, '../../scripts');
+const REPO = resolve(HERE, '../..');
 const temps: string[] = [];
 
 afterAll(() => {
@@ -136,21 +137,20 @@ describe('check-module-graph: sign-in and console import graph (PP4, PP5)', () =
     expect(errs.some((e) => e.includes('src/console/index.ts -> src/booking/price.ts'))).toBe(true);
   });
 
-  it('allows the strict console set: i18n index, i18n JSON, src/auth and npm packages', () => {
+  it('allows denied modules (i18n index, src/auth) and npm packages in the console closure', () => {
     const errs = problems({
       'src/auth/session.ts': "export const s = 1;\n",
       'src/console/index.ts':
-        "import { t } from '../i18n/index';\nimport en from '../i18n/en.json';\nimport { s } from '../auth/session';\nimport { createClient } from '@supabase/supabase-js';\nexport const c = [t, en, s, createClient];\n",
+        "import { t } from '../i18n/index';\nimport { s } from '../auth/session';\nimport { createClient } from '@supabase/supabase-js';\nexport const c = [t, s, createClient];\n",
     });
     expect(errs).toEqual([]);
   });
 
-  it('rejects other i18n files (only index.ts and JSON catalogs are denied)', () => {
+  it('refuses the i18n JSON catalogs in the console closure, with no exceptions (CL-2)', () => {
     const errs = problems({
-      'src/i18n/extra.ts': 'export const e = 1;\n',
-      'src/console/index.ts': "import { e } from '../i18n/extra';\nexport const c = e;\n",
+      'src/console/index.ts': "import en from '../i18n/en.json';\nexport const c = en;\n",
     });
-    expect(errs.some((e) => e.includes('src/i18n/extra.ts'))).toBe(true);
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/i18n/en.json') && e.includes('console write-deny list'))).toBe(true);
   });
 
   it('ignores an import that is only in a comment', () => {
@@ -349,11 +349,19 @@ describe('check-module-graph: sign-in closure is a subset of the console write-d
     expect(errs.some((e) => e.includes('src/pages/login.ts -> src/pages/home.ts') && e.includes('console write-deny list'))).toBe(true);
   });
 
-  it('fails when a sign-in entry reaches the i18n JSON catalog (JSON is writable, not denied)', () => {
+  it('allows the i18n JSON catalog in the sign-in closure (text only, CL-2)', () => {
     const errs = problems({
       'src/pages/login.ts': "import en from '../i18n/en.json';\nexport const x = en;\n",
     });
-    expect(errs.some((e) => e.includes('src/pages/login.ts -> src/i18n/en.json'))).toBe(true);
+    expect(errs).toEqual([]);
+  });
+
+  it('refuses a shared script under styles/ in the sign-in closure (only CSS is allowed there)', () => {
+    const errs = problems({
+      'styles/tool.js': 'export const t = 1;\n',
+      'src/pages/login.ts': "import { t } from '../../styles/tool';\nexport const x = t;\n",
+    });
+    expect(errs.some((e) => e.includes('src/pages/login.ts -> styles/tool.js') && e.includes('console write-deny list'))).toBe(true);
   });
 
   it('follows a denied module through its own imports and still fails on a writable one', () => {
@@ -380,34 +388,25 @@ describe('check-module-graph: console closure is the strict set (W2-3)', () => {
       'src/pages/book.ts': "export const b = 1;\n",
       'src/console/index.ts': "import { b } from '../pages/book';\nexport const c = b;\n",
     });
-    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pages/book.ts') && e.includes('strict console set'))).toBe(true);
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pages/book.ts') && e.includes('console write-deny list'))).toBe(true);
   });
 
-  it('fails when the console imports the denied shell or main or pwa code (strict set is narrower)', () => {
+  it('allows any denied module in the console closure, including shell, main and pwa (they are on the list)', () => {
     const errs = problems({
       'src/pages/shell.ts': "export const s = 1;\n",
       'src/main.ts': "export const m = 1;\n",
       'src/pwa/pwa.ts': "export const p = 1;\n",
       'src/console/index.ts': "import { s } from '../pages/shell';\nimport { m } from '../main';\nimport { p } from '../pwa/pwa';\nexport const c = [s, m, p];\n",
     });
-    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pages/shell.ts'))).toBe(true);
-    expect(errs.some((e) => e.includes('src/console/index.ts -> src/main.ts'))).toBe(true);
-    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pwa/pwa.ts'))).toBe(true);
+    expect(errs).toEqual([]);
   });
 
-  it('fails when the console imports pwa CSS (not in the strict set)', () => {
+  it('refuses the shared styles CSS in the console closure, with no exceptions (CL-2)', () => {
     const errs = problems({
-      'src/console/index.ts': "import '../pwa/pwa.css';\nexport const c = 1;\n",
+      'styles/main.css': 'body { color: black; }\n',
+      'src/console/index.ts': "import '../../styles/main.css';\nexport const c = 1;\n",
     });
-    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pwa/pwa.css'))).toBe(true);
-  });
-
-  it('passes when the console imports only src/console, src/auth, i18n index and JSON', () => {
-    expect(graph.isConsoleStrict('src/auth/session.ts')).toBe(true);
-    expect(graph.isConsoleStrict('src/i18n/index.ts')).toBe(true);
-    expect(graph.isConsoleStrict('src/i18n/es.json')).toBe(true);
-    expect(graph.isConsoleStrict('src/pages/shell.ts')).toBe(false);
-    expect(graph.isConsoleStrict('src/main.ts')).toBe(false);
+    expect(errs.some((e) => e.includes('src/console/index.ts -> styles/main.css') && e.includes('console write-deny list'))).toBe(true);
   });
 });
 
@@ -504,5 +503,145 @@ describe('build-headers output passes the gate (end to end)', () => {
     expect(graph.consoleCspProblems(graph.parseHeadersFile(headers).get('/console/*').get('content-security-policy'))).toEqual([]);
     expect(graph.sitePolicyProblems(graph.parseHeadersFile(headers))).toEqual([]);
     expect(graph.checkBuild(root).errors).toEqual([]);
+  });
+});
+
+describe('check-module-graph: shared kinds and the console closure (CL-2)', () => {
+  it('the sign-in closure takes i18n JSON and styles CSS only; the console takes no exceptions', () => {
+    expect(graph.isSignInShared('src/i18n/es.json')).toBe(true);
+    expect(graph.isSignInShared('styles/main.css')).toBe(true);
+    expect(graph.isSignInShared('styles/tool.js')).toBe(false);
+    expect(graph.isSignInShared('src/i18n/index.ts')).toBe(false);
+    expect(graph.isConsoleAllowed('src/i18n/es.json')).toBe(false);
+    expect(graph.isConsoleAllowed('styles/main.css')).toBe(false);
+    expect(graph.isConsoleAllowed('src/console/main.ts')).toBe(true);
+  });
+});
+
+describe('check-module-graph: HTML entries and CSS references (CL-2)', () => {
+  const LOGIN_HTML =
+    '<!doctype html>\n<link rel="manifest" href="/manifest.webmanifest">\n' +
+    '<link rel="stylesheet" href="/styles/main.css">\n<script type="module" src="/src/pages/login.ts"></script>\n';
+
+  it('follows a sign-in page to its script and its shared stylesheet, and passes', () => {
+    const errs = problems({ 'auth/login/index.html': LOGIN_HTML, 'styles/main.css': 'body { color: black; }\n' });
+    expect(errs).toEqual([]);
+  });
+
+  it('fails when a sign-in page loads a writable script, and names the chain from the page', () => {
+    const errs = problems({
+      'auth/login/index.html': '<script type="module" src="/src/pages/home.ts"></script>\n',
+      'src/pages/home.ts': 'export const h = 1;\n',
+    });
+    expect(errs.some((e) => e.includes('auth/login/index.html -> src/pages/home.ts') && e.includes('console write-deny list'))).toBe(true);
+  });
+
+  it('fails when a console page links the shared stylesheet (no exceptions)', () => {
+    const errs = problems({
+      'console/index.html': '<link rel="stylesheet" href="/styles/main.css">\n<script type="module" src="/src/console/main.ts"></script>\n',
+      'styles/main.css': 'body { color: black; }\n',
+      'src/console/main.ts': 'export const m = 1;\n',
+    });
+    expect(errs.some((e) => e.includes('console/index.html -> styles/main.css') && e.includes('is outside'))).toBe(true);
+  });
+
+  it('refuses an external resource in a page', () => {
+    const errs = problems({ 'auth/login/index.html': '<script src="https://cdn.example.com/x.js"></script>\n' });
+    expect(errs.some((e) => e.includes('external resource'))).toBe(true);
+  });
+
+  it('refuses @import in console CSS', () => {
+    const errs = problems({
+      'src/console/index.ts': "import './app.css';\nexport const c = 1;\n",
+      'src/console/app.css': '@import "./base.css";\n',
+      'src/console/base.css': 'a { color: red; }\n',
+    });
+    expect(errs.some((e) => e.includes('uses @import') && e.includes('console CSS'))).toBe(true);
+  });
+
+  it('allows @import in the shared sign-in stylesheets', () => {
+    const errs = problems({
+      'auth/login/index.html': LOGIN_HTML,
+      'styles/main.css': '@import "./base.css";\n',
+      'styles/base.css': 'a { color: red; }\n',
+    });
+    expect(errs).toEqual([]);
+  });
+
+  it('refuses a CSS url() to a missing stylesheet', () => {
+    const errs = problems({
+      'src/console/index.ts': "import './app.css';\nexport const c = 1;\n",
+      'src/console/app.css': 'div { background: url("./missing.css"); }\n',
+    });
+    expect(errs.some((e) => e.includes("cannot resolve './missing.css'"))).toBe(true);
+  });
+});
+
+describe('check-module-graph: Vite page entries and the dist pages under /auth/, /console/, /offline/, /account/, /pro/ (CL-3)', () => {
+  it('fails when a dist page under /pro/ is not the output of a Vite entry', () => {
+    const errs = problems({ 'dist/pro/extra.html': '<!doctype html>' });
+    expect(errs.some((e) => e.includes('dist/pro/extra.html') && e.includes('CL-3'))).toBe(true);
+  });
+
+  it('passes a dist page that comes from a Vite entry', () => {
+    const errs = problems({ 'pro/index.html': '<!doctype html>', 'dist/pro/index.html': '<!doctype html>' });
+    expect(errs).toEqual([]);
+  });
+
+  it('flags a non-entry file under /offline/ and /account/', () => {
+    const errs = problems({ 'dist/offline/x.txt': 'x', 'dist/account/notes.txt': 'x' });
+    expect(errs.some((e) => e.includes('dist/offline/x.txt') && e.includes('CL-3'))).toBe(true);
+    expect(errs.some((e) => e.includes('dist/account/notes.txt') && e.includes('CL-3'))).toBe(true);
+  });
+
+  it('does not flag /pros/ (a different folder from /pro/)', () => {
+    const errs = problems({ 'dist/pros/x.html': '<!doctype html>' });
+    expect(errs.some((e) => e.includes('CL-3'))).toBe(false);
+  });
+
+  it('pins the entry mirror to the real vite.config.ts input list', async () => {
+    const cfg = (await import('../../vite.config')).default as unknown as {
+      build: { rollupOptions: { input: Record<string, string> } };
+    };
+    const fromConfig = Object.values(cfg.build.rollupOptions.input)
+      .map((p) => relative(REPO, p).split(sep).join('/'))
+      .sort();
+    expect(fromConfig).toEqual([...graph.pageEntryPaths(REPO)].sort());
+  });
+});
+
+describe('build chain and function bundle (CL-6)', () => {
+  it('runs the module-graph gate before the dist scan, and the generated-bundle scan after it', () => {
+    const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')) as { scripts: { build: string } };
+    const cmds = pkg.scripts.build.split('&&').map((s) => s.trim());
+    const at = (needle: string) => cmds.findIndex((c) => c.includes(needle));
+    const gate = at('check-module-graph.mjs');
+    const scanDist = at('secret-scan.mjs dist');
+    const scanGenerated = at('secret-scan.mjs netlify/functions/_generated');
+    expect(gate).toBeGreaterThan(-1);
+    expect(scanDist).toBeGreaterThan(gate);
+    expect(scanGenerated).toBeGreaterThan(scanDist);
+  });
+
+  it('ships only the generated bundle to the functions (no raw knowledge or agent files)', () => {
+    const toml = readFileSync(join(REPO, 'netlify.toml'), 'utf8');
+    expect(toml).toMatch(/included_files = \["netlify\/functions\/_generated\/\*\*"\]/);
+    expect(toml).not.toMatch(/included_files[^\n]*knowledge/);
+    expect(toml).not.toMatch(/included_files[^\n]*\.claude/);
+  });
+
+  it('no function reads the file system at run time (so the raw knowledge is not needed)', () => {
+    const files: string[] = [];
+    const visit = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) {
+          if (name !== '_generated') visit(full);
+        } else if (/\.m?ts$/.test(name)) files.push(full);
+      }
+    };
+    visit(join(REPO, 'netlify/functions'));
+    const offenders = files.filter((f) => /from ['"](?:node:)?fs(?:\/promises)?['"]|\breadFileSync\b|\breadFile\(/.test(readFileSync(f, 'utf8')));
+    expect(offenders).toEqual([]);
   });
 });

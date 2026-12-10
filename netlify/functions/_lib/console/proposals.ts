@@ -3,9 +3,12 @@
 // Keys:
 //   p/<id>      the proposal itself. Written ONCE (onlyIfNew) and never edited (row P8). It records the agent, model,
 //               source (job or chat id), base commit SHA, each file's base blob SHA and a SHA-256 content hash.
-//   d/<id>      the structured diff shown to the human, also written once.
+//               CL-13: the structured diff shown to the human is stored INSIDE this record (`diffs`), so the record
+//               the hash protects and the diff the human reads are one write-once object.
 //   s/<id>      the state, the only key that changes: pending → committing → committed, or pending → rejected, or
 //               pending|committing → stale. Every move is a compare-and-swap on the ETag (rows C7, C8).
+//   last_committed  CL-12: { proposal_id, commit_sha, at } of the newest console commit, moved forward by CAS. Revert
+//               reads it instead of scanning states.
 //
 // Approve is bound to what the human saw (row C6): the request carries the content hash; a mismatch, or a stored
 // record that no longer hashes to its own hash, is 409 proposal_changed before any GitHub call. Only the request that
@@ -19,6 +22,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { BlobStore } from './common';
 import { ConsoleError, STRONG, UUID_RE, writeIf } from './common';
 import type { AuditWriter } from './audit';
+import { AuditWriteError } from './audit';
 import type { FileDiff } from './diff';
 import { diffFile, formatUnified } from './diff';
 import type { CommitFile, CommitResult, RepoReader } from './github';
@@ -35,7 +39,8 @@ export interface Proposal {
   id: string;
   agent: string;
   model_id: string;
-  source: { kind: 'job' | 'chat'; id: string };
+  /** CL-13: proposals come from agent jobs and from Revert only (chat has no tools). */
+  source: { kind: 'job' | 'revert'; id: string };
   created_by: string;
   created_at: string;
   summary: string;
@@ -44,6 +49,8 @@ export interface Proposal {
   content_hash: string;
   /** Set when this proposal reverts an earlier console commit. */
   reverts?: { proposal_id: string; commit_sha: string };
+  /** CL-13: the diff the human reviews, stored in the same write-once record. */
+  diffs: FileDiff[];
 }
 
 export interface ProposalState {
@@ -60,7 +67,7 @@ export interface ProposalState {
 export const COMMIT_LEASE_MS = 90_000;
 
 const pKey = (id: string) => `p/${id}`;
-const dKey = (id: string) => `d/${id}`;
+export const LAST_COMMITTED_KEY = 'last_committed';
 const sKey = (id: string) => `s/${id}`;
 
 // ---------------------------------------------------------------- content hash (row P8)
@@ -86,7 +93,7 @@ export interface PrepareInput {
   files: ProposedFile[];
   agent: string;
   modelId: string;
-  source: { kind: 'job' | 'chat'; id: string };
+  source: { kind: 'job' | 'revert'; id: string };
   userId: string;
   reverts?: Proposal['reverts'];
 }
@@ -114,7 +121,10 @@ export async function prepareProposal(input: PrepareInput, repo: RepoReader, now
     if (current && current.text === null) { errors.push(`${f.path}: binary or too large to review; not editable here`); continue; }
     if (action === 'update' && current && gitBlobSha(f.content) === current.sha) { errors.push(`${f.path}: no change`); continue; }
     files.push({ path: f.path, action, content: action === 'delete' ? '' : f.content, base_blob_sha: current ? current.sha : null });
-    diffs.push(diffFile(f.path, action, current?.text ?? '', action === 'delete' ? '' : f.content));
+    const diff = diffFile(f.path, action, current?.text ?? '', action === 'delete' ? '' : f.content);
+    // CL-1 (Argus): a hunk is never dropped from review. A diff that would be cut short is refused outright.
+    if (diff.truncated) { errors.push(`${f.path}: too many lines to review; split the change into smaller proposals`); continue; }
+    diffs.push(diff);
   }
   if (errors.length) return { ok: false, errors };
   const base = { summary: input.summary, base_sha: baseSha, files };
@@ -129,16 +139,16 @@ export async function prepareProposal(input: PrepareInput, repo: RepoReader, now
     ...base,
     content_hash: contentHash(base),
     ...(input.reverts ? { reverts: input.reverts } : {}),
+    diffs,
   };
   return { ok: true, proposal, diffs };
 }
 
 /** Stores a prepared proposal: record and diff written once, then the `pending` state. Audits proposal_created. */
-export async function saveProposal(store: BlobStore, prepared: { proposal: Proposal; diffs: FileDiff[] },
+export async function saveProposal(store: BlobStore, prepared: { proposal: Proposal },
   audit: AuditWriter | null, now = Date.now()): Promise<{ id: string; content_hash: string }> {
-  const { proposal, diffs } = prepared;
+  const { proposal } = prepared;
   if (!(await writeIf(store, pKey(proposal.id), proposal, { onlyIfNew: true }))) throw new ConsoleError(409, 'invalid_transition', { details: ['proposal id exists'] });
-  await writeIf(store, dKey(proposal.id), diffs, { onlyIfNew: true });
   const state: ProposalState = { status: 'pending', updated_at: new Date(now).toISOString() };
   await writeIf(store, sKey(proposal.id), state, { onlyIfNew: true });
   await audit?.({
@@ -178,7 +188,7 @@ export interface ProposalView {
 /** For `GET /api/console/proposal/:id`: the summary, the state and every file's diff (structured and as text). */
 export async function getProposalView(store: BlobStore, id: unknown): Promise<ProposalView> {
   const { proposal, state } = await load(store, id);
-  const diffs = ((await store.get(dKey(proposal.id), STRONG)) as FileDiff[] | null) ?? [];
+  const diffs = Array.isArray(proposal.diffs) ? proposal.diffs : [];
   return {
     id: proposal.id,
     agent: proposal.agent,
@@ -235,6 +245,11 @@ export async function approveProposal(store: BlobStore, github: Committer, input
     await audit?.({ event: 'approve_failed', userId: input.userId, proposalId: id, code: 'proposal_changed' });
     throw new ConsoleError(409, 'proposal_changed');
   }
+  // CL-1: a stored proposal whose diff was cut short is never committed (nothing like it is created any more).
+  if (!Array.isArray(proposal.diffs) || proposal.diffs.length !== proposal.files.length || proposal.diffs.some((d) => d.truncated)) {
+    await audit?.({ event: 'approve_failed', userId: input.userId, proposalId: id, code: 'diff_incomplete' });
+    throw new ConsoleError(409, 'diff_incomplete');
+  }
   if (state.status === 'committed') {
     throw new ConsoleError(409, 'already_committed', { data: { commit_sha: state.commit_sha ?? null, commit_url: state.commit_url ?? null } });
   }
@@ -246,11 +261,18 @@ export async function approveProposal(store: BlobStore, github: Committer, input
     throw new ConsoleError(409, 'invalid_transition', { data: { status: state.status } });
   }
 
+  // CL-11: the pre-commit entry is strict: no audit record, no commit (and nothing claimed yet).
+  try {
+    await audit?.({ event: 'approve', userId: input.userId, proposalId: id, agent: proposal.agent,
+      files: proposal.files.map((f) => f.path), contentHash: proposal.content_hash, strict: true });
+  } catch (err) {
+    if (err instanceof AuditWriteError) throw new ConsoleError(503, 'retry_later', { retryAfterSeconds: 5, details: ['audit unavailable'] });
+    throw err;
+  }
+
   // Row C7: only the request that wins `committing` talks to GitHub.
   const claimed = await setState(store, id, etag, { status: 'committing', updated_at: stamp, by: input.userId, committing_since: stamp });
   if (!claimed) throw new ConsoleError(409, 'already_committed', { data: { commit_sha: null, commit_url: null } });
-  await audit?.({ event: 'approve', userId: input.userId, proposalId: id, agent: proposal.agent,
-    files: proposal.files.map((f) => f.path), code: proposal.content_hash.slice(0, 16) });
 
   let result: CommitResult;
   try {
@@ -268,8 +290,9 @@ export async function approveProposal(store: BlobStore, github: Committer, input
     status: 'committed', updated_at: new Date(now).toISOString(), by: input.userId,
     commit_sha: result.commitSha, commit_url: result.commitUrl,
   });
+  await advanceLastCommitted(store, { proposal_id: id, commit_sha: result.commitSha, at: new Date(now).toISOString() });
   await audit?.({ event: 'commit', userId: input.userId, proposalId: id, commitSha: result.commitSha,
-    code: result.alreadyCommitted ? 'recovered' : 'committed' });
+    contentHash: proposal.content_hash, code: result.alreadyCommitted ? 'recovered' : 'committed' });
   return { commit_sha: result.commitSha, commit_url: result.commitUrl, already_committed: result.alreadyCommitted };
 }
 
@@ -290,16 +313,32 @@ export async function rejectProposal(store: BlobStore, input: { id: unknown; use
   return { status: 'rejected' };
 }
 
-/** The newest committed console proposal, for "Revert last agent commit" (docs/04 section 6). */
-export async function lastCommitted(store: BlobStore, limit = 200): Promise<{ proposal: Proposal; state: ProposalState } | null> {
-  const { blobs } = await store.list({ prefix: 's/' });
-  let best: { proposal: Proposal; state: ProposalState } | null = null;
-  for (const b of blobs.slice(-limit)) {
-    const state = (await store.get(b.key, STRONG)) as ProposalState | null;
-    if (state?.status !== 'committed') continue;
-    if (best && state.updated_at <= best.state.updated_at) continue;
-    const proposal = (await store.get(pKey(b.key.slice(2)), STRONG)) as Proposal | null;
-    if (proposal) best = { proposal, state };
+export interface LastCommitted { proposal_id: string; commit_sha: string; at: string }
+
+/**
+ * CL-12: moves the last_committed pointer forward by compare-and-swap (onlyIfNew for the first one, onlyIfMatch on
+ * the ETag after that). An older commit never replaces a newer one. A lost race re-reads and tries again.
+ */
+export async function advanceLastCommitted(store: BlobStore, next: LastCommitted): Promise<boolean> {
+  for (let i = 0; i < 5; i++) {
+    const cur = await store.getWithMetadata(LAST_COMMITTED_KEY, STRONG);
+    const data = cur?.data as LastCommitted | null | undefined;
+    if (data && data.at > next.at) return false;
+    if (data && data.proposal_id === next.proposal_id) return true;
+    const ok = cur?.etag
+      ? await writeIf(store, LAST_COMMITTED_KEY, next, { onlyIfMatch: cur.etag })
+      : await writeIf(store, LAST_COMMITTED_KEY, next, { onlyIfNew: true });
+    if (ok) return true;
   }
-  return best;
+  return false;
+}
+
+/** The newest committed console proposal, for "Revert last agent commit" (docs/04 section 6), via the CL-12 pointer. */
+export async function lastCommitted(store: BlobStore): Promise<{ proposal: Proposal; state: ProposalState } | null> {
+  const ptr = (await store.get(LAST_COMMITTED_KEY, STRONG)) as LastCommitted | null;
+  if (!ptr || !validId(ptr.proposal_id)) return null;
+  const proposal = (await store.get(pKey(ptr.proposal_id), STRONG)) as Proposal | null;
+  const state = (await store.get(sKey(ptr.proposal_id), STRONG)) as ProposalState | null;
+  if (!proposal || state?.status !== 'committed') return null;
+  return { proposal, state };
 }

@@ -34,6 +34,13 @@ export interface AuditInput {
   code?: string | null;
   /** Small numbers only (token counts, cents, file counts). */
   counts?: Readonly<Record<string, number>> | null;
+  /** CL-11: the full SHA-256 content hash of a proposal (64 hex). */
+  contentHash?: string | null;
+  /**
+   * CL-11: strict entries must be written. The writer throws (AuditWriteError) when the entry is invalid or the store
+   * refuses it, so the caller stops (the pre-commit Approve entry: no commit without its audit record).
+   */
+  strict?: boolean;
 }
 
 export interface AuditEntry {
@@ -48,6 +55,7 @@ export interface AuditEntry {
   commit_sha?: string;
   code?: string;
   counts?: Record<string, number>;
+  content_hash?: string;
 }
 
 export const AUDIT_RETENTION_MONTHS = 12;
@@ -75,6 +83,7 @@ export function toEntry(input: AuditInput, now: number): AuditEntry {
   set('proposal_id', clean(input.proposalId, 64, /^[\w-]+$/));
   set('commit_sha', clean(input.commitSha, 40, /^[0-9a-f]{40}$/));
   set('code', clean(input.code, 64, /^[\w.:-]+$/));
+  set('content_hash', clean(input.contentHash, 64, /^[0-9a-f]{64}$/));
   if (Array.isArray(input.files)) {
     e.files = input.files.slice(0, 20).map((f) => clean(f, 300) ?? '[invalid]');
   }
@@ -96,8 +105,21 @@ export function hashIp(ip: string | null | undefined, key: string): string | nul
 
 export type AuditWriter = (input: AuditInput) => Promise<void>;
 
+/** Thrown only for `strict` entries that could not be written. */
+export class AuditWriteError extends Error {
+  constructor(readonly reason: 'invalid_entry' | 'write_failed') { super(`audit ${reason}`); this.name = 'AuditWriteError'; }
+}
+
+/** A strict entry fails when a given id field did not survive cleaning ('[invalid]', '[redacted]' or dropped). */
+function strictProblem(input: AuditInput, e: AuditEntry): boolean {
+  const pairs: Array<[unknown, string | undefined]> = [
+    [input.userId, e.user_id], [input.proposalId, e.proposal_id], [input.contentHash, e.content_hash], [input.commitSha, e.commit_sha],
+  ];
+  return pairs.some(([given, stored]) => given != null && given !== '' && (stored === undefined || stored.startsWith('[')));
+}
+
 /**
- * Returns a writer bound to the `audit` store. Writing never throws into the caller's flow: an audit failure is
+ * Returns a writer bound to the `audit` store. Writing never throws into the caller's flow (except `strict` entries): an audit failure is
  * reported through `onError` (log the code only) and the action's own result stands. The caller decides whether an
  * action must stop when it cannot be audited; Approve logs before and after the commit.
  */
@@ -107,6 +129,7 @@ export function createAuditLog(store: BlobStore, opts: { now?: () => number; onE
   return async (input) => {
     const t = now();
     const entry = toEntry(input, t);
+    if (input.strict && strictProblem(input, entry)) throw new AuditWriteError('invalid_entry');
     // ISO time, then a per-instance sequence (stable order within one instance and millisecond), then randomness
     // (no collision across instances). Entries from two instances in the same millisecond have no defined order.
     seq = (seq + 1) % 1_000_000;
@@ -115,6 +138,7 @@ export function createAuditLog(store: BlobStore, opts: { now?: () => number; onE
       await store.setJSON(key, entry, { onlyIfNew: true });
     } catch (err) {
       opts.onError?.(err);
+      if (input.strict) throw new AuditWriteError('write_failed');
     }
   };
 }

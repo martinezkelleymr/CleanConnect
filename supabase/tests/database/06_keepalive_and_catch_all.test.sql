@@ -108,7 +108,7 @@ select is((select array_agg(c.relname::text order by c.relname)
   'the public schema holds exactly the ten tables (six phase 1 tables, service_areas and the three pro tables)');
 select is((select array_agg(c.relname::text order by c.relname)
            from pg_class c where c.relnamespace = 'private'::regnamespace and c.relkind = 'r'),
-  array['booking_events', 'feature_flag_changes', 'feature_flags', 'role_changes'],
+  array['booking_events', 'feature_flag_changes', 'feature_flags', 'pro_name_changes', 'rate_counters', 'role_changes'],
   'the private schema holds exactly the audit tables and the payments flag tables');
 select is((select count(*) from pg_policy where polrelid = 'public.bookings'::regclass), 1::bigint,
   'bookings has exactly one policy (select); no write policy exists');

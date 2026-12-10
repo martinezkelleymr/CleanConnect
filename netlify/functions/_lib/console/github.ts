@@ -12,7 +12,7 @@
 //   GITHUB_TOKEN    fine-grained PAT (D4). Unset → { ok:false, code:'github_not_configured' }: Approve answers 503
 //                   github_not_configured, everything else in the console keeps working (lead, 2026-12-10).
 //   GITHUB_REPO     "owner/name". Unset → github_not_configured.
-//   GITHUB_API_URL  honored only when CC_TEST_MODE=1, CONTEXT is not production and the URL is a loopback mock
+//   GITHUB_API_URL  honored only when CC_TEST_MODE=1, CONTEXT is dev, deploy-preview or branch-deploy (CL-9) and the URL is a loopback mock
 //                   (tests and QA); otherwise https://api.github.com. The token is never sent anywhere else.
 // The token is never logged, returned or put in an error. Upstream error text never reaches the browser (row X7).
 
@@ -61,7 +61,7 @@ export function gitBlobSha(text: string): string {
 // ---------------------------------------------------------------- commit message (row P7)
 
 export const TRAILER_PREFIX = 'Approved-via: CleanConnect Agent Console';
-const TRAILER_LINE = /^\s*(approved-via|co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by|reported-by|helped-by|suggested-by|change-id|claude-session)\s*:/i;
+const TRAILER_LINE = /^\s*(approved-via|co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by|reported-by|helped-by|suggested-by|change-id|claude-session|skip-checks)\s*:/i; // CL-14: skip-checks too
 const SKIP_MARKER = /\[\s*(skip[\s_-]*ci|ci[\s_-]*skip|skip[\s_-]*netlify|netlify[\s_-]*skip|no[\s_-]*ci|skip[\s_-]*actions|actions[\s_-]*skip)\s*\]|\*\*\*NO_CI\*\*\*/gi;
 // Control characters except \n, plus invisible and bidi characters (U+200B-U+200F, U+202A-U+202E, U+2066-U+2069, U+FEFF).
 // eslint-disable-next-line no-control-regex

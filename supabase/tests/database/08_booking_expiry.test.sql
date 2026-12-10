@@ -4,7 +4,7 @@
 -- (not yet started) jobs (Marco's change, lead still to confirm). The payments-ON cap of 3 and the 30-minute release
 -- are also proved by 04_booking_limits.test.sql, which turns the flag on.
 begin;
-select plan(56);
+select plan(66);
 
 insert into auth.users (id, email) values
   ('11111111-1111-1111-1111-111111111111', 'a@example.test'),
@@ -12,11 +12,15 @@ insert into auth.users (id, email) values
   ('33333333-3333-3333-3333-333333333333', 'p@example.test'),
   ('dddddddd-dddd-dddd-dddd-dddddddddddd', 'd@example.test');
 update public.profiles set role = 'pro' where id = '33333333-3333-3333-3333-333333333333';
-insert into public.pros (id, active, background_check_status) values ('33333333-3333-3333-3333-333333333333', true, 'passed');
-insert into public.properties (id, owner_id, beds, baths) values
-  ('a0000000-0000-0000-0000-00000000000a', '11111111-1111-1111-1111-111111111111', 3, 2),
-  ('b0000000-0000-0000-0000-00000000000b', '22222222-2222-2222-2222-222222222222', 1, 1),
-  ('d0000000-0000-0000-0000-00000000000d', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 3, 2);
+-- The pro passes the trust rules (payout enabled, serves 33101, offers 'standard') because accept_job re-runs them
+-- while payments are on (step 6b); the property is in 33101 for the same reason.
+insert into public.pros (id, active, background_check_status, payout_status, service_zips)
+  values ('33333333-3333-3333-3333-333333333333', true, 'passed', 'enabled', '{33101}');
+insert into public.pro_services (pro_id, service) values ('33333333-3333-3333-3333-333333333333', 'standard');
+insert into public.properties (id, owner_id, zip, beds, baths) values
+  ('a0000000-0000-0000-0000-00000000000a', '11111111-1111-1111-1111-111111111111', '33101', 3, 2),
+  ('b0000000-0000-0000-0000-00000000000b', '22222222-2222-2222-2222-222222222222', '33101', 1, 1),
+  ('d0000000-0000-0000-0000-00000000000d', 'dddddddd-dddd-dddd-dddd-dddddddddddd', '33101', 3, 2);
 
 -- ------------------------------------------------------------------ the go-live script (docs/specs section 7), flag still off
 -- Keep the block between "script start" and "script end" identical to the spec (the one place the same SQL exists twice).
@@ -25,10 +29,48 @@ insert into public.bookings (id, customer_id, property_id, service, scheduled_at
   ('d0000000-0000-0000-0000-000000000002', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() + interval '3 days', 'requested', 14500, 1015, 1885, null),
   ('d0000000-0000-0000-0000-000000000003', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() + interval '4 days', 'requested', 14500, 1015, 1885, now()),
   ('d0000000-0000-0000-0000-000000000004', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() + interval '5 days', 'cancelled', 14500, 1015, 1885, null);
-select is((select count(*) from public.bookings where payment_secured_at is null and status in ('accepted', 'in_progress', 'completed', 'disputed')),
-  0::bigint, 'go-live preflight: no unpaid booking is past requested');
+-- F14: the pre-flight counts only unpaid OPEN work: in_progress, or accepted with scheduled_at > now() - 1 day.
+-- History from the payments-off period (completed, disputed, an accepted job dated days ago) and secured jobs never block.
+insert into public.bookings (id, customer_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, payment_secured_at) values
+  ('d1000000-0000-0000-0000-000000000001', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() - interval '5 days', 'completed',   14500, 1015, 1885, null),
+  ('d1000000-0000-0000-0000-000000000002', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() - interval '6 days', 'disputed',    14500, 1015, 1885, null),
+  ('d1000000-0000-0000-0000-000000000003', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() - interval '3 days', 'accepted',    14500, 1015, 1885, null),
+  ('d1000000-0000-0000-0000-000000000004', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() + interval '9 days', 'accepted',    14500, 1015, 1885, now());
+select is((select count(*) from public.bookings where payment_secured_at is null
+            and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))),
+  0::bigint, 'go-live preflight: history (completed, disputed, accepted 3 days ago) and a secured accepted job do not count');
+insert into public.bookings (id, customer_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, payment_secured_at) values
+  ('d1000000-0000-0000-0000-000000000005', 'dddddddd-dddd-dddd-dddd-dddddddddddd', 'd0000000-0000-0000-0000-00000000000d', 'standard', now() + interval '10 days', 'accepted',   14500, 1015, 1885, null);
+select is((select count(*) from public.bookings where payment_secured_at is null
+            and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))),
+  1::bigint, 'go-live preflight: an unpaid accepted job dated ahead counts');
+update public.bookings set scheduled_at = now() - interval '2 hours' where id = 'd1000000-0000-0000-0000-000000000005';
+select is((select count(*) from public.bookings where payment_secured_at is null
+            and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))),
+  1::bigint, 'go-live preflight: an unpaid accepted job dated two hours ago (inside the start window) counts');
+update public.bookings set status = 'in_progress' where id = 'd1000000-0000-0000-0000-000000000005';
+select is((select count(*) from public.bookings where payment_secured_at is null
+            and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))),
+  1::bigint, 'go-live preflight: an unpaid in_progress job counts');
+-- The script re-checks the pre-flight after the lock, so open work that appears between step 1 and step 2 stops it.
+select throws_ok($q$do $g$ begin
+  if exists (select 1 from public.bookings
+              where payment_secured_at is null
+                and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))) then
+    raise exception 'go_live_blocked_unpaid_open_work';
+  end if;
+end $g$$q$, 'P0001', 'go_live_blocked_unpaid_open_work', 'go-live: the in-transaction re-check blocks the script while open unpaid work exists');
+select is((select enabled from private.feature_flags where name = 'payments_enabled'), false, 'go-live: a blocked script leaves the flag off');
+delete from public.bookings where id = 'd1000000-0000-0000-0000-000000000005';
 -- ---- script start
 lock table public.bookings in share row exclusive mode;
+do $$ begin
+  if exists (select 1 from public.bookings
+              where payment_secured_at is null
+                and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))) then
+    raise exception 'go_live_blocked_unpaid_open_work';
+  end if;
+end $$;
 with closed as (
   update public.bookings set status = 'expired'
    where status = 'requested' and payment_secured_at is null

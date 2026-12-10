@@ -290,7 +290,7 @@ async function revert(deps: ConsoleDeps, gate: Gate): Promise<Response> {
     summary: `Revert "${subject}"\n\nRestores the files changed by Agent Console proposal ${last.proposal.id} (commit ${last.state.commit_sha}).`,
     files: files.map((f) => ({ path: f.path, action: f.action, content: f.content })),
     agent: last.proposal.agent, modelId: last.proposal.model_id,
-    source: { kind: 'chat', id: `revert-${last.proposal.id}` }, userId: gate.userId,
+    source: { kind: 'revert', id: last.proposal.id }, userId: gate.userId,
     reverts: { proposal_id: last.proposal.id, commit_sha: last.state.commit_sha },
   }, github, deps.now());
   if (!prepared.ok) throw new ConsoleError(409, 'invalid_transition', { details: prepared.errors });

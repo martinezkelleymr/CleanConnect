@@ -58,7 +58,10 @@ const scrypt = (pw: string, salt: Buffer, len: number, opts: ScryptOptions) =>
   new Promise<Buffer>((resolve, reject) => scryptCb(pw, salt, len, opts, (err, key) => (err ? reject(err) : resolve(key))));
 
 const DEFAULT_PARAMS = { N: 2 ** 17, r: 8, p: 1 };
-const maxmem = (N: number, r: number) => 128 * N * r * 2;
+/** CL-17 (Argus): scrypt never gets more than 256 MiB, whatever the env hash says. */
+export const MAX_SCRYPT_MEM = 256 * 1024 * 1024;
+const needsMem = (N: number, r: number) => 128 * N * r;
+const maxmem = (_N: number, _r: number) => MAX_SCRYPT_MEM;
 
 /** Run once offline; store the result in CONSOLE_PASSWORD_HASH (Functions scope, Production only). */
 export async function hashPassword(password: string, salt: Buffer = randomBytes(16), params = DEFAULT_PARAMS): Promise<string> {
@@ -78,6 +81,7 @@ export async function verifyPassword(password: unknown, stored: string | undefin
   const isPow2 = Number.isSafeInteger(N) && N > 1 && (N & (N - 1)) === 0;
   if (!isPow2 || N < 2 ** 14 || N > 2 ** 20 || !Number.isSafeInteger(r) || r < 8 || r > 16
       || !Number.isSafeInteger(p) || p < 1 || p > 4) return false;
+  if (needsMem(N, r) >= MAX_SCRYPT_MEM) return false; // CL-17: fail closed above the memory cap
   const salt = Buffer.from(parts[4] ?? '', 'base64');
   const expected = Buffer.from(parts[5] ?? '', 'base64');
   if (salt.length < 16 || expected.length !== 32) return false;
@@ -117,10 +121,11 @@ export function issueSession(secret: string, token: TokenFacts, now = Date.now()
 
 /**
  * Verifies the cookie on a console request (every action except login). On success returns the session and a
- * re-signed cookie with a new `last` (exp never moves). Checks the revoked list when a store is given.
+ * re-signed cookie with a new `last` (exp never moves). CL-10: the revoked store is required, so no caller can skip
+ * the revocation check.
  */
 export async function readSession(cookieHeader: string | null | undefined, secret: string, token: TokenFacts,
-  opts: { now?: number; revoked?: BlobStore } = {}): Promise<ReadResult> {
+  opts: { now?: number; revoked: BlobStore }): Promise<ReadResult> {
   requireSecret(secret);
   const now = opts.now ?? Date.now();
   const m = new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([\\w-]+)\\.([\\w-]+)`).exec(cookieHeader ?? '');
@@ -136,7 +141,8 @@ export async function readSession(cookieHeader: string | null | undefined, secre
   if (s.aal !== 'aal2' || token.aal !== 'aal2') return { ok: false, reason: 'aal_too_low', revoke: s.sid };
   if (!sameString(s.sub, token.sub ?? '')) return { ok: false, reason: 'user_mismatch', revoke: s.sid };
   if (!sameString(s.session_id, token.session_id ?? '')) return { ok: false, reason: 'session_mismatch', revoke: s.sid };
-  if (opts.revoked && (await isRevoked(opts.revoked, s.sid))) return { ok: false, reason: 'revoked' };
+  if (!opts?.revoked) throw new Error('readSession: the revoked store is required');
+  if (await isRevoked(opts.revoked, s.sid)) return { ok: false, reason: 'revoked' };
   const session: ConsoleSession = { ...(s as ConsoleSession), last: now };
   return { ok: true, session, setCookie: serialize(session, secret, now) };
 }

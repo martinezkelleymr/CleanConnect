@@ -18,14 +18,17 @@
 // Deny globs match case-insensitively (".CLAUDE/x" and "Netlify/x" are protected on case-insensitive file systems);
 // allow globs are case-sensitive.
 
-// W2-5 (Argus, 2026-12-10): public/ is an allow-list of static file types (images, icons, fonts, the manifest, txt,
-// xml), not "everything except scripts". The script deny below stays as a second line.
-export const PUBLIC_STATIC_GLOB = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,svg,ico,woff,woff2,ttf,otf,webmanifest,txt,xml}';
+// W2-5 / CL-3 (Argus, 2026-12-10): public/ is an allow-list of static file types (raster images, icons, fonts, the
+// manifest, txt), not "everything except scripts". No .html, .htm, .xhtml, .svg or .xml: each can carry script when
+// served from our origin. The script deny below stays as a second line.
+export const PUBLIC_STATIC_GLOB = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,ttf,otf,webmanifest,txt}';
 export const ALLOW_GLOBS: readonly string[] = ['src/**', PUBLIC_STATIC_GLOB, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
 
 export const DENY_GLOBS: readonly string[] = [
   // Repo and agent files
-  '.github/**', '.claude/**', 'knowledge/**', 'CLAUDE.md', 'docs/decisions.md', 'docs/adr/**', '.env*',
+  '.github/**', '.claude/**', 'knowledge/**', 'CLAUDE.md',
+  // CL-2 (Argus): a `.claude` segment and CLAUDE*.md (CLAUDE.local.md...) at ANY depth; Claude Code loads nested ones.
+  '.claude', 'CLAUDE*.md', 'docs/decisions.md', 'docs/adr/**', '.env*',
   // Netlify and server code (this covers netlify/functions/_lib/guard.ts and these console libraries)
   'netlify.toml', 'netlify/**', '**/_headers', '**/_redirects', 'public/sw.js',
   // Console and shared code
@@ -55,6 +58,8 @@ export const DENY_GLOBS: readonly string[] = [
   'offline/**',
   // T4/PP2: app-association files tie our origin to an app.
   'public/.well-known/**',
+  // CL-3 (Argus): public/ folders that shadow the sign-in, console, offline, account and pro pages.
+  'public/auth/**', 'public/console/**', 'public/offline/**', 'public/account/**', 'public/pro/**',
   // T3/PP6: the build's secret scan gate (scripts/** is already denied above).
   'tests/secret-scan.mjs',
 ];
@@ -104,8 +109,13 @@ function globToRegExp(glob: string, flags: string, underOnly = false): RegExp {
 const ALLOW = ALLOW_GLOBS.map((g) => globToRegExp(g, '', true)); // allow: only files UNDER the directory
 const DENY = DENY_GLOBS.map((g) => globToRegExp(g, 'i'));
 
-/** Invisible and bidi characters ("Trojan Source", docs/06 X5 and T17): refused in paths, flagged in content. */
-export const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+/**
+ * Invisible and bidi characters ("Trojan Source", docs/06 X5 and T17): refused in paths, flagged in content.
+ * CL-7 (Argus): also U+2028/2029 (line and paragraph separators), U+061C (Arabic letter mark), U+2060 to U+2064, the soft
+ * hyphen U+00AD, U+180E, C0 controls other than tab and newline, DEL, and a lone carriage return (not before \n).
+ */
+// eslint-disable-next-line no-control-regex
+export const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u2028\u2029\u061C\u2060-\u2064\u00AD\u180E\x00-\x08\x0B\x0C\x0E-\x1F\x7F]|\r(?!\n)/;
 
 /** The shape checks shared by the write and the read policy. */
 function checkShape(path: unknown): PathError | null {

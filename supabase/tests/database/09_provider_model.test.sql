@@ -262,7 +262,7 @@ insert into public.pro_applications (applicant_id, legal_name, phone, service_zi
   values ('b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2', 'Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true, 'rejected', now() - interval '10 days', now() - interval '12 days');
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
-select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', 'reapply_too_soon', 'a rejected applicant cannot re-apply within 30 days');
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, 'P0001', 'reapply_too_soon', 'a rejected applicant cannot re-apply within 30 days');
 reset role;
 update public.pro_applications set reviewed_at = now() - interval '31 days' where applicant_id = 'b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2';
 set local role authenticated;
