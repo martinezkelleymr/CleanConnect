@@ -293,6 +293,10 @@ revoke all on function private.assert_active_pro(uuid) from public, anon, authen
 
 -- ------------------------------------------------------------------------- 4.6 bookings (changed) and its trigger
 alter table public.bookings add column pro_assigned_at timestamptz;     -- set only by the trigger below
+-- Set by release_job (a pro declined or released), cleared when a pro is assigned again. Lets the customer tell "a pro
+-- declined" from "any available pro" after a refresh, without saying which pro. The customer already reads it through
+-- the existing select grant and "parties read" policy; no client write grant exists.
+alter table public.bookings add column pro_declined_at timestamptz;
 create index bookings_pro_open_idx on public.bookings (pro_id, scheduled_at)
   where pro_id is not null and status in ('requested', 'accepted', 'in_progress');
 
@@ -316,6 +320,7 @@ begin
       raise exception 'pro_unavailable' using errcode = 'P0001';
     end if;
     new.pro_assigned_at := now();
+    new.pro_declined_at := null;
   end if;
   -- The lead's SQL editor carries no JWT claims: audit it here. The RPCs write their own audit rows.
   if auth.uid() is null then
@@ -487,7 +492,8 @@ begin
   v_action := case when v_status = 'requested' then 'decline_job'
                    when v_at < now() + interval '24 hours' then 'release_job_late'
                    else 'release_job' end;
-  update public.bookings set pro_id = null, status = 'requested' where id = p_booking_id;   -- the trigger clears pro_assigned_at
+  update public.bookings set pro_id = null, status = 'requested', pro_declined_at = now()
+   where id = p_booking_id;                                                                 -- the trigger clears pro_assigned_at
   insert into private.booking_events (booking_id, actor, action, from_status, to_status)
   values (p_booking_id, v_uid, v_action, v_status, 'requested');
   return 'released';

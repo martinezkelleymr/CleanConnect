@@ -2,7 +2,7 @@
 -- Roles: anon, customer (owner of the property), stranger, assigned pro, other pros, a plain user, the lead (owner role,
 -- no JWT claims). Times: a Monday is computed from now() so the file never goes stale; DST cases use fixed dates.
 begin;
-select plan(200);
+select plan(241);
 
 -- ---------------------------------------------------------------- fixtures (database owner, no service_role: D6)
 -- Fixed times as session settings, so a client-role statement can read them: next Monday 10:00 / 15:00 and Tuesday 10:00
@@ -130,7 +130,7 @@ reset role;
 
 -- 8. pro_services
 set local role anon;
-select is((select count(*) from public.pro_services), 6::bigint, 'anon sees only active pros'' services (P2''s row is hidden)');
+select is((select count(*) from public.pro_services), 7::bigint, 'anon sees only active pros'' services (P2''s row is hidden)');
 select throws_ok($$insert into public.pro_services (service) values ('standard')$$, '42501', null, 'anon cannot insert pro_services');
 reset role;
 update public.service_prices set active = false where code = 'move_out';
@@ -141,7 +141,7 @@ select throws_ok($$insert into public.pro_services (pro_id, service) values ('a2
 select throws_ok($$insert into public.pro_services (service) values ('inside_fridge')$$, '42501', null, 'an add-on code is refused');
 select throws_ok($$insert into public.pro_services (service) values ('move_out')$$, '42501', null, 'an inactive service is refused');
 select throws_ok($$update public.pro_services set service = 'deep'$$, '42501', null, 'there is no update grant');
-select is((select count(*) from public.pro_services), 2::bigint, 'a pro reads only their own rows');
+select is((select count(*) from public.pro_services where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 2::bigint, 'a pro reads their own rows (plus the public rows of active pros)');
 select lives_ok($$delete from public.pro_services where pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'$$, 'deleting another pro''s row is not an error (0 rows)');
 select lives_ok($$delete from public.pro_services where service = 'deep'$$, 'a pro removes their own row');
 reset role;
@@ -159,7 +159,7 @@ set local role authenticated;
 set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
 select lives_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 480, 600)$$, 'a pro adds an own window');
 select lives_ok($$update public.pro_availability set end_min = 660 where weekday = 2$$, 'a pro edits an own window');
-select throws_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 600, 500)$$, '23514', null, 'end before start is refused');
+select throws_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (3, 600, 500)$$, '23514', null, 'end before start is refused');
 select throws_ok($$insert into public.pro_availability (pro_id, weekday, start_min, end_min) values ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 3, 480, 600)$$, '42501', null, 'a pro cannot write another pro_id');
 select lives_ok($$do $t$ declare d text; begin
     begin insert into public.pro_availability (weekday, start_min, end_min) values (2, 600, 700);
@@ -167,7 +167,8 @@ select lives_ok($$do $t$ declare d text; begin
     exception when sqlstate '22023' then
       get stacked diagnostics d = pg_exception_detail;
       if d is distinct from 'availability_overlap' then raise exception 'wrong detail %', d; end if;
-    end; end $t$$, 'an overlapping window on the same weekday gives invalid_input / availability_overlap');
+    end; end $t$
+$$, 'an overlapping window on the same weekday gives invalid_input / availability_overlap');
 select lives_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 660, 700)$$, 'a window that only touches the end is fine');
 select lives_ok($$delete from public.pro_availability where weekday = 2$$, 'a pro removes their own windows');
 reset role;
@@ -185,11 +186,11 @@ set local role authenticated;
 set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
 select throws_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 480, 600)$$, '42501', null, 'a plain user cannot add availability');
 reset role;
--- 21 windows for P6, then the 22nd is refused
+-- 21 windows for P6 (the fixture Monday window plus 20), then the 22nd is refused
 insert into public.pro_availability (pro_id, weekday, start_min, end_min)
-  select 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', d, k * 400, k * 400 + 300 from generate_series(1, 7) d, generate_series(0, 2) k where not (d = 1 and k = 1);
-select is((select count(*) from public.pro_availability where pro_id = 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'), 20::bigint, 'P6 holds 20 windows (the fixture Monday window plus 19)');
-insert into public.pro_availability (pro_id, weekday, start_min, end_min) values ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 1, 1300, 1400);
+  select 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', d, k * 400, k * 400 + 300 from generate_series(2, 7) d, generate_series(0, 2) k;
+insert into public.pro_availability (pro_id, weekday, start_min, end_min) values ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 1, 0, 300), ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 1, 1100, 1200);
+select is((select count(*) from public.pro_availability where pro_id = 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'), 21::bigint, 'P6 holds 21 windows');
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7","role":"authenticated"}';
 select lives_ok($$do $t$ declare d text; begin
@@ -198,7 +199,8 @@ select lives_ok($$do $t$ declare d text; begin
     exception when sqlstate '22023' then
       get stacked diagnostics d = pg_exception_detail;
       if d is distinct from 'availability_limit' then raise exception 'wrong detail %', d; end if;
-    end; end $t$$, 'a 22nd window gives invalid_input / availability_limit');
+    end; end $t$
+$$, 'a 22nd window gives invalid_input / availability_limit');
 reset role;
 
 -- 10. pro_applications
@@ -256,8 +258,8 @@ select throws_ok($$insert into public.pro_applications (legal_name, phone, servi
   values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true, '{xx}')$$, '23514', null, 'an unknown language is refused');
 reset role;
 -- re-apply wait (30 days, from private.provider_rules())
-insert into public.pro_applications (applicant_id, legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack, status, reviewed_at)
-  values ('b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2', 'Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true, 'rejected', now() - interval '10 days');
+insert into public.pro_applications (applicant_id, legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack, status, reviewed_at, created_at)
+  values ('b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2', 'Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true, 'rejected', now() - interval '10 days', now() - interval '12 days');
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
 select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', 'reapply_too_soon', 'a rejected applicant cannot re-apply within 30 days');
@@ -267,6 +269,7 @@ set local role authenticated;
 set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
 select lives_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, 'after 31 days the applicant can re-apply');
 select is((select count(*) from public.pro_applications), 2::bigint, 'the old rejected row and the new one are both visible to the applicant');
+select is((select count(*) from public.pro_applications where status = 'rejected' and reviewed_at is not null), 1::bigint, 'the applicant reads reviewed_at of their own application (reapply date)');
 reset role;
 
 -- 11. B10: the signup trigger reads display_name, then full_name, then name; never a role
@@ -324,7 +327,7 @@ reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
 select results_eq($$select pro_id from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz) order by public_name$$,
-  $$values ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid), ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'::uuid)$$, 'C gets P1 and P1b only (not P2 to P7 and not the owner-blocked)');
+  $$values ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid), ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'::uuid), ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'::uuid), ('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'::uuid)$$, 'C gets exactly the four eligible pros (P1, P1b, P6, P7), never P2 (inactive), P3 (zip), P4 (service) or P5 (paused)');
 select results_eq($$select public_name, rating, reviews_count, jobs_completed, languages, years_experience from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamp::timestamptz) order by public_name limit 1$$,
   $$values ('Ana R.'::text, 4.90::numeric, 5, 40, '{en,es}'::text[], 5::smallint)$$, 'the listed fields are the public ones');
 select is((select array_agg(a order by o) from (select a, o from pg_proc p, unnest(p.proargnames, p.proargmodes) with ordinality as u(a, m, o)
@@ -347,6 +350,14 @@ select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-
 reset role;
 set local role anon;
 select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, '42501', null, 'anon cannot execute list_available_pros');
+reset role;
+
+-- /book/ saves the property first, then lists pros for it: a property created by the caller a moment ago works.
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select lives_ok($$insert into public.properties (id, kind, address_line, zip, beds, baths) values ('e9000000-0000-0000-0000-0000000000e9', 'home', '9 New St', '33101', 2, 1)$$, 'C saves a new property');
+select results_eq($$select pro_id from public.list_available_pros('e9000000-0000-0000-0000-0000000000e9', 'standard', current_setting('t.m10')::timestamptz) order by public_name$$,
+  $$values ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid), ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'::uuid), ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'::uuid), ('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'::uuid)$$, 'list_available_pros works for a just-created property owned by the caller');
 reset role;
 
 -- ================================================================ assign_pro
@@ -376,8 +387,9 @@ select lives_ok($$do $t$ declare d text; begin
     begin perform public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'); raise exception 'no error';
     exception when sqlstate 'P0001' then
       get stacked diagnostics d = pg_exception_detail;
-      if d is not null then raise exception 'detail leaked: %', d; end if;
-    end; end $t$$, 'the refusal carries no detail');
+      if coalesce(d, '') <> '' then raise exception 'detail leaked: %', d; end if;
+    end; end $t$
+$$, 'the refusal carries no detail');
 reset role;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7","role":"authenticated"}';
@@ -569,6 +581,14 @@ select is((select string_agg(action, ',' order by booking_id) from private.booki
   'decline_job,release_job,release_job_late', 'release_job: decline_job, release_job and release_job_late audit rows (3 days out and 10 h out)');
 select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-000000000023', 'f0000000-0000-0000-0000-000000000024', 'f0000000-0000-0000-0000-000000000025') and pro_id is null and status = 'requested' and pro_assigned_at is null), 3::bigint,
   'release_job: each is unassigned and requested again, pro_assigned_at cleared');
+select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-000000000023', 'f0000000-0000-0000-0000-000000000024', 'f0000000-0000-0000-0000-000000000025') and pro_declined_at is not null), 3::bigint,
+  'release_job: pro_declined_at is set on a decline and on both releases');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-000000000023', 'f0000000-0000-0000-0000-000000000024', 'f0000000-0000-0000-0000-000000000025') and pro_declined_at is not null and pro_id is null), 3::bigint,
+  'the customer reads pro_declined_at on their own bookings (and no pro id says who declined)');
+reset role;
+select is((select pro_declined_at from public.bookings where id = 'f0000000-0000-0000-0000-000000000002'), null, 'a booking nobody declined ("any available pro") has pro_declined_at null');
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
 select throws_ok($$select public.release_job('f0000000-0000-0000-0000-000000000026')$$, 'P0002', 'not_found', 'release_job: a stranger pro gets not_found');
@@ -583,6 +603,17 @@ select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-00000000002
 reset role;
 select set_config('request.jwt.claims', '', true);
 select lives_ok($$update public.bookings set pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2' where id = 'f0000000-0000-0000-0000-000000000023'$$, 'but the lead can assign them again');
+select is((select pro_declined_at from public.bookings where id = 'f0000000-0000-0000-0000-000000000023'), null, 'assigning a pro (here the lead) clears pro_declined_at');
+update public.bookings set pro_declined_at = now() where id = 'f0000000-0000-0000-0000-000000000002';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'), 'assigned', 'the customer picks another pro after a decline');
+reset role;
+select is((select pro_declined_at from public.bookings where id = 'f0000000-0000-0000-0000-000000000002'), null, 'assign_pro clears pro_declined_at');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select throws_ok($$update public.bookings set pro_declined_at = null$$, '42501', null, 'no client can write pro_declined_at');
+reset role;
 
 -- ================================================================ my_pro_status
 set local role authenticated;
