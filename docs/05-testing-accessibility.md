@@ -160,6 +160,7 @@ A small Vitest or node script (`tests/docs-sync/`) that fails on drift:
 
 - VoiceOver on iPhone: sign up, log in, forgot, reset, log out, the 403 view; announcements for errors and the resend countdown.
 - TalkBack on a mid-range Android: the same flows; Samsung Internet smoke test.
+- Break-glass reset on the preview project (§3.15, F19); required before console go-live.
 - Cloudflare Turnstile on real devices: it loads under the CSP, passes in EN and ES, and does not block assistive technology (3.3.8).
 - iOS Mail one-time-code autofill into the sign-up code field (10 digits), and the authenticator app (or iCloud Keychain) filling the 6-digit authenticator field on iPhone and Android; scan the QR, enter the key by hand, and set the phone clock 2 minutes off to see the clock hint (3.10).
 - VoiceOver and TalkBack on 4.11 and 4.12: the QR alt text, the manual key read aloud, "Key copied.", the error announced once.
@@ -169,6 +170,8 @@ A small Vitest or node script (`tests/docs-sync/`) that fails on drift:
 - Password managers fill sign-up and log-in; paste is allowed.
 
 ### 3.8 Known gaps and not yet testable
+
+- Round 3 (06 §14.1): constant-time comparison inside the RPC is covered only by review and a body-reading test of the double-HMAC step; Stripe's real behaviour on cancel and capture is not testable in CI; that the Vault secret stays out of Supabase's own logs is covered only by Argus's review.
 
 - Real pgTAP is not installed in this sandbox; the plain-SQL harness stands in until `supabase test db` runs in CI.
 - Google's consent screen and Auth's real rate limits can only be checked by hand.
@@ -340,6 +343,25 @@ Open for Linus: the daily token budget (1,000,000) can exhaust $50 in 3 to 13 da
 
 Not testable in CI, so reported as gaps: that the comparison is constant-time in effect (a review item for Argus; the double-HMAC technique is checked by reading the function body in a test that looks for the double-HMAC step), and real delivery from Stripe. Manual, once, Stripe **test mode** on the preview project: quote, book, hold, see `payment_secured_at` set, resend the same event from the Dashboard and see `duplicate`.
 
+**Round 3 additions (Argus S11 and S6, 06 §14.1). New id prefixes avoid clashes with S1–S16 and X1–X13.**
+
+| Id | Suite | Test |
+|---|---|---|
+| W1 | Vitest (source scan, fails the build) | Only `netlify/functions/_lib/stripe-writes.ts` mentions `STRIPE_SECRET_KEY`, `paymentIntents.cancel`, `paymentIntents.capture` or `refunds.create`; the webhook routes and core never import it. A planted violation in a scratch copy must fail the scan |
+| W2–W6 | Vitest, Stripe mocked | One test per write path: the `bookings-create` stale-row sweep, `bookings-cancel` on `requested`, `release_hold`, the `complete_job` capture, the `cancel_booking` late-fee capture. Variants: another booking's `metadata.booking_id`, `eur`, a different amount; for captures also `capture_cents` null, 0 or above `amount_capturable`. Expect `409 payment_mismatch`, **zero** Stripe write calls, one `stripe_write_mismatch` alert (booking id, action, route, check name; never the other intent's id); no detail in the body. The sweep instead skips the id with the alert and still creates the new booking |
+| W7 | Vitest | Retrieve fails (5xx, timeout, 429) → `503 payment_unavailable`, no write; a 404 is a failed check (409) |
+| W8 | Vitest + `tsc` type-test | Retrieve uses `STRIPE_RESTRICTED_KEY`, the write uses `STRIPE_SECRET_KEY`, only after every check, with its idempotency key; a write function given a plain object instead of a `VerifiedIntent` fails to compile (`@ts-expect-error`) |
+| A1 | pgTAP, as `authenticated`, known test Vault secret | `attach_payment`: no or wrong proof → `CS401`; `ts` 61 s old or ahead → `CS408` (59 s passes); a proof for booking A used on B → `CS401`; a proof for another user → `CS401`; another customer's booking → `not_found`; a second different id → `payment_already_attached`; the same id twice is a no-op; a booking not `requested` or over 30 minutes old is refused; bad id formats refused before the HMAC; `anon` → `42501`; not on the `anon` exception list |
+| A2 | Vitest on `bookings-create` | The browser body never carries an intent id (ignored or rejected); the client secret is returned only after `attach_payment` succeeds; a failed attach cancels the intent from this request (idempotency key `booking-<id>-release`) and answers `503 payment_unavailable`; if that cancel fails too, an alert is raised |
+| V1 | Vitest + pgTAP, shared `tests/fixtures/stripe-vector.json` | Both canonical strings (`cc-stripe-v1`, `cc-attach-v1`) give the stored HMAC in TypeScript and SQL, with the key as the 32 **decoded** bytes. The "must NOT match" value (hex text used as key) is produced by neither side. A secret not matching `^[0-9a-f]{64}$` (uppercase, 63/65 chars, `zz`) throws `stripe_config_invalid` in TypeScript and raises `CS401` (never `CS422`) in SQL. `MAX_PAYMENT_CENTS` equals the fixture number |
+| M1 | Vitest | `stripeMode()`: `rk_live_` → live, `rk_test_` → test; throws on `sk_live_`, `sk_test_`, `whsec_`, typos, empty or missing, and on a live key outside the Production context; never defaults. On a throw both webhook routes and the write helper answer `500 misconfigured`, raise `stripe_config_invalid`, read no body and make no Stripe or RPC call |
+| K1 | pgTAP | `anon` and `authenticated` cannot read `vault.secrets` or `vault.decrypted_secrets`, and cannot select, insert, update or delete `public.stripe_events` (`has_table_privilege` loop, extends X7) |
+| K2 | pgTAP + Vitest | Every error path of `apply_stripe_event` and `attach_payment` (`CS401`, `CS408`, `CS409`, `CS422`, mismatches): `message`, `detail`, `hint`, `context` never contain the test secret, the computed or given HMAC, or the canonical string. Function logs, responses and alert entries never contain the secret, `sig`, or `sk_`/`rk_` values (extends S14) |
+| K3 | pgTAP | `apply_stripe_event` and `attach_payment` are `volatile` (POST only; a GET is refused, so arguments never sit in a URL); a catalog test fails if any other function taking `p_sig` is not volatile |
+| K4 | pgTAP | `max_payment_cents()`: execute revoked, `anon` and `authenticated` get `42501`; `create_booking` and `apply_stripe_event` still work; not on the 06 §13 exception list |
+
+X5 asserts `rejected_mismatch` for a well-formed non-`usd` currency (final in ADR 0002); a malformed currency is `CS422`.
+
 ### 3.14 Release gates (auth-requirements §10, D10)
 
 These are **launch** gates, not per-push checks. They run in a separate `release-gates` workflow (and by hand), are **red until the evidence exists**, and are never skipped or loosened to turn them green. Tessa's go/no-go lists each one as met or not met.
@@ -355,6 +377,19 @@ These are **launch** gates, not per-push checks. They run in a separate `release
 | **RG7 Secrets and settings** | `dist/` and the repo clean of value shapes and the bare `SUPABASE_SECRET_KEY` outside the allow-list (3.4); `netlify env:list` has no Supabase secret key and no console variable in the Deploy Preview context | CI scan plus the lead's `netlify env:list` output in the release notes |
 
 Evidence goes in the release notes with a date and the person who checked it. A gate that cannot be tested by a machine is a named person and a dated entry, never a silent pass.
+
+### 3.15 Manual: break-glass reset on the preview project (F19; console go-live gate)
+
+Runs on the **preview** Supabase project with a throwaway `super_admin` test user, never production. It follows 06 §16 item 4, part (b), "Lost authenticator: the break-glass path".
+1. Precondition: the test user is `super_admin` with a verified TOTP factor and an open console session.
+2. **Demote first** (`role = 'user'`). The next console request returns `403 forbidden`; `private.role_changes` shows the demote.
+3. Remove the factors. 4. Delete the user's sessions; the old token is refused, so no `aal2` token outlives the reset.
+5. Open enrollment. 6. Enroll two authenticators. 7. Check at least 2 verified factors.
+8. Re-grant `super_admin` with the factor-checked SQL; with no verified factor the same SQL updates 0 rows.
+9. Lock enrollment again (verify only); a new enrollment attempt is refused.
+10. Sign in and reach the console through the TOTP step.
+
+During the window a password-only login gets `forbidden` and never reaches the console. Evidence: a dated entry with who ran it and the `role_changes` rows, in the go/no-go report. Reported "not met" until run; never skipped.
 
 ## 4. Definition of done (for every feature an agent builds)
 
