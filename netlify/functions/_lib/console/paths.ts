@@ -18,7 +18,10 @@
 // Deny globs match case-insensitively (".CLAUDE/x" and "Netlify/x" are protected on case-insensitive file systems);
 // allow globs are case-sensitive.
 
-export const ALLOW_GLOBS: readonly string[] = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+// W2-5 (Argus, 2026-12-10): public/ is an allow-list of static file types (images, icons, fonts, the manifest, txt,
+// xml), not "everything except scripts". The script deny below stays as a second line.
+export const PUBLIC_STATIC_GLOB = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,svg,ico,woff,woff2,ttf,otf,webmanifest,txt,xml}';
+export const ALLOW_GLOBS: readonly string[] = ['src/**', PUBLIC_STATIC_GLOB, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
 
 export const DENY_GLOBS: readonly string[] = [
   // Repo and agent files
@@ -44,6 +47,8 @@ export const DENY_GLOBS: readonly string[] = [
   'auth/**', 'console/**',
   'src/main.ts', 'src/i18n/*.ts', 'src/pages/_ui.ts', 'src/pages/shell.ts',
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
+  // W2-3 (Argus, 2026-12-10): the account page controller is a sign-in page entry too (MFA, sign-out everywhere).
+  'src/pages/account.ts',
   // T2/PP2/PP3: no script under public/ (served from the root: a root-scope service worker) and the worker source.
   'public/**/*.{js,mjs,cjs}', 'src/pwa/**',
   // Piper, 2026-12-10: the offline fallback page folder (served by the service worker).

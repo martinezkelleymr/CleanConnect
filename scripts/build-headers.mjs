@@ -59,7 +59,7 @@ const csp = [
   `worker-src 'self'`,
   `object-src 'none'`,
   `base-uri 'self'`,
-  `form-action 'self'`,
+  `form-action 'none'`, // W2-7: no page submits a form natively (Piper adds method="post" only where a form exists)
   `frame-ancestors 'none'`,
   `frame-src 'none'`,
 ].join('; ');
@@ -68,9 +68,30 @@ const csp = [
 // created, and `require-trusted-types-for 'script'` makes any HTML sink (innerHTML, insertAdjacentHTML ...) throw in
 // Chromium. Linus's console UI therefore uses only textContent and DOM APIs.
 // frame-ancestors 'none' is already in the base policy, so it is not repeated.
-const consoleCsp = [csp, `require-trusted-types-for 'script'`, `trusted-types 'none'`].join('; ');
+// W2-4: the full console policy (Argus, docs/06). Written out in full, not derived from the site policy, so a site
+// change cannot loosen the console. check-module-graph checks every directive. connect-src names only the https
+// origin, as specified; a realtime wss: origin for the console would need its own decision.
+const consoleConnect = supabaseOrigin ? `'self' ${supabaseOrigin}` : `'self'`;
+const consoleCsp = [
+  `default-src 'self'`,
+  `script-src 'self'`,
+  `style-src 'self'`,
+  `img-src 'self' data:`,
+  `font-src 'self'`,
+  `connect-src ${consoleConnect}`,
+  `manifest-src 'self'`,
+  `worker-src 'none'`,
+  `frame-src 'none'`,
+  `object-src 'none'`,
+  `base-uri 'none'`,
+  `form-action 'none'`,
+  `frame-ancestors 'none'`,
+  `require-trusted-types-for 'script'`,
+  `trusted-types 'none'`,
+].join('; ');
 
 // Only Content-Security-Policy lives here. Every other header is in netlify.toml, so no header name is set twice.
+// Cross-Origin-Opener-Policy (W2-2) is in netlify.toml on /console/* and /auth/* only.
 const out = `/*\n  Content-Security-Policy: ${csp}\n\n/console/*\n  Content-Security-Policy: ${consoleCsp}\n`;
 writeFileSync(join(dist, '_headers'), out, 'utf8');
 console.log(`build-headers: wrote dist/_headers (connect-src ${supabaseOrigin ? 'one Supabase host' : "'self' only"})`);

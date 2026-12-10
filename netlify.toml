@@ -52,6 +52,8 @@
   for = "/auth/*"
   [headers.values]
     Cache-Control = "no-store"
+    # W2-2: same-origin isolation for the sign-in pages (Argus). Only /auth/* and /console/* carry COOP, never /*.
+    Cross-Origin-Opener-Policy = "same-origin"
 
 [[headers]]
   for = "/account/*"
@@ -101,3 +103,5 @@
   [headers.values]
     X-Robots-Tag = "noindex, nofollow"
     Cache-Control = "no-store"
+    # W2-2: same-origin isolation for the console (Argus).
+    Cross-Origin-Opener-Policy = "same-origin"

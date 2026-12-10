@@ -226,6 +226,23 @@ export class GitHubClient implements RepoReader {
     return { sha: json.sha, size, text };
   }
 
+  /**
+   * One directory on `ref` for the list_files tool (the same GET contents endpoint as getFile; row G2 is unchanged).
+   * Returns null when the path does not exist or is a file. At most `limit` entries, as "path" or "path/" for dirs.
+   */
+  async listDir(path: string, ref: string, limit = 300): Promise<string[] | null> {
+    if (!SHA.test(ref)) throw new ConsoleError(400, 'invalid_input');
+    if (/[?#]/.test(path) || path.startsWith('/') || path.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+      throw new ConsoleError(400, 'invalid_input');
+    }
+    const { status, json } = await this.request('GET', `/contents/${encodePathForUrl(path)}?ref=${ref}`, undefined, { allow404: true });
+    if (status === 404 || !Array.isArray(json)) return null;
+    return json
+      .filter((e) => typeof e.path === 'string' && (e.type === 'file' || e.type === 'dir'))
+      .slice(0, limit)
+      .map((e) => (e.type === 'dir' ? `${e.path as string}/` : (e.path as string)));
+  }
+
   /** Looks for this proposal's trailer on main's first-parent chain (row C7: a retry after a lost response). */
   async findCommitForProposal(proposalId: string, headSha?: string, depth = 15): Promise<string | null> {
     let sha: string | undefined = headSha ?? (await this.getHeadSha());

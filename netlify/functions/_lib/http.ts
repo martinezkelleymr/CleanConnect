@@ -12,13 +12,18 @@
 const CODE_PATTERN = /^[a-z][a-z_]{1,39}$/;
 const REQUEST_ID_HEADER = 'x-request-id';
 
+/** Extra body fields that are our own safe values (e.g. the console's commit_sha). Never upstream text. */
+export type SafeData = Readonly<Record<string, string | number | boolean | null>>;
+
 /** An error that maps to one HTTP response. The message is the code only, never upstream text. */
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
   readonly headers: Readonly<Record<string, string>>;
+  /** Optional safe fields added next to `error` in the body (docs/03 §4: commit_sha, commit_url, status). */
+  readonly data: SafeData | undefined;
 
-  constructor(status: number, code: string, headers: Record<string, string> = {}) {
+  constructor(status: number, code: string, headers: Record<string, string> = {}, data?: Record<string, string | number | boolean | null>) {
     if (!Number.isInteger(status) || status < 400 || status > 599) {
       throw new TypeError('HttpError: status must be a 4xx or 5xx integer');
     }
@@ -30,6 +35,7 @@ export class HttpError extends Error {
     this.status = status;
     this.code = code;
     this.headers = Object.freeze({ ...headers });
+    this.data = data ? Object.freeze({ ...data }) : undefined;
   }
 }
 
@@ -90,6 +96,10 @@ export function errorResponse(
  */
 export function toResponse(err: unknown, requestId: string = newRequestId()): Response {
   if (err instanceof HttpError) {
+    if (err.data) {
+      // `error` is written last so a data field can never replace the code.
+      return jsonResponse({ ...err.data, error: err.code }, { status: err.status, headers: err.headers, requestId });
+    }
     return errorResponse(err.status, err.code, { headers: err.headers, requestId });
   }
   const kind = err instanceof Error ? err.name : typeof err;

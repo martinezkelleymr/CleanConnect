@@ -48,9 +48,31 @@ const defines = {
   __VAPID_PUBLIC_KEY__: browserValue('VAPID_PUBLIC_KEY'),
 };
 
+// W2-4 (Argus): console/index.html carries a meta CSP equal to the /console/* header policy minus frame-ancestors.
+// Its connect-src names the one Supabase origin of this build, the same value scripts/build-headers.mjs derives from
+// SUPABASE_URL. The page holds the token __CC_SUPABASE_ORIGIN__; it becomes " https://<ref>.supabase.co", or nothing
+// when SUPABASE_URL is unset or not a bare https origin (connect-src stays 'self', as in the header).
+const SUPABASE_ORIGIN_TOKEN = /\s*__CC_SUPABASE_ORIGIN__/g;
+function supabaseOriginForCsp(): string {
+  const raw = (process.env.SUPABASE_URL ?? '').trim();
+  if (!raw) return '';
+  let url: URL;
+  try { url = new URL(raw); } catch { return ''; }
+  const bare = url.protocol === 'https:' && !url.username && !url.password && !url.port && (url.pathname === '/' || url.pathname === '')
+    && !url.search && !url.hash;
+  const host = url.hostname;
+  if (!bare || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || host === 'supabase.co') return '';
+  return ` https://${host}`;
+}
+const consoleCspPlugin = {
+  name: 'cc-console-csp-origin',
+  transformIndexHtml: (html: string) => html.replace(SUPABASE_ORIGIN_TOKEN, supabaseOriginForCsp()),
+};
+
 export default defineConfig({
   root,
   define: defines,
+  plugins: [consoleCspPlugin],
   // No env-prefixed values reach import.meta.env: the sentinel prefix matches nothing and no .env file is read (docs/06 §18 B1).
   envPrefix: '__CC_NO_CLIENT_ENV__',
   envDir: false,

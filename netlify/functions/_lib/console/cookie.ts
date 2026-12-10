@@ -171,3 +171,21 @@ export function checkCsrf(req: Request, siteOrigin: string, secret: string, sid:
   const header = req.headers.get('x-console-csrf');
   return header !== null && sameString(header, csrfToken(secret, sid));
 }
+
+/**
+ * W2-2(c) (Argus, 2026-12-10): every console route after login needs X-Console-CSRF, GET included. The token is
+ * returned only by the password login and lives in page memory, so a page that never saw the login answer (another
+ * tab, an opener, a cross-site request carrying the cookie) cannot use the console.
+ * - Every method: `Sec-Fetch-Site`, when present, must be `same-origin`, and X-Console-CSRF must match this sid.
+ * - Unsafe methods also need `Origin` equal to the site (browsers omit Origin on a same-origin GET, so GET does not).
+ */
+export function checkConsoleCsrf(req: Request, siteOrigin: string, secret: string, sid: string): boolean {
+  const fetchSite = req.headers.get('sec-fetch-site');
+  if (fetchSite !== null && fetchSite !== 'same-origin') return false;
+  if (!['GET', 'HEAD'].includes(req.method)) {
+    const origin = req.headers.get('origin');
+    if (!origin || !siteOrigin || !sameString(origin, siteOrigin)) return false;
+  }
+  const header = req.headers.get('x-console-csrf');
+  return header !== null && sameString(header, csrfToken(secret, sid));
+}

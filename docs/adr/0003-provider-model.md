@@ -6,6 +6,7 @@
 - **Inputs:** [marketplace-providers.md](../specs/marketplace-providers.md) (Marco), [booking-expiry.md](../specs/booking-expiry.md) (Penny, draft D11), [06-security.md](../06-security.md) §13 and §19 (Argus: T5, T6, T7, R1 to R12, U1 to U8, E1 to E6, B8, B10), [03-architecture.md](../03-architecture.md) §2 and §5.3, migrations `20261210100000` to `20261210100200`, the pgTAP files `01` to `06`.
 - **Depends on:** D11 and its migration (`private.feature_flags`, `public.payments_enabled()`, Penny's `accept_job`). Argus's gate 19.5 already says assignment does not ship before D11 is decided. If the lead rejects D11, §5.3 and §5.4 lose their payout and payment rules (no payment exists yet anyway), and these rules come back in phase 5.
 - **Reviewers needed:** Argus (sign-off: T6, R5 to R9, U1), Marco (product), Penny (payments fit), Rowan (SQL), Tessa (tests).
+- **Built as:** `supabase/migrations/20261210100400_provider_model.sql` (Rowan), reviewed against this ADR on 2026-12-10 (Wave 4). Accepted deviations, findings, the error-word map and the down path are in §12. The status stays **Proposed** until the lead approves.
 
 ## 1. Context
 
@@ -89,7 +90,7 @@ New column `bookings.pro_assigned_at` (set by the trigger) gives "waiting since"
 
 ## 4. Data model (one additive migration)
 
-**File:** `supabase/migrations/<timestamp after D11's payments_flag>_provider_model.sql`. Never an edit of an applied migration. Everything below is additive, except one **column-grant revoke** (`hourly_floor_cents` loses its public select) and the `create or replace` of four functions with **unchanged signatures**.
+**File:** `supabase/migrations/<timestamp after D11's payments_flag>_provider_model.sql`. Never an edit of an applied migration. Everything below is additive, except one **column-grant revoke** (`hourly_floor_cents` loses its public select) and the `create or replace` of three functions with **unchanged signatures** (`handle_new_user`, `accept_job`, `start_job`). The tested down path is §12.4.
 
 Roles used below: **anon** = signed out. **customer** = any `authenticated` caller acting on their own properties and bookings (any role, pros included). **pro** = `authenticated` with `profiles.role = 'pro'`, acting on their own rows. **super_admin** gets **no extra grant, policy or RPC** in the database; `super_admin` is a console role. **The lead** acts as the database owner in the dashboard SQL editor, which is not an API role.
 
@@ -234,12 +235,12 @@ create policy "pro_applications: read own" on public.pro_applications for select
   using (applicant_id = (select auth.uid()));
 create policy "pro_applications: a user applies" on public.pro_applications for insert to authenticated
   with check (applicant_id = (select auth.uid())
-    and exists (select 1 from public.profiles pr where pr.id = (select auth.uid()) and pr.role = 'user')
-    and not exists (select 1 from public.pro_applications a where a.applicant_id = (select auth.uid())
-                    and a.status = 'rejected' and a.reviewed_at > now() - interval '30 days'));   -- [A] Marco
+    and exists (select 1 from public.profiles pr where pr.id = (select auth.uid()) and pr.role = 'user'));
+    -- the 30-day re-apply wait is a trigger (below), not a clause here
 create policy "pro_applications: withdraw own submitted" on public.pro_applications for delete to authenticated
   using (applicant_id = (select auth.uid()) and status = 'submitted');
 ```
+- **Re-apply wait (accepted deviation, §12.1):** a trigger, `private.check_pro_application()` (trigger-only, `security definer`, `set search_path = ''`), `before insert on public.pro_applications`, refuses an applicant with a `rejected` row reviewed less than `provider_rules().reapply_days` (30) days ago: `reapply_too_soon` (`42501`). A policy clause could not read the number from `private`, and the trigger gives the client a word it can show ("You can apply again on {date}") instead of a bare RLS refusal.
 - There is no update grant at all, so `status`, `reviewed_at` and `applicant_id` cannot be set by a client.
 - The form collects no SSN, date of birth, ID image, bank details or home address (R4). The phone is personal data: it is never copied to `pros`, never public and never returned to a customer.
 - Element formats of `service_zips` and `services` are not checked here. The lead copies them into `pros` and `pro_services`, where the zip trigger and the foreign key check them.
@@ -254,10 +255,12 @@ create policy "pro_applications: withdraw own submitted" on public.pro_applicati
 
 ```sql
 alter table public.bookings add column pro_assigned_at timestamptz;   -- set only by the trigger below
+alter table public.bookings add column pro_declined_at timestamptz;   -- set by release_job, cleared by the trigger on assign (§12.1)
 create index bookings_pro_open_idx on public.bookings (pro_id, scheduled_at)
   where pro_id is not null and status in ('requested', 'accepted', 'in_progress');
 ```
-- Grants and policies are unchanged: select for the parties, no client write.
+- Grants and policies are unchanged: select for the parties, no client write. The customer reads both new columns through the existing grant.
+- `pro_declined_at` (accepted addition, §12.1): `release_job` sets it to `now()` in the same update that clears `pro_id`; the trigger clears it whenever a pro is assigned (by `assign_pro` or the lead). It lets `/bookings/` tell "your pro can't make it, choose another" from "any available pro" after a refresh, without saying which pro. A lead unassign does not set it.
 - **Trigger** `private.check_booking_pro()` (trigger-only, `security definer`, `set search_path = ''`): `before update of pro_id on public.bookings`. It runs only on update, because no path inserts a booking with a pro and the existing test fixtures insert rows with `pro_id` set as the owner. It runs for every writer, the definer RPCs and the lead's SQL alike. In order:
   1. If `new.pro_id is not distinct from old.pro_id`: return `new`.
   2. **Unassign** (`new.pro_id is null`): requires `old.status in ('requested','accepted')` and `new.status = 'requested'`, else `invalid_transition` (`55000`). Sets `new.pro_assigned_at := null`.
@@ -275,7 +278,7 @@ The role is still never read from metadata. Re-run `revoke all ... from public, 
 
 ## 5. RPCs
 
-All of these are in `public`, use `set search_path = ''` and schema-qualified names, and follow 06 §13. Each does `revoke all on function ... from public, anon, authenticated`. Every `security definer` function below is then granted `execute` to `authenticated` only. **The named `anon` list does not grow** (`keepalive`, `quote_price`; `apply_stripe_event` in phase 5) (R10, U3). Error words are the existing set (`not_authenticated` 28000, `forbidden` 42501, `not_found` P0002, `invalid_input` 22023, `invalid_transition` 55000, `payment_required` from D11) plus two new ones: **`pro_unavailable`** (P0001, HTTP 409) and **`outside_job_window`** (P0001, HTTP 409). "B8" below means: `profiles.role = 'pro'` and the caller's `pros` row exists with `active` and `background_check_status = 'passed'`. The flag lookup always reads `private.feature_flags` directly with "missing row = on". Never call `public.payments_enabled()` from inside these functions: it raises when `auth.uid()` is null, which would break the lead's path through the trigger.
+All of these are in `public`, use `set search_path = ''` and schema-qualified names, and follow 06 §13. Each does `revoke all on function ... from public, anon, authenticated`. Every `security definer` function below is then granted `execute` to `authenticated` only. **The named `anon` list does not grow** (`keepalive`, `quote_price`; `apply_stripe_event` in phase 5) (R10, U3). Error words are the existing set (`not_authenticated` 28000, `forbidden` 42501, `not_found` P0002, `invalid_input` 22023, `invalid_transition` 55000, `payment_required` from D11) plus three new ones: **`pro_unavailable`** (P0001), **`outside_job_window`** (P0001) and **`reapply_too_soon`** (42501, §4.5). Clients map the word in the error `message` (and `details` for `invalid_input`), never the HTTP status or SQLSTATE alone (§12.3). "B8" below means: `profiles.role = 'pro'` and the caller's `pros` row exists with `active` and `background_check_status = 'passed'`. The flag lookup always reads `private.feature_flags` directly with "missing row = on". Never call `public.payments_enabled()` from inside these functions: it raises when `auth.uid()` is null, which would break the lead's path through the trigger.
 
 ### 5.1 New
 
@@ -407,7 +410,7 @@ Hours, overlap and pause are not re-checked: assignment checked them, and the pr
 - The `security definer` count goes from 5 (after D11) to **12**: the 7 new ones (`list_available_pros`, `assign_pro`, `my_jobs`, `get_job_access`, `complete_job`, `release_job`, `my_pro_status`); `accept_job` and `start_job` are replaced, not added.
 - New assertion: `pro_block_reason` is executable by **neither** `anon` nor `authenticated`.
 - The `anon` list stays `['keepalive', 'quote_price']`.
-- New `private` trigger functions: `check_booking_pro`, `check_pro_zips`, `check_pro_availability`. The existing "no client can execute a private function, all pin `search_path`" assertion covers them.
+- New `private` trigger functions: `check_booking_pro`, `check_pro_zips`, `check_pro_availability`, `check_pro_application` (§4.5). New `private` helpers called only by definer code (accepted, §12.1): `provider_rules()` (the [A] constants in one place, like D11's `booking_rules()`) and `assert_active_pro(uuid)` (B8, `security invoker`). The existing "no client can execute a private function, all pin `search_path`" assertion covers all six.
 - R2 scan: no function body in `public` contains `update public.profiles` or `insert into public.pros`.
 
 ## 6. Becoming a pro (D7) and the lead's SQL
@@ -604,3 +607,106 @@ New states that need EN/ES copy (Wren): "Choose a pro" / "Any available pro"; "W
 - `/pro/`: edit services, zips and hours (overlap message); accept; job detail shows notes only in the window; after `pagehide`, no notes in any storage (R8); decline returns the booking to the customer with "choose another pro".
 - `/bookings/`: the pro card after accept; "Choose another pro" while pending.
 - A bio of `<img src=x onerror=alert(1)>` renders as text (U4).
+
+## 12. Review of the built migration (Wave 4, 2026-12-10, Lloyd)
+
+Reviewed `supabase/migrations/20261210100400_provider_model.sql` and its interaction with `20261210100300_booking_expiry.sql` (D11). The local suite (`supabase/tests/run-local.sh`, Postgres 16 with the shim) passes: 8 files, 523 tests. Nothing was applied to a live project. **Verdict: the migration matches this ADR and is approved for the repository, with the follow-ups in §12.2.** It is not ready for launch until the full `service_areas` seed lands (§12.2, F2) and the lead approves D11 and D12.
+
+### 12.1 Accepted deviations (folded into §4 and §5 above)
+
+| # | Deviation | Ruling |
+|---|---|---|
+| 1 | The 30-day re-apply wait is a trigger, `private.check_pro_application()` (`reapply_too_soon`, `42501`), not a policy clause. A fourth `private` trigger. | **Accepted.** The number lives in one place (`provider_rules()`), and the client gets a word it can show. `42501` is the class of RLS refusals (PostgREST answers 403), so clients must match the word, not the code (§12.3). `P0001` would be more consistent with the other new words; Rowan may switch it before the migration is applied anywhere (the 09 test asserts the code). |
+| 2 | `service_areas` holds 8 hand-entered fixture ZIPs; `www2.census.gov` was unreachable from the build environment. | **Accepted for the repository only. Launch blocker** (F2). |
+| 3 | The language list is in `provider_rules()` and in the two CHECK constraints, with a pgTAP equality assertion. | **Accepted.** A CHECK runs as the caller and cannot read `private`; the assertion keeps the three copies equal. |
+| 4 | ADR test 22 (two parallel assignments) is not in pgTAP: it needs two sessions. Lock order is booking, then pro. | **Accepted with a follow-up** (F4). Verified by hand on 2026-12-10 with two `psql` sessions on the local stack: customer A assigned P1 and held the transaction; customer B's overlapping `assign_pro` for P1 waited on the `pros` row lock, then failed with `pro_unavailable` once A committed. Every path that locks both takes the booking first, then the pro (`assign_pro`, `complete_job`); `check_pro_availability` and a pro's own `pros` update lock only the pro. No cycle. |
+| 5 | `private.assert_active_pro(uuid)`: the B8 check as one helper, `security invoker`, no client execute. | **Accepted.** One B8 rule instead of four copies. It is a non-trigger helper in `private`, like D11's `booking_rules()`; the skill wording "only trigger-only functions live in `private`" is out of date (F5). |
+| 6 | `bookings.pro_declined_at`: set by `release_job`, cleared by the assign trigger. | **Accepted** (§4.6). |
+| 7 | D11's payments-off cap counts `requested` plus `accepted` with a future date (cap 10). | **Accepted as D11's rule.** It already counts what Argus's E2 asked for; the number (10 or 3) is still the lead's call with D11 (§10). Started (`in_progress`) jobs never count. |
+| 8 | `public.pro_block_reason` stays in `public` with execute revoked from `public`, `anon` and `authenticated`. | **Confirmed acceptable.** Two layers: no client can execute it (09 test 15 and the 06 catch-all), and it is `security invoker`, so even a mistaken grant would run as the caller, who has no usage on `private` (constants and the flag) and sees `pros` and `pro_availability` only through RLS. PostgREST's default OpenAPI mode follows privileges, so it is not even listed. Moving it to `private` would be marginally tidier but changes the runbook and the tests for no security gain. |
+
+### 12.2 Findings and owners
+
+| ID | Severity | Finding | Fix | Owner |
+|---|---|---|---|---|
+| F2 | **Medium, launch blocker** | `service_areas` has 8 ZIPs. Until the full list loads, real pros cannot be approved: §6.2 step A copies their ZIPs into `pros`, and the zip trigger refuses any unseeded one (`invalid_input`, `service_zips`). | A follow-up migration loads the three counties (`insert ... on conflict do nothing`) and replaces the PROVISIONAL comment with the file name and download date. Points for the source: the Census ZCTA-to-county file has **no city names** and some ZCTAs **span two counties** (rule needed, e.g. include if any part is in a served county, label with the largest land-area share); P.O. Box ZIPs such as **33101** may not be ZCTAs, so keep the fixture rows. The HUD-USPS ZIP-County crosswalk (has the USPS city and a residential ratio, needs a free HUD token) is an alternative. The lead can download the file, or allow the host for the session that builds it. | Rowan (migration), Marco (source and inclusion rule), lead (network or download) |
+| F4 | Medium | The parallel-assignment property (no double booking) has no automated test. | Add the two-session script as a CI step after `run-local.sh` (two `psql` clients, one holding the transaction). Required before assignment is used in production. | Tessa |
+| F9 | Low | The lead-path audit row in `private.check_booking_pro()` writes `from_status = new.status`, so a lead unassign of an `accepted` job is recorded as `requested -> requested`. | Use `old.status, new.status`; 09 test 23 asserts `from_status = 'accepted'`. The migration is not applied anywhere yet, so edit it in place; otherwise in a follow-up. | Rowan, Tessa |
+| F10 | Low | `assign_pro` step 6 queries `private.booking_events` by `booking_id`, which has no index (a sequential scan that grows with every audit row, on the 500 MB Free plan). | `create index booking_events_booking_id_idx on private.booking_events (booking_id);` (additive). | Rowan |
+| F11 | Low | D11 expires an unpaid past-date request only inside the same customer's next `create_booking`. Until then it stays `requested`: it shows in `my_jobs` as a new request (`accept_job` refuses it), it blocks the pro's overlap check for up to 3 hours after its start, and the lead's `update` can still assign a pro to it (the trigger has no date check). | UI: show `requested` with `scheduled_at <= now()` as "Expired" in `/pro/` and `/bookings/`. SQL (optional, later migration): ignore past `requested` rows in the overlap check; refuse an assign in the trigger when `new.scheduled_at <= now()` (`invalid_transition`). | Piper (UI), Rowan (SQL) |
+| F12 | Low | `public_name` may be null and a pro may clear it (update grant, the CHECK allows null), so `list_available_pros` and `/pros/` can show a nameless pro. | Add `check (not active or public_name is not null)` (fixtures that insert active pros need a name), or treat a null name as `inactive` in `pro_block_reason`. | Rowan, Marco |
+| F13 | Low | `create_booking` (D11 body, unchanged here) accepts a property in an unserved ZIP; nobody can ever be assigned (`pro_unavailable` for the customer and the lead), and the request waits until its date passes. | Now: `/book/` checks `service_areas` first (§7). Later: a server check in `create_booking`, raising the new word `zip_not_served` (`P0001`). | Piper (now), Rowan with Penny (later; she owns the current body) |
+| F14 | Low (fails closed) | D11's go-live pre-flight (booking-expiry §7 step 1) must return 0 rows with `status in ('accepted','in_progress','completed','disputed')` and no payment. With this ADR, pros accept and complete unpaid jobs while payments are off, so it will never be 0. | Scope the pre-flight to open work (for example `accepted` or `in_progress` with `scheduled_at > now() - interval '1 day'`) and handle history separately. | Penny |
+| F15 | Low | `book.error.openLimit` says "3 requests" in EN and ES, but the payments-off cap is 10. `openLimitMax` (with `{max}`) is unused. | Use a sentence without a number, since the browser cannot read `booking_rules()`. | Wren (copy), Piper |
+| F5 | Info | The `system-architecture` and `supabase-rls` skills say only trigger functions live in `private`; `booking_rules()`, `provider_rules()` and `assert_active_pro()` are definer-only helpers there. 06 §13 item 11 should list the six new `private` functions. | Reword to "trigger functions and helpers called only by definer code". | Ada (skills), Argus (06 §13) |
+| F16 | Info | The migration header says "four functions" are replaced; there are three. | Comment fix. | Rowan |
+
+### 12.3 Error words the front end must map
+
+None of these flows goes through a Netlify Function (§7), so the browser receives PostgREST's error JSON (`code`, `message`, `details`). **Match the word in `message`** (and `details` for `invalid_input`), as `src/booking/api.ts` already does, and test the specific words before any branch on `code` or HTTP status: `42501` and `P0001` are each shared by several words. If a function ever wraps these calls, it maps them in `_lib/http.ts` to the HTTP status in the last column.
+
+| Word (`message`) | Raised by | SQLSTATE | What the UI does (EN/ES copy: Wren) | If wrapped |
+|---|---|---|---|---|
+| `pro_unavailable` | `assign_pro` (any eligibility reason, a pro who declined this booking); the trigger on the lead's update | P0001 | Keep the booking. "{name} can't take this one: choose another pro or let us find one." Reload `list_available_pros`. Never say why. | 409 |
+| `outside_job_window` | `start_job` | P0001 | "You can start this job from 2 hours before until 4 hours after its start time." The numbers come from `provider_rules()`; keep the copy in step with it. | 409 |
+| `reapply_too_soon` | insert into `pro_applications` | 42501 | `apply.error.reapply` with `{date}` = the applicant's own rejected `reviewed_at` + 30 days (they can read it). | 409 |
+| `open_booking_limit` | `create_booking` | P0001 | Already mapped (`book.error.openLimit`); fix the number (F15). | 409 |
+| ZIP not served | **No database word today.** `service_areas` lookup (client), an empty `list_available_pros`, `pro_unavailable` on assign, `invalid_input` with `details = 'service_zips'` when a pro saves ZIPs | P0001 / 22023 | Check `service_areas` before booking, on the apply form and on the pro's ZIP editor: "We don't serve this ZIP yet." If F13 lands, map `zip_not_served` too. | 422 |
+| `invalid_input` + `details` | `availability_overlap`, `availability_limit` (availability trigger); `service_zips` (zip trigger); `service` (`list_available_pros`) | 22023 | Field messages on `/pro/` (Availability, Services) and `/book/`. | 400 |
+| `payment_required` | `accept_job` when payments are on | P0001 | Phase 5 only: "Waiting for the customer's payment." | 409 |
+| `invalid_transition` | `assign_pro` after accept, past date or ended; `release_job` from `in_progress`; `complete_job` not started | 55000 | "This booking has changed." Reload. | 409 |
+| `not_found` / `forbidden` / `not_authenticated` | all RPCs | P0002 / 42501 / 28000 | As today. `forbidden` on `/pro/` means "not active yet": show `my_pro_status` banners. | 404 / 403 / 401 |
+
+### 12.4 Down path (reversibility)
+
+The migration runs in one transaction, so a failure part-way leaves nothing behind. **Pre-flight before applying it to a project with data** (each must return 0, or the step fails): `select count(*) from public.pros where active and background_check_status <> 'passed';` (the R3 constraint), and `select count(*) from public.pros p, unnest(p.service_zips) z where z not in (select zip from public.service_areas);` (not rejected by the trigger, which only fires on writes, but such a pro could never be assigned).
+
+**Soft rollback first (no data loss, no deploy):** stop new assignments with `revoke execute on function public.assign_pro(uuid, uuid), public.list_available_pros(uuid, text, timestamptz) from authenticated;` and the lead stops assigning. Pros can still finish or release the work they hold. Re-grant to undo.
+
+**Full down** (a new migration, only if the feature is abandoned; export `pro_applications`, `pro_availability` and `pro_services` first, because the Free plan has no downloadable backups). Verified on 2026-12-10: after applying it, `pg_dump --schema-only` of the database is identical to one built from migrations `100000` to `100300` only (grants and function bodies included), and the up migration applies cleanly again afterwards.
+
+```sql
+begin;
+-- Decide first: under the old rules any 'pro' may accept a booking that has their pro_id. To be safe, unassign open
+-- requests: update public.bookings set pro_id = null where status = 'requested' and pro_id is not null;
+-- (run it BEFORE dropping the trigger, so each row gets a lead_unassign_pro audit row).
+
+-- 1. Restore the three replaced functions: copy them verbatim, with their revoke and grant lines, from
+--    accept_job      -> 20261210100300_booking_expiry.sql (the D11 body)
+--    start_job       -> 20261210100200_booking_rpcs.sql   (as create or replace)
+--    handle_new_user -> 20261210100000_profiles_roles.sql (as create or replace)
+-- 2. The new RPCs and helpers.
+drop function public.my_pro_status();
+drop function public.release_job(uuid);
+drop function public.complete_job(uuid);
+drop function public.get_job_access(uuid);
+drop function public.my_jobs();
+drop function public.assign_pro(uuid, uuid);
+drop function public.list_available_pros(uuid, text, timestamptz);
+-- 3. bookings.
+drop trigger bookings_check_pro on public.bookings;
+drop function private.check_booking_pro();
+drop function private.assert_active_pro(uuid);
+drop function public.pro_block_reason(uuid, uuid, text, timestamptz, uuid, boolean);
+drop index public.bookings_pro_open_idx;
+alter table public.bookings drop column pro_declined_at, drop column pro_assigned_at;
+-- 4. New tables (their triggers go with them).
+drop table public.pro_applications;  drop function private.check_pro_application();
+drop table public.pro_availability;  drop function private.check_pro_availability();
+drop table public.pro_services;
+-- 5. pros.
+drop trigger pros_check_zips on public.pros;
+drop function private.check_pro_zips();
+drop policy "pros: a customer reads the pro on their own booking" on public.pros;
+alter table public.pros drop constraint pros_active_needs_passed_check;
+alter table public.pros drop column public_name, drop column languages, drop column years_experience,
+                        drop column reviews_count, drop column jobs_completed, drop column accepting_jobs;
+revoke select, update on public.pros from anon, authenticated;
+grant select (id, bio, service_zips, hourly_floor_cents, rating, active) on public.pros to anon, authenticated;
+grant update (bio, service_zips) on public.pros to authenticated;
+-- 6. Reference data and constants.
+drop table public.service_areas;
+drop function private.provider_rules();
+commit;
+```
+Also revert the 09 test file, the 06 catch-all numbers and the fixture edits in 02, 03 and 05 (§11.2). `private.booking_events` keeps the history (assignment rows have no foreign key), so dropping the two timestamp columns loses only derived data.

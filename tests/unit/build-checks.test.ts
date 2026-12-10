@@ -36,6 +36,10 @@ function makeTree(files: Files): string {
 
 const PAGE_ENTRIES = ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'mfa', 'mfa-enroll', 'account'];
 
+// The policies the build writes (scripts/build-headers.mjs, no SUPABASE_URL): the fixture is a valid build output.
+const SITE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; frame-src 'none'";
+const CONSOLE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+
 // A clean fixture: every check passes. A test overrides or removes one file (null) to break exactly one rule.
 const BASE: Files = {
   'src/main.ts': 'export const main = 1;\n',
@@ -43,16 +47,17 @@ const BASE: Files = {
   'src/i18n/en.json': '{"a":"b"}\n',
   'src/pwa/register.ts': "export function reg() {\n  navigator.serviceWorker\n    .register('/sw.js');\n}\n",
   'src/pwa/pwa.css': 'body { color: black; }\n',
-  'src/console/index.ts': "import { t } from '../i18n/index';\nimport '../pwa/pwa.css';\nexport const c = t('x');\n",
+  'src/console/index.ts': "import { t } from '../i18n/index';\nexport const c = t('x');\n",
   'public/robots.txt': 'User-agent: *\n',
   'public/sw.js': "const BUILD_ID = 'abc123';\nself.addEventListener('fetch', () => {});\n",
   'dist/sw.js': "const BUILD_ID = 'abc123';\nself.addEventListener('fetch', () => {});\n",
   'dist/assets/index-x.js': "navigator.serviceWorker.register('/sw.js');\n",
-  'dist/_headers':
-    "/*\n  Content-Security-Policy: default-src 'self'\n\n/console/*\n  Content-Security-Policy: default-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'\n",
+  'dist/_headers': `/*\n  Content-Security-Policy: ${SITE_CSP}\n\n/console/*\n  Content-Security-Policy: ${CONSOLE_CSP}\n`,
   'netlify.toml':
     '[[headers]]\n  for = "/sw.js"\n  [headers.values]\n    Cache-Control = "no-cache"\n\n' +
     '[[headers]]\n  for = "/offline/*"\n  [headers.values]\n    Cache-Control = "no-cache"\n\n' +
+    '[[headers]]\n  for = "/auth/*"\n  [headers.values]\n    Cross-Origin-Opener-Policy = "same-origin"\n\n' +
+    '[[headers]]\n  for = "/console/*"\n  [headers.values]\n    Cross-Origin-Opener-Policy = "same-origin"\n\n' +
     '[[redirects]]\n  from = "/api/*"\n  to = "/.netlify/functions/:splat"\n',
 };
 for (const n of PAGE_ENTRIES) {
@@ -111,7 +116,7 @@ describe('check-module-graph: sign-in and console import graph (PP4, PP5)', () =
       'src/booking/price.ts': 'export const price = 1;\n',
       'src/pages/login.ts': "import { price } from '../booking/price';\nexport const x = price;\n",
     });
-    expect(errs.some((e) => e.includes('src/pages/login.ts -> src/booking/price.ts') && e.includes('outside the console-denied set'))).toBe(true);
+    expect(errs.some((e) => e.includes('src/pages/login.ts -> src/booking/price.ts') && e.includes('is outside the console write-deny list'))).toBe(true);
   });
 
   it('follows transitive imports through an allowed module', () => {
@@ -131,10 +136,11 @@ describe('check-module-graph: sign-in and console import graph (PP4, PP5)', () =
     expect(errs.some((e) => e.includes('src/console/index.ts -> src/booking/price.ts'))).toBe(true);
   });
 
-  it('allows i18n index, JSON catalogs, pwa CSS and npm packages', () => {
+  it('allows the strict console set: i18n index, i18n JSON, src/auth and npm packages', () => {
     const errs = problems({
+      'src/auth/session.ts': "export const s = 1;\n",
       'src/console/index.ts':
-        "import { t } from '../i18n/index';\nimport en from '../i18n/en.json';\nimport '../pwa/pwa.css';\nimport { createClient } from '@supabase/supabase-js';\nexport const c = [t, en, createClient];\n",
+        "import { t } from '../i18n/index';\nimport en from '../i18n/en.json';\nimport { s } from '../auth/session';\nimport { createClient } from '@supabase/supabase-js';\nexport const c = [t, en, s, createClient];\n",
     });
     expect(errs).toEqual([]);
   });
@@ -300,7 +306,9 @@ describe('build-headers.mjs', () => {
     const r = runHeaders(root, { SUPABASE_URL: 'https://abcd1234.supabase.co' });
     expect(r.status).toBe(0);
     const h = readFileSync(join(root, 'dist/_headers'), 'utf8');
-    expect(h.match(/connect-src 'self' https:\/\/abcd1234\.supabase\.co wss:\/\/abcd1234\.supabase\.co/g)).toHaveLength(2);
+    // The site policy keeps the wss: origin for the worker and realtime; the console names the https origin only (W2-4).
+    expect(h.match(/connect-src 'self' https:\/\/abcd1234\.supabase\.co wss:\/\/abcd1234\.supabase\.co;/g)).toHaveLength(1);
+    expect(h.match(/connect-src 'self' https:\/\/abcd1234\.supabase\.co; manifest-src/g)).toHaveLength(1);
   });
 
   it('refuses a SUPABASE_URL with a path or a wildcard host', () => {
@@ -313,5 +321,188 @@ describe('build-headers.mjs', () => {
   it('fails when dist/ is missing', () => {
     const root = makeTree({ 'netlify.toml': '' });
     expect(runHeaders(root).status).toBe(1);
+  });
+});
+
+// ---- Argus T1 / Linus W2-3: the deny-list subset (sign-in) and the strict console set -----------------------------
+
+const TOML = BASE['netlify.toml'] as string;
+const CONSOLE_COOP = '[[headers]]\n  for = "/console/*"\n  [headers.values]\n    Cross-Origin-Opener-Policy = "same-origin"\n\n';
+
+function headersWith(consoleCsp: string, siteCsp: string = SITE_CSP): string {
+  return `/*\n  Content-Security-Policy: ${siteCsp}\n\n/console/*\n  Content-Security-Policy: ${consoleCsp}\n`;
+}
+
+describe('check-module-graph: sign-in closure is a subset of the console write-deny list (paths.ts)', () => {
+  it('uses the paths.ts matcher: denied paths pass, writable pages and JSON do not', () => {
+    expect(graph.isConsoleDenied('src/pages/shell.ts')).toBe(true);
+    expect(graph.isConsoleDenied('src/pages/login.ts')).toBe(true);
+    expect(graph.isConsoleDenied('src/pages/home.ts')).toBe(false);
+    expect(graph.isConsoleDenied('src/i18n/en.json')).toBe(false);
+  });
+
+  it('fails when an auth entry imports a writable page (src/pages/home.ts), and names the chain', () => {
+    const errs = problems({
+      'src/pages/home.ts': "export const h = 1;\n",
+      'src/pages/login.ts': "import { h } from './home';\nexport const x = h;\n",
+    });
+    expect(errs.some((e) => e.includes('src/pages/login.ts -> src/pages/home.ts') && e.includes('console write-deny list'))).toBe(true);
+  });
+
+  it('fails when a sign-in entry reaches the i18n JSON catalog (JSON is writable, not denied)', () => {
+    const errs = problems({
+      'src/pages/login.ts': "import en from '../i18n/en.json';\nexport const x = en;\n",
+    });
+    expect(errs.some((e) => e.includes('src/pages/login.ts -> src/i18n/en.json'))).toBe(true);
+  });
+
+  it('follows a denied module through its own imports and still fails on a writable one', () => {
+    const errs = problems({
+      'src/pages/home.ts': "export const h = 1;\n",
+      'src/pages/shell.ts': "import { h } from './home';\nexport const s = h;\n",
+      'src/pages/login.ts': "import { s } from './shell';\nexport const x = s;\n",
+    });
+    expect(errs.some((e) => e.includes('src/pages/login.ts -> src/pages/shell.ts -> src/pages/home.ts'))).toBe(true);
+  });
+
+  it('passes when every sign-in module is denied and npm packages are allowed', () => {
+    const errs = problems({
+      'src/pages/login.ts': "import { t } from '../i18n/index';\nimport { createClient } from '@supabase/supabase-js';\nimport { s } from './shell';\nexport const x = [t, createClient, s];\n",
+      'src/pages/shell.ts': "export const s = 1;\n",
+    });
+    expect(errs).toEqual([]);
+  });
+});
+
+describe('check-module-graph: console closure is the strict set (W2-3)', () => {
+  it('fails when the console imports a writable page (src/pages/book.ts)', () => {
+    const errs = problems({
+      'src/pages/book.ts': "export const b = 1;\n",
+      'src/console/index.ts': "import { b } from '../pages/book';\nexport const c = b;\n",
+    });
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pages/book.ts') && e.includes('strict console set'))).toBe(true);
+  });
+
+  it('fails when the console imports the denied shell or main or pwa code (strict set is narrower)', () => {
+    const errs = problems({
+      'src/pages/shell.ts': "export const s = 1;\n",
+      'src/main.ts': "export const m = 1;\n",
+      'src/pwa/pwa.ts': "export const p = 1;\n",
+      'src/console/index.ts': "import { s } from '../pages/shell';\nimport { m } from '../main';\nimport { p } from '../pwa/pwa';\nexport const c = [s, m, p];\n",
+    });
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pages/shell.ts'))).toBe(true);
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/main.ts'))).toBe(true);
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pwa/pwa.ts'))).toBe(true);
+  });
+
+  it('fails when the console imports pwa CSS (not in the strict set)', () => {
+    const errs = problems({
+      'src/console/index.ts': "import '../pwa/pwa.css';\nexport const c = 1;\n",
+    });
+    expect(errs.some((e) => e.includes('src/console/index.ts -> src/pwa/pwa.css'))).toBe(true);
+  });
+
+  it('passes when the console imports only src/console, src/auth, i18n index and JSON', () => {
+    expect(graph.isConsoleStrict('src/auth/session.ts')).toBe(true);
+    expect(graph.isConsoleStrict('src/i18n/index.ts')).toBe(true);
+    expect(graph.isConsoleStrict('src/i18n/es.json')).toBe(true);
+    expect(graph.isConsoleStrict('src/pages/shell.ts')).toBe(false);
+    expect(graph.isConsoleStrict('src/main.ts')).toBe(false);
+  });
+});
+
+describe('check-module-graph: COOP is on /console/* and /auth/* only (W2-2)', () => {
+  it('fails when /console/* lacks Cross-Origin-Opener-Policy in netlify.toml', () => {
+    const errs = problems({ 'netlify.toml': TOML.replace(CONSOLE_COOP, '') });
+    expect(errs.some((e) => e.includes('/console/*') && e.includes('Cross-Origin-Opener-Policy'))).toBe(true);
+  });
+
+  it('fails when /auth/* lacks it', () => {
+    const errs = problems({ 'netlify.toml': TOML.replace(CONSOLE_COOP.replace('/console/*', '/auth/*'), '') });
+    expect(errs.some((e) => e.includes('/auth/*') && e.includes('Cross-Origin-Opener-Policy'))).toBe(true);
+  });
+
+  it('fails when COOP is set on /* in netlify.toml', () => {
+    const errs = problems({
+      'netlify.toml': TOML + '[[headers]]\n  for = "/*"\n  [headers.values]\n    Cross-Origin-Opener-Policy = "same-origin"\n',
+    });
+    expect(errs.some((e) => e.includes('/*') && e.includes('only /console/* and /auth/*'))).toBe(true);
+  });
+
+  it('fails when dist/_headers sets COOP anywhere', () => {
+    const errs = problems({ 'dist/_headers': headersWith(CONSOLE_CSP) + '\n/sw.js\n  Cross-Origin-Opener-Policy: same-origin\n' });
+    expect(errs.some((e) => e.includes('dist/_headers sets Cross-Origin-Opener-Policy'))).toBe(true);
+  });
+});
+
+describe('check-module-graph: console CSP, every directive (W2-4) and site form-action (W2-7)', () => {
+  it('passes the exact console policy', () => {
+    expect(problems({ 'dist/_headers': headersWith(CONSOLE_CSP) })).toEqual([]);
+  });
+
+  it('fails when a directive is missing (frame-ancestors)', () => {
+    const errs = problems({ 'dist/_headers': headersWith(CONSOLE_CSP.replace("frame-ancestors 'none'; ", '')) });
+    expect(errs.some((e) => e.includes('console CSP lacks frame-ancestors'))).toBe(true);
+  });
+
+  it('fails when a directive has a weaker value (script-src unsafe-inline, worker-src self)', () => {
+    const errs = problems({
+      'dist/_headers': headersWith(CONSOLE_CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'").replace("worker-src 'none'", "worker-src 'self'")),
+    });
+    expect(errs.some((e) => e.includes('console CSP script-src'))).toBe(true);
+    expect(errs.some((e) => e.includes('console CSP worker-src'))).toBe(true);
+  });
+
+  it('fails on an unexpected directive and on a wildcard connect-src', () => {
+    const extra = problems({ 'dist/_headers': headersWith(CONSOLE_CSP + "; media-src 'self'") });
+    expect(extra.some((e) => e.includes('unexpected directive media-src'))).toBe(true);
+    const wild = problems({ 'dist/_headers': headersWith(CONSOLE_CSP.replace("connect-src 'self'", 'connect-src https://*.supabase.co')) });
+    expect(wild.some((e) => e.includes('connect-src'))).toBe(true);
+  });
+
+  it('accepts one https Supabase origin in connect-src and refuses two', () => {
+    const one = problems({ 'dist/_headers': headersWith(CONSOLE_CSP.replace("connect-src 'self'", 'connect-src \'self\' https://abcd1234.supabase.co')) });
+    expect(one).toEqual([]);
+    const two = problems({
+      'dist/_headers': headersWith(CONSOLE_CSP.replace("connect-src 'self'", "connect-src 'self' https://abcd1234.supabase.co https://efgh5678.supabase.co")),
+    });
+    expect(two.some((e) => e.includes('connect-src'))).toBe(true);
+  });
+
+  it("fails when the site policy drops form-action 'none' (W2-7)", () => {
+    const errs = problems({ 'dist/_headers': headersWith(CONSOLE_CSP, SITE_CSP.replace("form-action 'none'", "form-action 'self'")) });
+    expect(errs.some((e) => e.includes("site CSP lacks form-action 'none'"))).toBe(true);
+  });
+});
+
+describe('check-module-graph: dist layout outside assets/ (W2-5)', () => {
+  it('fails on HTML under dist/assets/', () => {
+    const errs = problems({ 'dist/assets/page.html': '<!doctype html>' });
+    expect(errs.some((e) => e.includes('HTML under dist/assets/'))).toBe(true);
+  });
+
+  it('fails on a script outside dist/assets/ other than sw.js', () => {
+    const errs = problems({ 'dist/js/app.js': 'export const a = 1;\n' });
+    expect(errs.some((e) => e.includes('dist/js/app.js') && e.includes('W2-5'))).toBe(true);
+  });
+
+  it('fails on a source map outside assets/, and allows the static types and sw.js', () => {
+    expect(problems({ 'dist/sw.map': '{}' }).some((e) => e.includes('dist/sw.map'))).toBe(true);
+    expect(problems({ 'dist/icons/icon-192.png': 'x', 'dist/guide/index.html': '<!doctype html>', 'dist/robots.txt': 'x' })).toEqual([]);
+  });
+});
+
+describe('build-headers output passes the gate (end to end)', () => {
+  it('writes a dist/_headers that check-module-graph accepts for the console and the site', () => {
+    const root = makeTree({ ...BASE, 'dist/_headers': null, 'dist/index.html': '<!doctype html>' });
+    const r = spawnSync(process.execPath, [join(SCRIPTS, 'build-headers.mjs'), '--root', root], {
+      env: { ...process.env, SUPABASE_URL: 'https://abcd1234.supabase.co' },
+      encoding: 'utf8',
+    });
+    expect(r.status).toBe(0);
+    const headers = readFileSync(join(root, 'dist/_headers'), 'utf8');
+    expect(graph.consoleCspProblems(graph.parseHeadersFile(headers).get('/console/*').get('content-security-policy'))).toEqual([]);
+    expect(graph.sitePolicyProblems(graph.parseHeadersFile(headers))).toEqual([]);
+    expect(graph.checkBuild(root).errors).toEqual([]);
   });
 });

@@ -373,6 +373,13 @@ Prefer `security invoker` + RLS. Use `security definer` only when RLS cannot exp
 11. **pgTAP:** anon denied (`42501`), stranger denied, wrong role denied, happy path. Plus one **catch-all test** that scans `pg_proc` in `public`: every `prosecdef` function has `search_path=''` in `proconfig`, and **no** function (definer or invoker) has `execute` for `anon` unless it is on the named list: `apply_stripe_event`, `keepalive`, `quote_price`. For `apply_stripe_event` the test also asserts that `authenticated` has no `execute`.
 12. Supabase Security Advisor shows no warnings for the function.
 
+**Current inventory** (checked on 2026-12-10 against the migrations up to `20261210100400_provider_model.sql`; pinned by `supabase/tests/database/06_keepalive_and_catch_all.test.sql`):
+- **12 `security definer` functions in `public`**, each executable by `authenticated` only: `accept_job`, `assign_pro`, `cancel_booking`, `complete_job`, `create_booking`, `get_job_access`, `list_available_pros`, `my_jobs`, `my_pro_status`, `payments_enabled`, `release_job`, `start_job`. `apply_stripe_event` makes it 13 in phase 5 (`anon` only).
+- **`anon` executes only `keepalive` and `quote_price`** (both `security invoker`). This list has not changed.
+- `public.pro_block_reason` is `security invoker`, and **no client role can execute it**. Only definer code, the `check_booking_pro` trigger and the lead's SQL call it. It sits in `public` only for historical reasons; moving it to `private` is a cleanup (section 21, W4-9).
+- `private` holds 6 definer trigger functions: `handle_new_user`, `log_role_change`, `check_pro_zips`, `check_pro_availability`, `check_pro_application` and `check_booking_pro`. It also holds invoker helpers that only definer code calls: `guard_role`, `guard_feature_flag`, `assert_active_pro`, `booking_rules` and `provider_rules`. All of them have `search_path = ''`, and none can be executed by a client role. Client roles have no `usage` on `private`.
+- A new definer function means changing this list and the catch-all test in the same change, and getting my review.
+
 ---
 
 ## 14. The Stripe webhook under D6 (D9, ADR 0002)
@@ -1032,6 +1039,113 @@ Not a finding: `included_files` takes in `knowledge/**`, but `knowledge/node_mod
   - W2-5 before the service worker leaves visitor protection.
   - W2-7 before public launch.
 
+---
+
+## 21. Wave 4 review: booking expiry (D11) and the provider model (ADR 0003) migrations (2026-12-10)
+
+**Scope.** Rowan's migrations `supabase/migrations/20261210100300_booking_expiry.sql` (D11, [booking-expiry.md](specs/booking-expiry.md)) and `20261210100400_provider_model.sql` ([ADR 0003](adr/0003-provider-model.md), option (c) hybrid), with the tests `supabase/tests/database/08_booking_expiry.test.sql` and `09_provider_model.test.sql`. Checked against the requirements in 19.3 (E1 to E6, R1 to R12, U1 to U3, T5 to T7, B8, B10) and against section 13.
+
+**What I ran.** `supabase/tests/run-local.sh` (a throwaway Postgres 16): all 5 migrations apply, and 8 files with **523 assertions pass**. A grep of the migrations and tests finds no `service_role`, no `sb_secret_` and no `SUPABASE_SECRET_KEY` (D6). Nothing was applied to a live project.
+
+### 21.1 The base checks
+
+| Check | Result |
+|---|---|
+| D6: no secret key and no `service_role` | **Met.** Tests seed as the database owner |
+| Every definer function has `search_path = ''` and schema-qualified names | **Met.** The catch-all covers both `public` and `private` |
+| An explicit `revoke ... from public, anon, authenticated` before any grant | **Met** on every function, including the `private` helpers |
+| Definer count and the `anon` list | **12** definer functions, all `authenticated` only. `anon` still executes only `keepalive` and `quote_price`. Inventory in section 13 |
+| RLS and `revoke all` on every new table | **Met** for `service_areas`, `pro_services`, `pro_availability`, `pro_applications`, `private.feature_flags` and `private.feature_flag_changes`. The catch-all asserts RLS on every table in both schemas |
+| T6: address and access notes | **Met.** `properties` still has no policy for pros. `my_jobs` and `list_available_pros` return no address. `get_job_access` is the only path to the address and the notes: the address from `accepted` until 24 h after the start, the notes from 2 h before until 12 h after, and only while the job is `accepted` or `in_progress`. Every read that returns notes writes a `read_access_notes` audit row. A `GET` through PostgREST runs read-only, so the audit insert fails and no notes come back (fails closed) |
+| B8 / R6 | **Met.** `accept_job`, `start_job`, `complete_job` and `get_job_access` call `private.assert_active_pro`. `release_job` deliberately does not, so an inactive pro can still hand work back |
+| R2 / D7 | **Met.** No function updates `profiles` or inserts into `pros`, and the catch-all scans the function bodies for that |
+| R3 | **Met.** The constraint also binds the owner. The migration aborts as a whole if an active pro on the live project lacks a passed check, which fails safe. Run the pre-flight query first (21.4) |
+| E1 / E3 / E4 | **Met.** Only the owner role can reach the flag (`private`, no grant). A missing row reads as **on**, a delete or rename is refused, and every change is audited. A past-date request expires. `complete_job` writes no payment column |
+
+### 21.2 Rulings on Rowan's questions
+
+1. **Customers may replace a pending pro before acceptance (R5 widened): accepted.**
+   - The replaced pro loses the booking row at once. A pending pro never had the address, only zip, county, size and time.
+   - Replacing is refused after acceptance, and a pro who declined cannot be put back by the customer.
+   - The accept/replace race is serialised by the booking row lock.
+   - Remaining risk: nothing limits how often one booking is reassigned (W4-4).
+2. **`hourly_floor_cents` leaves the public select: accepted. It tightens U1, which is amended here:**
+   - `hourly_floor_cents` is no longer readable by `anon` or `authenticated`;
+   - `reviews_count`, `jobs_completed`, `languages` and `years_experience` join the list, under the same active-only policy;
+   - `accepting_jobs` stays private to the pro, served by `my_pro_status`.
+
+   Tests 1 and 2 of file 09 prove the `42501`s. No front-end code reads the column.
+3. **`get_job_access` returns the customer's `display_name`: accepted**, because a pro at the door needs a name, and it comes only inside the address window. Since B10, though, that name is the full Google name by default, and it is text the user controls. So W4-5 applies.
+4. **The lead's SQL assign and unassign audit rows have a null actor: accepted for now, with W4-3.** The dashboard SQL editor carries no JWT, so `auth.uid()` is null. Only someone with owner-level database access can reach that path; an impersonated `authenticated` session in the editor has no update grant on `bookings`. The row still says nothing about which database user made the change.
+5. **`list_available_pros` has no database-side rate limit (slot probing): not accepted as permanent. This is W4-1 (Medium).** It is not a blocker for applying the migration, but it must be fixed before real pros are listed outside visitor protection.
+6. **`authenticated` now has insert and delete on `pro_services`, `pro_availability` and `pro_applications`: accepted.**
+   - Each has an own-row policy plus a role check: role `pro` on the first two, role `user` on applications.
+   - No column grant exists on `pro_id`, `applicant_id`, `status` or `reviewed_at`.
+   - Withdrawing is limited to a `submitted` row.
+   - At most 21 availability windows per pro, with no overlap.
+   - Tests in file 09, sections 8 to 10.
+7. **`bookings.pro_declined_at`: accepted.**
+   - It names no pro.
+   - Only the parties can read it, and a new assignment clears it, so the next pro never sees it.
+   - No client role can write it (tested).
+8. **The reapply wait as the trigger `private.check_pro_application`: accepted.** The client cannot write `applicant_id` (no column grant), so the definer trigger only ever reads the caller's own rows.
+9. **`private.assert_active_pro`: accepted.** It is invoker and private, no client role can execute it, and only definer code calls it. It runs before the booking lookup, so `forbidden` reveals nothing about a booking.
+10. **`public.pro_block_reason` (no client execute): accepted.** The catch-all test pins it. Moving it to `private` is optional cleanup (W4-9).
+11. **The definer count is now 12: confirmed**, and recorded in section 13. **The `anon` list has not changed: confirmed.**
+
+### 21.3 The open-request cap: Marco's combined rule against my E2
+
+The combined rule:
+- **Payments off:** at most 10 open requests, counting `requested` and `accepted` bookings with a future date.
+- **Payments on:** at most 3 unpaid `requested` bookings.
+
+**It meets the intent of E2. The number is the lead's call, and I do not require 3.** E2 asked for three things:
+1. **A finite cap per customer in both states.** Met: 10 and 3.
+2. **While payments are off, accepted jobs that have not started count, so unpaid accepted jobs cannot pile up.** Met, and tested ("an accepted job that has not started still counts").
+3. **No unpaid accepted backlog while payments are on.** Met by other means:
+   - `accept_job` needs `payment_secured_at` while the flag is on;
+   - the go-live pre-flight requires no unpaid booking past `requested`.
+
+   So with the flag on, every accepted job is a paid one and does not need to count.
+
+Without the 30-minute release, a cap of 3 would become a lifetime lock for a host with four properties. 10 still bounds rows and how many pro slots one account can hold, and pros can decline a pending request. One correction to the spec: the browser calls `create_booking` directly (`src/booking/api.ts`), so no Blobs limit of 10 an hour sits in front of it. The database cap is the only bound. That is still acceptable. Optionally, while payments are off, the lead could also shorten the 1-year booking horizon (for example to 90 days).
+
+### 21.4 Findings
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| W4-1 | Medium | **Slot probing (T7 residual).** `list_available_pros` answers for up to 20 pros per call. About 672 calls (7 days × 96 quarter-hours) map a pro's weekly hours. The `overlap` rule also tells when the pro is booked at **other customers'** homes. The RPC is reached straight through PostgREST, so no Netlify or Blobs limit can sit in front of it. All it takes is a confirmed account and one property | `public.list_available_pros` | Add an additive counter table, `private.rpc_quota(user_id, fn, window_start, calls)`, updated inside the RPC: at most 60 calls an hour and 300 a day per user, otherwise `rate_limited` (P0001, mapped to 429). Apply it to `assign_pro` too. pgTAP: the 61st call is refused, and another user is unaffected. Must be fixed before real pros are listed outside visitor protection | Rowan |
+| W4-2 | Medium (phase 5 gate) | **The pro can change after a PaymentIntent exists.** The customer can replace the pro, the pro can decline or release, and the lead can assign. A destination charge made at booking would then pay the wrong pro. `accept_job` also does not re-check `payout_status` when payments are on. ADR 0003 §8 already leaves this choice to Penny | `accept_job`, the future `stripe-writes.ts` and `bookings-create` | Before the go-live script runs: pick ADR 0003 §8 option (1) or (2). `checkStoredIntent` must check that the transfer goes to the **current** `pro_id`'s `stripe_account_id`. With payments on, `accept_job` re-runs `pro_block_reason(..., false)`. Add it to the precondition list of booking-expiry §7 | Penny (Rowan for the SQL) |
+| W4-3 | Low | **Lead assignments are not attributed.** The trigger writes `actor = null` and does not record the database user. The audit also depends on `auth.uid()` being null, so a future definer RPC that changes `pro_id` without its own audit row would go unrecorded | `private.check_booking_pro` | Add a column, `booking_events.db_user text default session_user` (additive). In the trigger, always write a row for a `pro_id` change unless the calling RPC set a local flag (`set_config('cc.rpc_audit', 'on', true)`). The lead notes manual assignments in the weekly review | Rowan, lead |
+| W4-4 | Low | **Replacing a pro has no limit per booking.** Each assignment will notify a pro once Web Push (L3) ships, so one customer can spam many pros | `public.assign_pro` | Allow at most 5 `assign_pro` and `reassign_pro` rows per booking (count them in `booking_events`), else `pro_unavailable`. Needed before pro notifications ship | Rowan, Marco |
+| W4-5 | Low | **The customer's name reaches the pro.** `customer_name` is the Google full name by default (B10). The user controls it, so it may hold bidi or control characters | `get_job_access`, the pro job page | Show it with `textContent` only (U4), and remove bidi and control characters before display. The privacy notice says the assigned pro sees the customer's name. Optionally return only the first word | Piper, Wren (Rowan for the first-word option) |
+| W4-6 | Low | **`jobs_completed` can be inflated for free while payments are off.** A pro can use a second customer account to book, accept, start and complete their own jobs. The count is public and ranks `list_available_pros` | `complete_job`, the ranking | Until payments are on, do not rank or display by `jobs_completed`, or count distinct customers only. Later, count only captured jobs. The lead's weekly query flags pros whose completions come from one customer | Marco, Rowan |
+| W4-7 | Low | **T11 carries over.** A **pending** pro, who may still be replaced, reads the booking row directly: `customer_id`, `property_id`, `stripe_payment_intent` and the fees | `bookings` select grant | Rowan's follow-up: column grants, or a customer RPC, so a pro reads only `my_jobs` columns. Before phase 5 | Rowan |
+| W4-8 | Low | **A vetted pro can rename to impersonate us.** `public_name` stays editable after vetting (for example "CleanConnect Support") | `pros.public_name` | Refuse reserved words (`cleanconnect`, `support`, `admin`, `staff`) with a check or a trigger, and audit name changes for the lead's weekly review | Rowan, Wren |
+| W4-9 | Low | **Least privilege.** `pro_block_reason` sits in an exposed schema, and `check_pro_zips`, `check_pro_application` and `check_pro_availability` are `security definer` although they read only rows the caller can already read | Migration 5 | Cleanup in a later migration: move `pro_block_reason` to `private`, and make those three triggers invoker (the pgTAP suite must stay green) | Rowan |
+| W4-10 | Low | **Docs and decisions lag the code.** None of the edits to 03, 04, 05 and 06 that Rowan's note mentions is in `HEAD` or the working tree. 06 §17 still says "exactly four definer functions", 19.3 U1 still lists `hourly_floor_cents`, and 03 §5.3 still has the single cap. D11 is not in `docs/decisions.md`, and ADR 0003 is still Proposed (E6) | `docs/03`, `docs/05`, `docs/decisions.md`, ADR 0003 | Update 03 §5.3 and §2, and the 05 test list (files 08 and 09). The lead records D11 and approves ADR 0003 **before** the migrations are applied | Rowan, Penny, Lloyd, lead |
+| W4-11 | Low | **E1 has no direct test.** Nothing asserts that no `public` function takes a payments-flag argument | file 08 | Add a `pg_proc` scan: no executable `public` function has an argument whose name matches `pay` or `flag` (allow-list any exceptions) | Rowan, Tessa |
+
+Not findings:
+- The `service_areas` seed is provisional (8 ZIP codes). That is a launch-data gap, not a security one: an unlisted ZIP code is refused, which fails closed.
+- Pros and `pro_applications` store only R4's fields, with no SSN, date of birth or bank details.
+
+### 21.5 Verdict and conditions for applying to live
+
+**SIGN-OFF with conditions.** There is no Critical or High finding, so nothing blocks this. The migrations do what 19.3 asks, and the tests prove it.
+
+Before the lead applies the two migrations to the live project:
+1. The lead approves D11, recorded in `docs/decisions.md`, and ADR 0003 (E6, W4-10).
+2. Run these read-only pre-flight checks on the live project:
+   - `select count(*) from public.pros where active and background_check_status <> 'passed'` returns **0** (otherwise the R3 constraint aborts the migration);
+   - `select count(*) from public.bookings where pro_id is not null` returns **0** (expected);
+   - in the Dashboard, under Data API, **Exposed schemas** do **not** include `private`.
+3. Apply both migrations in order, through Git and the CLI, never through the console (`supabase/**` is denied). Never edit them after they are applied.
+4. After applying:
+   - Security Advisor shows no warnings (section 13, item 12);
+   - a read-only check confirms the 12 definer functions and the `anon` list;
+   - the flag row exists and is **off**.
+5. The release stays behind visitor protection until W4-1 is fixed. W4-2 is a gate for the phase 5 go-live script. The Low rows need a fix or a dated owner before public launch. W4-4 must be done before pro notifications ship.
 
 ---
 

@@ -1,21 +1,40 @@
 #!/usr/bin/env node
-// Build checks for the console, the sign-in pages and the service worker (owner: Nell).
+// Build checks for the console, the sign-in pages, the headers and the service worker (owner: Nell).
 // Runs after `vite build`, stamp-sw and build-headers (see package.json "build"). It reads no secret.
 //
 // (a) Service worker (PP3, W1): exactly one worker, dist/sw.js; `serviceWorker.register(` only in src/pwa/register.ts;
 //     no Service-Worker-Allowed header anywhere; netlify.toml sets no-cache for /sw.js and /offline/*.
-// (b) Module graph (PP4, PP5): the static import closure of the sign-in page entries and of src/console/** may contain
-//     only the console-denied set (src/auth/**, src/pages/**, src/pwa/**, src/main.ts, src/i18n/index.ts and its JSON
-//     catalogs, src/console/**) and npm packages. Dynamic imports with a literal path are followed too; a non-literal
-//     import() or import.meta.glob is refused, because it cannot be checked.
+// (b) Module graph (PP4, PP5, Argus T1, Linus W2-3), two closures with two rules:
+//     - the static import closure of the 9 sign-in page entries must be a subset of the console write-deny list.
+//       The matcher is paths.ts checkPath() itself ("path is protected"), so the list is never copied here.
+//     - the closure of src/console/** must be a subset of the STRICT console set: src/console/**, src/auth/**,
+//       src/i18n/index.ts and the i18n JSON catalogs. Nothing else (no src/main.ts, src/pages/**, src/pwa/**).
+//     Dynamic imports with a literal path are followed too; a non-literal import() or import.meta.glob is refused.
+//     A failure prints the chain from the entry to the offending module.
 // (c) A1: dist/ holds no agents.json and no _generated/ folder.
-// (d) X3: dist/_headers has the /console/* block with Trusted Types.
+// (d) X3, W2-4: dist/_headers has the /console/* block with the full console CSP (every directive checked); the site
+//     block has form-action 'none'.
+// (e) W2-2: Cross-Origin-Opener-Policy same-origin on /console/* and /auth/* in netlify.toml, and on no other path.
+// (f) W2-5: outside dist/assets/ only static file types plus sw.js and _headers; no HTML under dist/assets/.
 //
 // Usage: node scripts/check-module-graph.mjs [--root <repo>]
 // This is a line-based scanner, not a full parser. It is a build gate for this repository's own code, not a sandbox.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// The one matcher for the console write-deny list: paths.ts. Loaded from this repository, never from --root (a fixture
+// tree has no paths.ts). Node 22.13+ strips the types; paths.ts has no imports, so a data: URL import is enough.
+const HERE = dirname(fileURLToPath(import.meta.url));
+const POLICY_TS = resolve(HERE, '../netlify/functions/_lib/console/paths.ts');
+if (typeof stripTypeScriptTypes !== 'function') {
+  throw new Error('check-module-graph: needs Node 22.13 or later (module.stripTypeScriptTypes) to read paths.ts');
+}
+const policy = await import(
+  `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(readFileSync(POLICY_TS, 'utf8'))).toString('base64')}`
+);
+const PROTECTED = 'path is protected';
 
 export const AUTH_ENTRY_NAMES = [
   'login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'mfa', 'mfa-enroll', 'account',
@@ -29,16 +48,17 @@ const SW_LISTENER_RE = /addEventListener\(\s*['"](?:install|activate|fetch)['"]/
 const SW_NAME_RE = /^(?:sw|service-?worker|workbox)[^/]*\.m?js$/i;
 const REGISTER_ALLOWED = 'src/pwa/register.ts';
 
-// The console-denied set: the paths agents may not edit (docs/06 section 19, PP2 to PP5). A module outside it
-// must not be reachable from the sign-in pages or the console.
-export function isConsoleDenied(rel) {
-  if (rel.startsWith('src/auth/')) return true;
-  if (rel.startsWith('src/pages/')) return true;
-  if (rel.startsWith('src/pwa/')) return true;
-  if (rel === 'src/main.ts') return true;
+// W2-3: the strict set for the console closure. JSON catalogs are included here only; they are NOT in the write-deny
+// list, so the sign-in closure may not reach them.
+export function isConsoleStrict(rel) {
+  if (rel.startsWith('src/console/') || rel.startsWith('src/auth/')) return true;
   if (rel === 'src/i18n/index.ts' || /^src\/i18n\/[^/]+\.json$/.test(rel)) return true;
-  if (rel.startsWith('src/console/')) return true;
   return false;
+}
+
+// The sign-in rule: a module is acceptable when the console write-deny list protects it (paths.ts, same matcher).
+export function isConsoleDenied(rel) {
+  return policy.checkPath(rel) === PROTECTED;
 }
 
 export function stripComments(text) {
@@ -102,17 +122,10 @@ export function resolveSpec(root, fromRel, spec) {
   return undefined;
 }
 
-export function checkModuleGraph(root) {
+// Walks the static import closure of entries. Every module must pass `allowed`; a module that fails is reported with
+// the chain from the entry that reached it, and its imports are not followed.
+function walkClosure(root, entries, allowed, label, name) {
   const errors = [];
-  const entries = [];
-  for (const e of AUTH_ENTRIES) {
-    if (isFile(join(root, e))) entries.push(e);
-    else errors.push(`auth page entry ${e} is missing (update AUTH_ENTRIES if the page moved)`);
-  }
-  for (const rel of walk(join(root, 'src/console'), root)) {
-    if (ENTRY_EXT.test(rel)) entries.push(rel);
-  }
-
   const chains = new Map(); // rel -> chain from an entry
   const queue = [];
   for (const e of entries) {
@@ -124,14 +137,14 @@ export function checkModuleGraph(root) {
   while (queue.length > 0) {
     const rel = queue.shift();
     const chain = chains.get(rel);
-    if (!isConsoleDenied(rel)) {
-      errors.push(`${chain.join(' -> ')}: ${rel} is outside the console-denied set`);
+    if (!allowed(rel)) {
+      errors.push(`${chain.join(' -> ')}: ${rel} is outside ${label}`);
       continue;
     }
     const text = stripComments(readFileSync(join(root, rel), 'utf8'));
     const scan = scanSpecifiers(text);
-    if (scan.importGlob) errors.push(`${rel}: import.meta.glob cannot be checked in the console or auth graph`);
-    if (scan.nonLiteralDynamic) errors.push(`${rel}: a non-literal import() cannot be checked in the console or auth graph`);
+    if (scan.importGlob) errors.push(`${rel}: import.meta.glob cannot be checked in the ${name} graph`);
+    if (scan.nonLiteralDynamic) errors.push(`${rel}: a non-literal import() cannot be checked in the ${name} graph`);
     for (const spec of scan.specs) {
       const target = resolveSpec(root, rel, spec);
       if (target === null) continue; // npm package
@@ -146,6 +159,23 @@ export function checkModuleGraph(root) {
     }
   }
   return { errors, modules: chains.size };
+}
+
+export function checkModuleGraph(root) {
+  const errors = [];
+  const signInEntries = [];
+  for (const e of AUTH_ENTRIES) {
+    if (isFile(join(root, e))) signInEntries.push(e);
+    else errors.push(`auth page entry ${e} is missing (update AUTH_ENTRIES if the page moved)`);
+  }
+  const consoleEntries = walk(join(root, 'src/console'), root).filter((rel) => ENTRY_EXT.test(rel));
+
+  const signIn = walkClosure(root, signInEntries, isConsoleDenied, 'the console write-deny list (paths.ts)', 'sign-in');
+  const consoleGraph = walkClosure(root, consoleEntries, isConsoleStrict, 'the strict console set (src/console, src/auth, i18n)', 'console');
+  return {
+    errors: [...errors, ...signIn.errors, ...consoleGraph.errors],
+    modules: signIn.modules + consoleGraph.modules,
+  };
 }
 
 export function checkServiceWorkers(root) {
@@ -205,6 +235,92 @@ function headerBlocks(toml) {
   return out;
 }
 
+// Parses a Netlify _headers file: a path line starts at column 0, header lines are indented. Names are lower-cased.
+export function parseHeadersFile(text) {
+  const out = new Map();
+  let cur = null;
+  for (const raw of text.split('\n')) {
+    if (raw.trim() === '') continue;
+    if (!/^\s/.test(raw)) {
+      cur = raw.trim();
+      out.set(cur, new Map());
+      continue;
+    }
+    const m = raw.trim().match(/^([A-Za-z-]+):\s*(.*)$/);
+    if (m && cur) out.get(cur).set(m[1].toLowerCase(), m[2]);
+  }
+  return out;
+}
+
+// Splits a CSP into directive -> tokens. A repeated directive is reported as a duplicate.
+export function parseCsp(value) {
+  const map = new Map();
+  const dups = [];
+  for (const part of value.split(';')) {
+    const t = part.trim().split(/\s+/).filter(Boolean);
+    if (t.length === 0) continue;
+    const name = t[0].toLowerCase();
+    if (map.has(name)) dups.push(name);
+    map.set(name, t.slice(1));
+  }
+  return { map, dups };
+}
+
+// W2-4: the console CSP, every directive exact. connect-src is 'self' plus at most one https Supabase project origin.
+const CONSOLE_CSP_EXACT = {
+  'default-src': ["'self'"],
+  'script-src': ["'self'"],
+  'style-src': ["'self'"],
+  'img-src': ["'self'", 'data:'],
+  'font-src': ["'self'"],
+  'manifest-src': ["'self'"],
+  'worker-src': ["'none'"],
+  'frame-src': ["'none'"],
+  'object-src': ["'none'"],
+  'base-uri': ["'none'"],
+  'form-action': ["'none'"],
+  'frame-ancestors': ["'none'"],
+  'require-trusted-types-for': ["'script'"],
+  'trusted-types': ["'none'"],
+};
+const SUPABASE_ORIGIN_RE = /^https:\/\/[a-z0-9-]+\.supabase\.co$/;
+
+export function consoleCspProblems(value) {
+  const errors = [];
+  const { map, dups } = parseCsp(value);
+  for (const d of dups) errors.push(`console CSP repeats ${d} (W2-4)`);
+  for (const name of map.keys()) {
+    if (name !== 'connect-src' && !(name in CONSOLE_CSP_EXACT)) errors.push(`console CSP has an unexpected directive ${name} (W2-4)`);
+  }
+  for (const [name, want] of Object.entries(CONSOLE_CSP_EXACT)) {
+    const got = map.get(name);
+    if (!got) errors.push(`console CSP lacks ${name} (W2-4)`);
+    else if (got.join(' ') !== want.join(' ')) errors.push(`console CSP ${name} is "${got.join(' ')}", expected "${want.join(' ')}" (W2-4)`);
+  }
+  const connect = map.get('connect-src');
+  if (!connect) {
+    errors.push('console CSP lacks connect-src (W2-4)');
+  } else {
+    const [first, ...rest] = connect;
+    if (first !== "'self'" || rest.length > 1 || (rest.length === 1 && !SUPABASE_ORIGIN_RE.test(rest[0]))) {
+      errors.push(`console CSP connect-src must be 'self' plus at most one https://<ref>.supabase.co origin (W2-4)`);
+    }
+  }
+  return errors;
+}
+
+// The site policy keeps form-action 'none' (W2-7) and never sets COOP (W2-2).
+export function sitePolicyProblems(headers) {
+  const errors = [];
+  const site = headers.get('/*');
+  if (!site) return ['dist/_headers has no /* block'];
+  const csp = site.get('content-security-policy');
+  if (!csp) errors.push('dist/_headers /* block has no Content-Security-Policy');
+  else if (parseCsp(csp).map.get('form-action')?.join(' ') !== "'none'") errors.push("site CSP lacks form-action 'none' (W2-7)");
+  if (site.has('cross-origin-opener-policy')) errors.push('dist/_headers sets Cross-Origin-Opener-Policy on /* (W2-2: only /console/* and /auth/*)');
+  return errors;
+}
+
 export function checkConfig(root) {
   const errors = [];
   const toml = join(root, 'netlify.toml');
@@ -220,6 +336,19 @@ export function checkConfig(root) {
       }
     }
     if (/service-worker-allowed/i.test(text)) errors.push('netlify.toml sets Service-Worker-Allowed (W1 forbids it)');
+    // W2-2: COOP same-origin on /console/* and /auth/* only.
+    const coopPaths = ['/console/*', '/auth/*'];
+    for (const path of coopPaths) {
+      const block = blocks.get(path);
+      if (!block || !/Cross-Origin-Opener-Policy\s*=\s*"same-origin"/.test(block)) {
+        errors.push(`netlify.toml: ${path} needs Cross-Origin-Opener-Policy = "same-origin" (W2-2)`);
+      }
+    }
+    for (const [path, block] of blocks) {
+      if (!coopPaths.includes(path) && /Cross-Origin-Opener-Policy/i.test(block)) {
+        errors.push(`netlify.toml: ${path} sets Cross-Origin-Opener-Policy (W2-2: only /console/* and /auth/*)`);
+      }
+    }
   }
 
   const headers = join(root, 'dist', '_headers');
@@ -228,14 +357,16 @@ export function checkConfig(root) {
   } else {
     const h = readFileSync(headers, 'utf8');
     if (/service-worker-allowed/i.test(h)) errors.push('dist/_headers sets Service-Worker-Allowed (W1 forbids it)');
-    const at = h.indexOf('/console/*');
-    if (at < 0) {
+    if (/cross-origin-opener-policy/i.test(h)) errors.push('dist/_headers sets Cross-Origin-Opener-Policy (W2-2: set it in netlify.toml)');
+    const parsed = parseHeadersFile(h);
+    errors.push(...sitePolicyProblems(parsed));
+    const consoleBlock = parsed.get('/console/*');
+    if (!consoleBlock) {
       errors.push('dist/_headers has no /console/* block (X3)');
     } else {
-      const block = h.slice(at);
-      if (!block.includes("require-trusted-types-for 'script'") || !block.includes("trusted-types 'none'")) {
-        errors.push("dist/_headers /console/* block lacks require-trusted-types-for 'script' and trusted-types 'none' (X3)");
-      }
+      const csp = consoleBlock.get('content-security-policy');
+      if (!csp) errors.push('dist/_headers /console/* block has no Content-Security-Policy (X3)');
+      else errors.push(...consoleCspProblems(csp));
     }
   }
   return errors;
@@ -253,6 +384,25 @@ export function checkNoAgentBundle(root) {
   return errors;
 }
 
+// W2-5: outside dist/assets/, only static file types plus sw.js and _headers. No HTML under dist/assets/.
+const STATIC_EXT = new Set(['.html', '.css', '.json', '.webmanifest', '.txt', '.png', '.jpg', '.jpeg', '.gif', '.webp',
+  '.avif', '.svg', '.ico', '.woff', '.woff2']);
+export function checkDistLayout(root) {
+  const errors = [];
+  const dist = join(root, 'dist');
+  for (const rel of walk(dist)) {
+    if (rel.startsWith('assets/')) {
+      if (/\.html?$/i.test(rel)) errors.push(`dist/${rel}: HTML under dist/assets/ (W2-5)`);
+      continue;
+    }
+    if (rel === 'sw.js' || rel === '_headers') continue;
+    if (!STATIC_EXT.has(extname(rel).toLowerCase())) {
+      errors.push(`dist/${rel}: outside dist/assets/ only static file types, sw.js and _headers are allowed (W2-5)`);
+    }
+  }
+  return errors;
+}
+
 export function checkBuild(root) {
   const graph = checkModuleGraph(root);
   const errors = [
@@ -260,22 +410,22 @@ export function checkBuild(root) {
     ...checkServiceWorkers(root),
     ...checkConfig(root),
     ...checkNoAgentBundle(root),
+    ...checkDistLayout(root),
   ];
   return { errors, modules: graph.modules };
 }
 
 function main() {
-  const here = dirname(fileURLToPath(import.meta.url));
   const args = process.argv.slice(2);
   const i = args.indexOf('--root');
-  const root = i >= 0 ? resolve(args[i + 1]) : resolve(here, '..');
+  const root = i >= 0 ? resolve(args[i + 1]) : resolve(HERE, '..');
   const { errors, modules } = checkBuild(root);
   if (errors.length > 0) {
     console.error(`check-module-graph: ${errors.length} problem(s):`);
     for (const e of errors) console.error(`  - ${e}`);
     process.exit(1);
   }
-  console.log(`check-module-graph: OK (${modules} modules in the console and sign-in graphs; one service worker; no agent bundle in dist/)`);
+  console.log(`check-module-graph: OK (${modules} modules in the sign-in and console graphs; one service worker; no agent bundle in dist/)`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

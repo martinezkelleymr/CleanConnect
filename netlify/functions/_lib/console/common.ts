@@ -8,6 +8,8 @@
 // - Time helpers: the America/New_York day (approvals, daily budget) and the UTC month (Anthropic spend resets
 //   at 00:00 UTC on the 1st).
 
+import { HttpError, retryAfter } from '../http';
+
 export interface BlobWriteResult {
   modified: boolean;
   etag?: string;
@@ -33,24 +35,22 @@ export interface BlobStore {
 
 export const STRONG = { type: 'json', consistency: 'strong' } as const;
 
-export class ConsoleError extends Error {
-  readonly status: number;
-  readonly code: string;
+/**
+ * A console error. It IS an HttpError (_lib/http.ts), so toResponse() and withErrors() keep its status and code,
+ * add Retry-After for a 429 or 503 that names a wait, and add the safe `data` fields next to `error`.
+ * `details` stay on the server (tool_result for the model, the audit log); they never reach the browser.
+ */
+export class ConsoleError extends HttpError {
   readonly retryAfterSeconds: number | undefined;
   /** Validation details for the model (tool_result) or the audit log. Never sent to the browser as-is. */
   readonly details: string[] | undefined;
-  /** Extra fields that ARE safe for the browser (e.g. the commit SHA on already_committed). Our own values only. */
-  readonly data: Readonly<Record<string, string | number | boolean | null>> | undefined;
   constructor(status: number, code: string, opts: {
     retryAfterSeconds?: number; details?: string[]; data?: Record<string, string | number | boolean | null>;
   } = {}) {
-    super(code);
+    super(status, code, opts.retryAfterSeconds !== undefined ? retryAfter(opts.retryAfterSeconds) : {}, opts.data);
     this.name = 'ConsoleError';
-    this.status = status;
-    this.code = code;
     this.retryAfterSeconds = opts.retryAfterSeconds;
     this.details = opts.details;
-    this.data = opts.data;
   }
 }
 

@@ -14,7 +14,11 @@ const OUTSIDE = 'path is outside the allow-list';
 const ROOT = resolve(__dirname, '..', '..');
 
 // The lists written out again, so a change to the policy must be a change here too (row PP10).
-const CANONICAL_ALLOW = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+const PUBLIC_STATIC = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,svg,ico,woff,woff2,ttf,otf,webmanifest,txt,xml}';
+const CANONICAL_ALLOW = ['src/**', PUBLIC_STATIC, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+// W2-3 / W2-5 (Argus, 2026-12-10): not yet in the knowledge copy; agent-builder syncs it, then this drift goes away.
+const KNOWLEDGE_ALLOW_BEFORE_W2 = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+const PENDING_KNOWLEDGE_DENY = ['src/pages/account.ts'];
 const CANONICAL_DENY: Record<string, string[]> = {
   '.github/**': ['.github/workflows/ci.yml', '.github/CODEOWNERS'],
   '.claude/**': ['.claude/agents/orchestrator.md', '.claude/skills/x/SKILL.md', '.claude/settings.json'],
@@ -54,6 +58,7 @@ const CANONICAL_DENY: Record<string, string[]> = {
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts': [
     'src/pages/login.ts', 'src/pages/signup.ts', 'src/pages/forgot.ts', 'src/pages/reset.ts', 'src/pages/callback.ts',
     'src/pages/check-email.ts', 'src/pages/mfa.ts', 'src/pages/mfa-enroll.ts'],
+  'src/pages/account.ts': ['src/pages/account.ts', 'SRC/Pages/Account.ts'],
   'public/**/*.{js,mjs,cjs}': ['public/sw2.js', 'public/a/b.mjs', 'public/x.cjs', 'public/deep/er/x.JS'],
   'src/pwa/**': ['src/pwa/register.ts', 'src/pwa/index.ts'],
   'offline/**': ['offline/index.html'],
@@ -67,11 +72,20 @@ describe('console path policy: lists', () => {
     expect([...DENY_GLOBS].sort()).toEqual(Object.keys(CANONICAL_DENY).sort());
   });
 
-  it('PP10: the knowledge copy is a subset; the only additions are the 2026-12-10 decisions (agent-builder syncs it)', () => {
-    expect([...knowledge.ALLOW_GLOBS]).toEqual(CANONICAL_ALLOW);
+  it('PP10: the knowledge copy is a subset; the only additions are the W2-3/W2-5 decisions (agent-builder syncs it)', () => {
+    const kAllow = [...knowledge.ALLOW_GLOBS];
+    expect([CANONICAL_ALLOW, KNOWLEDGE_ALLOW_BEFORE_W2]).toContainEqual(kAllow);
     for (const g of knowledge.DENY_GLOBS as string[]) expect(DENY_GLOBS).toContain(g);
-    const added = DENY_GLOBS.filter((g) => !(knowledge.DENY_GLOBS as string[]).includes(g)).sort();
-    expect(added).toEqual([]); // synced by agent-builder 2026-12-10: the knowledge copy now has every deny
+    const added = DENY_GLOBS.filter((g) => !(knowledge.DENY_GLOBS as string[]).includes(g));
+    for (const g of added) expect(PENDING_KNOWLEDGE_DENY).toContain(g);
+  });
+
+  it('W2-5: public/ accepts only static file types', () => {
+    for (const p of ['public/icons/icon-192.png', 'public/a.jpg', 'public/f/x.woff2', 'public/manifest.webmanifest', 'public/robots.txt',
+      'public/sitemap.xml', 'public/favicon.ico', 'public/icons/icon.svg']) expect(checkPath(p), p).toBeNull();
+    for (const p of ['public/page.html', 'public/data.json', 'public/a.wasm', 'public/x.css', 'public/noext', 'public/a.PNG', 'public/x.map'])
+      expect(checkPath(p), p).toBe(OUTSIDE);
+    expect(checkPath('public/js/app.js')).toBe(PROTECTED);
   });
 });
 

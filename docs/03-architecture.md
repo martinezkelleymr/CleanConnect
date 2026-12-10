@@ -238,6 +238,20 @@ Public review display (for example, on a pro's page) is not designed yet. When i
 
 **Removed:** the earlier "update own profile" policy with a table-wide update grant. It let any user set their own `role` (rated Critical by Argus). The `full_name`, `phone` and `preferred_lang` columns are gone too (Argus ruling 2): `display_name` and `locale` replace them, and phone waits for a feature that needs it. Also removed: the `for all` policy on `properties`, now one policy per action, and the default grants on `pros`, which exposed `stripe_account_id` to `anon` (finding M2).
 
+#### Provider model and booking expiry (proposed: migrations `20261210100300` and `20261210100400`, **pending lead approval** of D11 and D12)
+
+The schema above is the base. Two proposed migrations change it; the SQL is the source of truth, and the reasons are in [booking-expiry.md](specs/booking-expiry.md) (D11) and [ADR 0003](adr/0003-provider-model.md) §4, §5 and §12 (D12). Until the lead approves, treat this list as the plan, not the live schema.
+
+| Object | Change |
+|---|---|
+| `private.feature_flags`, `private.feature_flag_changes`, `private.booking_rules()`, `public.payments_enabled()` | New (D11): the payments switch, its audit and the cap and hold numbers |
+| `public.service_areas` | New: served ZIPs (`zip`, `county`, `city`), public read, written by migrations only. **Seed is provisional (8 ZIPs); the full list is a launch blocker** (ADR 0003 §12.2 F2) |
+| `public.pros` | New columns `public_name`, `languages`, `years_experience`, `reviews_count`, `jobs_completed`, `accepting_jobs`; constraint "active needs a passed check" (R3); `hourly_floor_cents` **leaves the public select list**; public columns are `id, public_name, bio, service_zips, rating, reviews_count, jobs_completed, languages, years_experience, active`; a pro updates `public_name, bio, service_zips, languages, years_experience, accepting_jobs`; a customer reads the pro on their own booking; ZIPs must be in `service_areas` (trigger) |
+| `public.pro_services`, `public.pro_availability`, `public.pro_applications` | New, RLS on, own rows only; availability is never readable by anyone but its pro (T7); applications have no update grant |
+| `public.bookings` | New columns `pro_assigned_at` and `pro_declined_at` (no client write); trigger `private.check_booking_pro()` applies the trust rules to every change of `pro_id`, the lead's SQL included |
+| RPCs | New: `list_available_pros`, `assign_pro`, `my_jobs`, `get_job_access`, `complete_job`, `release_job`, `my_pro_status`; replaced with the same signature: `create_booking` (D11), `accept_job`, `start_job`. `public.pro_block_reason` has no client execute |
+| `private` helpers | `provider_rules()` (the provider constants), `assert_active_pro(uuid)` (B8), and the triggers `check_pro_zips`, `check_pro_availability`, `check_pro_application`, `check_booking_pro` |
+
 #### Signup trigger (creates the profile)
 `private.handle_new_user()` is one of the **trigger-only functions** in the non-exposed `private` schema (D6, clarified). The others are the role guard and the role audit below. The trigger:
 - inserts the `id`;
@@ -784,6 +798,10 @@ Steps 2, 3, 5, 6 and 10 were checked as a plain-SQL sketch against Postgres 16 w
 **pgTAP tests (Tessa):** direct insert into `bookings` → `42501`; direct `update bookings set price_cents` → `42501`; `create_booking` for someone else's property → `not_found`; `create_booking` ignores any price input (there is none) and matches `quote_price`; anon → `42501`; a fourth open unpaid booking → `open_booking_limit`; an unpaid booking aged past 30 minutes (fixture `created_at` moved back) no longer counts and its slot can be booked again; 11 add-ons → `invalid_input` (in both `create_booking` and `quote_price`).
 
 **What the quote route protects, honestly:** `quote_price` is executable by `anon`, so anyone can also call it straight through Supabase REST with the public key. The Blobs throttle on `/api/quote` protects our **function invocations and credits**, not the database. That is acceptable: the data is public, the function is read-only and cheap, and Supabase applies its own limits. If abuse shows up, revoke `anon` execute and require sign-in for exact quotes (a product decision for Marco).
+
+**Pending lead approval (D11, D12): how this section changes.** Nothing below replaces the text above until the lead approves.
+- **D11 (payments switch, [booking-expiry.md](specs/booking-expiry.md)):** while `payments_enabled` is off, step 5 releases only the caller's requests whose date has passed, and the cap in step 6 counts `requested` plus `accepted` with a future date, at **10** (proposed); `accept_job` needs no payment. While it is on, the rules above apply unchanged (30-minute release, cap of 3, `accept_job` needs `payment_secured_at`). The numbers live in `private.booking_rules()`.
+- **D12 (provider model, [ADR 0003](adr/0003-provider-model.md)):** after `create_booking`, the customer picks a pro from `list_available_pros` and calls `assign_pro`, or leaves the request for the lead. The assigned pro calls `accept_job` or `release_job`, reads the address and, inside the window, the access notes only through `get_job_access`, then `start_job` (only from 2 hours before to 4 hours after the start) and `complete_job`. New error words `pro_unavailable`, `outside_job_window` and `reapply_too_soon`; the client mapping is ADR 0003 §12.3. No Netlify Function is added: every call is a direct RPC with the user's token.
 
 Later steps (pro accepts, job starts, completion with photos, capture, payouts, cancellation fees) are Penny's design. Each follows the same rule: status changes through one narrow RPC per business action (`accept_job`, `start_job`, `complete_job`, `cancel_booking`), and Stripe calls only from a function that holds the user's token.
 
