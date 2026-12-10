@@ -1,0 +1,23 @@
+# Minimal local Supabase config (the hosted project is configured in the dashboard; see docs/07-build-plan.md phase 0).
+# Not validated against the Supabase CLI: it is not installed in the build environment.
+project_id = "cleanconnect"
+
+[api]
+enabled = true
+# `private` is deliberately absent: it holds trigger-only functions and audit tables (D6).
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 17
+
+[auth]
+enable_signup = true
+minimum_password_length = 12
+password_requirements = "lower_upper_letters_digits"
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true
