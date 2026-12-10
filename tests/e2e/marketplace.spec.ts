@@ -114,7 +114,7 @@ test.describe('book, step 2', () => {
   });
 
   test('pro_unavailable on assign still leaves the booking and says so on /bookings/', async ({ page, supabase }) => {
-    await supabase('customer', { ...base, rpc: { ...base.rpc, assign_pro: () => ({ status: 400, body: { code: 'P0001', message: 'pro_unavailable', details: null, hint: null } }) } });
+    await supabase('customer', { ...base, rpc: { ...base.rpc, assign_pro: 'pro_unavailable' } });
     await page.goto('/book/');
     await page.click('#submit');
     await page.getByLabel('Ana R.').check();
@@ -164,7 +164,7 @@ test.describe('bookings', () => {
       rpc: {
         payments_enabled: false,
         list_available_pros: [{ pro_id: PRO1, public_name: 'Ana R.', rating: null, reviews_count: 0, jobs_completed: 0, languages: [], years_experience: null }],
-        assign_pro: () => ({ status: 400, body: { code: 'P0001', message: 'assignment_limit', details: null, hint: null } }),
+        assign_pro: 'assignment_limit',
       },
     });
     await page.goto('/bookings/');

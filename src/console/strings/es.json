@@ -125,6 +125,5 @@
   "console.revert.action": "Revertir el último cambio del agente",
   "console.revert.none": "No hay ningún cambio de agente para revertir.",
   "console.title": "Consola de agentes",
-  "nav.home": "Inicio de CleanConnect",
   "offline.banner": "Está sin conexión. Algunas funciones no estarán disponibles hasta que vuelva."
 }

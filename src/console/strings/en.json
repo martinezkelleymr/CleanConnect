@@ -125,6 +125,5 @@
   "console.revert.action": "Revert the last agent change",
   "console.revert.none": "There is no agent change to revert.",
   "console.title": "Agent Console",
-  "nav.home": "CleanConnect home",
   "offline.banner": "You're offline. Some things won't work until you're back."
 }
