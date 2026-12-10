@@ -434,7 +434,7 @@ describe('configuration (D6 as code)', () => {
 
       spy.mockClear();
       // A missing url: names the variable. A hostile request id is not echoed.
-      const hostile = new Request('https://site.test/api/x', { headers: { authorization: `Bearer ${mint('admin')}`, 'x-nf-request-id': 'a b\nINJECTED' } });
+      const hostile = new Request('https://site.test/api/x', { headers: { authorization: `Bearer ${mint('admin')}`, 'x-nf-request-id': 'a b; INJECTED=1' } });
       expectFail(await requireUser(hostile, { mode: 'claims', env: { SUPABASE_PUBLISHABLE_KEY: KEY } }), 500, 'internal');
       expect(spy).toHaveBeenCalledTimes(1);
       expect(spy).toHaveBeenCalledWith('guard_config_invalid request_id=none variable=SUPABASE_URL');

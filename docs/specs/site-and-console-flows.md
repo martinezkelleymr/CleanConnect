@@ -1,16 +1,16 @@
 # Site and console flows: header and footer, content pages, setup guide, offline, install, Agent Console states
 
-> Owner: ux-designer-apple-hig (Wren). Date: 2026-12-10. Status: draft for the project lead (Wave 1, task 6).
+> Owner: ux-designer-apple-hig (Wren). Date: 2026-12-10. Status: draft for the project lead (Wave 1, task 6), revised in the Wave 2 fix round after Sable's review (accepted with changes). Changes: 4-item header and phone menu (2.1, 2.3), step numbers (3), setup guide variables and `noindex` (0, 5), install and update keys (6.2), console list and chat layout (8.2, 8.3), diff rendering (8.5, 8.7), warning wording (8.5, 8.6), availability strings (7.3).
 > Inputs: `CLAUDE.md`, `docs/decisions.md` (D1 to D10), `docs/specs/auth-flow.md`, `docs/04-agent-console.md`, `docs/03-architecture.md` section 6 (environment variables), `docs/06-security.md` section 4 (TOTP order), `.env.example`, `knowledge/ux-designer-apple-hig/`.
 > **Spanish status: every ES string in this file is a draft pending Maria's approval** (`_meta.es_status = "pending-maria"`). Spanish uses "usted", like the existing `es.json`.
 > Visual styling is Sable's. Build is Piper's (pages, header, footer, service worker) and Linus's (console UI and function codes). Strings live in `src/i18n/en.json` and `src/i18n/es.json` with the exact keys in section 11.
 
 ## 0. Read first: decisions, assumptions and things I could not confirm
 
-1. **One name differs from the brief.** The brief lists `CONSOLE_COOKIE_SECRET`. `.env.example`, `docs/03-architecture.md` and `docs/06-security.md` all call the variable **`CONSOLE_SESSION_SECRET`**, and also require **`CONSOLE_PASSWORD_HASH`** (the D8 console password). The guide uses the documented names. Needs the lead or Linus to confirm. The names are literal markup in the guide, not in the string catalog, so a rename is a one-line change.
-2. **Budget variables.** No budget variable exists in `.env.example`. The documented limits (5 approvals a day, deploy warn at 15 and block at 18, token budgets) live in Blobs counters with fixed defaults. The guide has one "budgets, if `.env.example` lists any" row. Needs Linus and Nell to say whether any name should be listed, then remove or fill the row.
-3. **Scopes.** The brief says `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` for Builds. `docs/03-architecture.md` section 6 says **Builds and Functions** (Functions build a per-request client with the same two values, D6). The guide says Builds and Functions. Secrets are Functions only, Production context only.
-4. **The `/guide/` page is public** (it is linked from the footer and Resources for everyone). It shows only variable **names**, never values, and a SQL statement with a placeholder id. That tells a stranger how the system is wired. I recommend `noindex` on `/guide/` and a review by Argus (section 5.6). If Argus wants it gated, the page moves behind `super_admin` and the header link follows the same cosmetic rule as Agents.
+1. **Variable names are the ones in `.env.example`** (decided in the Wave 2 fix round; the first draft used `CONSOLE_SESSION_SECRET`, which is no longer in the file). The guide uses `CONSOLE_COOKIE_SECRET`, `CONSOLE_PASSWORD_HASH` (made with `node scripts/hash-console-password.mjs`), `CONSOLE_ENABLED` (must be exactly `true`), `JOB_SIGNING_SECRET`, `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` (both optional: the console is read-only without them) and `CONSOLE_DAILY_BUDGET_CENTS` (optional, default 150). The names are literal markup in the guide, not in the string catalog, so a rename is a one-line change.
+2. **Limits that have no variable.** The documented limits (5 approvals a day, deploy warning from 15 and block at 18 a month, token backstop) live in Blobs counters with fixed defaults. Only `CONSOLE_DAILY_BUDGET_CENTS` (and `CONSOLE_DAILY_TOKEN_BACKSTOP`, not shown in the guide) is a variable. The deploy limit shown in the counters is 18, and the warning starts at 15.
+3. **Scopes follow `.env.example`.** `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are **Builds and Functions**, all contexts (Functions build a per-request client with the same two values, D6). Secrets are Functions only, Production context only.
+4. **The `/guide/` page is public** (it is linked from the footer and Resources for everyone). It shows only variable **names**, never values, and a SQL statement with a placeholder id. That tells a stranger how the system is wired, so it carries `<meta name="robots" content="noindex">` (decided in the Wave 2 fix round; section 5.6) and Argus reviews it. If Argus wants it gated, the page moves behind `super_admin` and the header link follows the same cosmetic rule as Agents.
 5. **`/console/` returns `503 disabled` before any login check** (guard step 1, `docs/04-agent-console.md` section 3). So a signed-out stranger can see the "disabled" state. Its copy is therefore neutral (it never says "Agent Console" and never names `CONSOLE_ENABLED`).
 6. **Claims I need Marco to confirm** (all in `how.*`): "we check your ID and background" and "set up payouts with Stripe" (pro onboarding, `docs/01-business-model.md`); "no lead fees; CleanConnect earns a share of each completed booking"; "you see the full price, fees included, before you pay". I did not state any fee percentage or any pay amount.
 7. **No pro application page exists.** The "How it works" pros column has no sign-up button. It says applications are not open on this page yet and points to support (`how.pros.notOpen`). Wave 3 replaces this.
@@ -26,7 +26,7 @@
 | `/services/` | Services | Everyone | **Placeholder** (section 9). Final copy in Wave 3 |
 | `/how-it-works/` | How it works | Everyone | Section 3 |
 | `/resources/` | Resources | Everyone | Section 4 |
-| `/guide/` | Setup guide | The project lead | Section 5 |
+| `/guide/` | Setup guide | The project lead | Section 5. `noindex`. Linked from the footer and Resources, not from the header |
 | `/console/` | Agent Console | `super_admin` at `aal2` | Section 8. Header link is cosmetic |
 | `/offline.html` | Offline page | Everyone | Section 6.1. Served by the service worker |
 | `/book/`, `/bookings/`, `/account/`, `/auth/*` | Existing | | Get the same header and footer |
@@ -37,21 +37,22 @@
 
 Purpose: let anyone reach the main areas from anywhere, and show who is signed in. It is **not** the app tab bar. Customer tabs (Home, Book, Bookings, Account) arrive with the app shell and sit at the bottom on phones; the header stays above the content on every page. Both can coexist: the header links to the public areas, the tab bar to the signed-in app areas.
 
-Order, left to right (same order on desktop and in the phone menu):
+Order, left to right on desktop (about 48rem and wider; 64rem and wider in Spanish):
 
 1. Logo link (`nav.home`) to `/`.
 2. **Find pros** `/pros/` (`nav.pros`)
 3. **Services** `/services/` (`nav.services`)
 4. **How it works** `/how-it-works/` (`nav.howItWorks`)
 5. **Resources** `/resources/` (`nav.resources`)
-6. **Guide** `/guide/` (`nav.guide`)
-7. **Agents** `/console/` (`nav.agents`), **only for `super_admin`**
-8. Language toggle (existing `common.language.*`)
-9. Auth slot: **Log in** (`nav.login`, to `/auth/login/`) when signed out; **Your account** (`nav.account`, to `/account/`) when signed in.
+6. **Agents** `/console/` (`nav.agents`), **only for `super_admin`**, added by script after Resources.
+7. Language toggle (existing `common.language.*`).
+8. Auth slot, a **ghost link** (plain text link, no fill, no border): **Log in** (`nav.login`, to `/auth/login/`) when signed out; **Your account** (`nav.account`, to `/account/`) when signed in. The wording "Log in" matches the auth screens (`auth.login.title`, `auth.login.submit`), so the link, the page title and the button all say the same thing (voice control).
 
-Primary action: none competes on the header. The page's own button is the primary action (HIG: one primary action per screen). "Log in" is a plain (secondary) link style, not a filled button.
+Four items, not five: **Guide is not in the header** (`nav.guide` stays in the footer and on Resources). The header is for what a customer needs; the guide is for the project lead.
 
-Phone (under about 760 px): the logo, the language toggle and a **Menu** button (`nav.menu.open`) stay in the bar. The menu is a **disclosure panel**, not a tab bar and not a sheet over the content: `<button aria-expanded aria-controls>`; the panel lists items 2 to 7 and 9 as a vertical list of 44 px rows. Opening it moves nothing; Escape or the Close label (`nav.menu.close`) closes it and returns focus to the button. At 200% text size the panel scrolls inside the viewport (no clipped items).
+Primary action: none competes on the header. The page's own button is the primary action (HIG: one primary action per screen). Log in is a ghost link, never a filled button.
+
+Phone (under 48rem; in Spanish, under 64rem, because the labels are longer; set with `:lang(es)` or a class on `<html>`): the bar holds only the logo and a **Menu** button (`nav.menu.open`). The **language toggle and Log in / Your account move inside the panel**. The menu is a **disclosure panel**, not a tab bar and not a sheet over the content: `<button aria-expanded aria-controls>`; the panel lists, top to bottom, Find pros, Services, How it works, Resources, Agents (when present), then the language toggle, then the auth link, all as vertical rows of 44 px. Opening it moves nothing; Escape or the Close label (`nav.menu.close`) closes it and returns focus to the button. At 200% text size the panel scrolls inside the viewport (no clipped items).
 
 **The Agents link is cosmetic** (D7, `docs/04-agent-console.md` section 3). Rules:
 - It is **never in the static HTML**. The script adds it only after the session is known and the caller's own `profiles.role` (read under RLS) is `super_admin`. A user who edits the DOM to show it only reaches the "no access" screen; the server is the gate.
@@ -66,7 +67,7 @@ flowchart TD
   S -- signed out --> O[Show Log in]
   S -- signed in --> A[Show Your account]
   A --> R{profiles.role is super_admin?}
-  R -- yes --> G[Insert Agents link after Guide]
+  R -- yes --> G[Insert Agents link after Resources]
   R -- no --> N[No Agents link]
   R -- read fails --> N
 ```
@@ -86,7 +87,7 @@ Same on every page, same place (WCAG 3.2.6 Consistent Help).
 
 - Tagline: existing `home.footer.tagline`.
 - Area line: `footer.areas`.
-- A nav `aria-label="footer.nav.label"` with heading `footer.explore.title` and the same links as the header (Find pros, Services, How it works, Resources, Guide). **No Agents link in the footer.**
+- A nav `aria-label="footer.nav.label"` with heading `footer.explore.title` and the header's four links plus **Guide** (Find pros, Services, How it works, Resources, Guide). **No Agents link in the footer.**
 - Help block: heading `footer.help.title`, then the existing `home.footer.support` line (the support address is identical in both languages and is a `mailto:` link).
 - Copyright: existing `home.footer.copyright`.
 
@@ -99,8 +100,8 @@ Existing `home.footer.*` keys are reused, so the home page and every other page 
 - The sticky header must not hide a focused element: `scroll-padding-top` equals the header height (2.4.11).
 - Contrast 4.5:1 for link text, including over glass. With `prefers-reduced-transparency` the header is solid.
 - The logo link has an accessible name (`nav.home`), not just an image.
-- The language toggle changes `<html lang>`; the nav labels switch with it.
-- Spanish labels are longer ("Buscar profesionales", "Cómo funciona"). On desktop the items wrap to a second line or collapse to the Menu button at a wider breakpoint in Spanish. Design for the longest label, not the English one. At 320 px nothing scrolls sideways (1.4.10).
+- The language toggle changes `<html lang>`; the nav labels and the breakpoint switch with it. Inside the phone panel the toggle is a normal 44 px row, reachable by keyboard in reading order.
+- Spanish labels are longer ("Buscar profesionales", "Cómo funciona", "Iniciar sesión"). That is why the Menu button replaces the bar under 64rem in Spanish and under 48rem in English. Design for the longest label, not the English one. At 320 px nothing scrolls sideways (1.4.10).
 
 ## 3. How it works (`/how-it-works/`)
 
@@ -108,7 +109,7 @@ Purpose: in under a minute, a customer sees how booking works and a pro sees how
 
 Content, in order:
 1. `h1` `how.title`, then the lead `how.lead`.
-2. `h2` `how.customers.title`, a one-line lead, then an **ordered list** of four steps. Each step: a visible "Step n" label (`how.step.label`), a step title and one sentence.
+2. `h2` `how.customers.title`, a one-line lead, then an **ordered list** of four steps. Each step: the **number in a circle** (decorative to screen readers, `aria-hidden`), a **visually hidden** "Step {n}" (`how.step.label`) at the start of the item, a step title and one sentence. The number is shown once on screen and read once by a screen reader; "Step 1" is never visible next to the circle.
 3. Button `nav.book`.
 4. `h2` `how.pros.title`, a lead, an ordered list of four steps, the note `how.pros.note`, and `how.pros.notOpen`.
 
@@ -123,7 +124,7 @@ Page `<title>` and description: `how.meta.*`.
 
 Customer flow it describes: ZIP and size, price first, time, pro arrives. This is the same order as the booking flow (`knowledge/.../01-flow-spec-book-cleaning.md`).
 
-Accessibility: one `h1`; the two audiences are `h2` sections that can be reached by the heading list; steps are an `<ol>` so a screen reader says "list, 4 items"; the "Step n" label is real text, not a CSS counter only; no information in images; the two audiences are not colour-coded only. At 200% text the lists stay one column.
+Accessibility: one `h1`; the two audiences are `h2` sections that can be reached by the heading list; steps are an `<ol>` so a screen reader says "list, 4 items"; the hidden "Step n" is real text (so a screen reader says "Step 1, Tell us about your place"), not a CSS counter only, and the visible circle is `aria-hidden` so the number is not read twice; no information in images; the two audiences are not colour-coded only. At 200% text the lists stay one column.
 
 ## 4. Resources (`/resources/`)
 
@@ -178,14 +179,18 @@ flowchart TD
 |---|---|---|---|---|
 | `SUPABASE_URL` | Builds, Functions | All contexts | No | `guide.env.supabaseUrl` |
 | `SUPABASE_PUBLISHABLE_KEY` | Builds, Functions | All contexts | No | `guide.env.supabaseKey` |
-| `ANTHROPIC_API_KEY` | Functions | Production only | Yes | `guide.env.anthropic` |
-| `GITHUB_TOKEN` | Functions | Production only | Yes | `guide.env.githubToken` |
-| `GITHUB_REPO` | Functions | Production only | No | `guide.env.githubRepo` (value `martinezkelleymr/CleanConnect`) |
-| `CONSOLE_ENABLED` | Functions | Production only | No | `guide.env.consoleEnabled` |
-| `CONSOLE_SESSION_SECRET` (brief said `CONSOLE_COOKIE_SECRET`, see section 0) | Functions | Production only | Yes | `guide.env.consoleSecret` |
-| `CONSOLE_PASSWORD_HASH` | Functions | Production only | Yes | `guide.env.consolePassword` |
-| `JOB_SIGNING_SECRET` | Functions | Production only | Yes | `guide.env.jobSecret` |
-| Budget limits (only if `.env.example` lists names) | Functions | Production only | No | `guide.env.budgets` |
+| `CONSOLE_ENABLED` (must be exactly `true`) | Functions | Production only | No | `guide.env.consoleEnabled` |
+| `CONSOLE_COOKIE_SECRET` | Functions | Production only | Yes | `guide.env.consoleSecret` |
+| `CONSOLE_PASSWORD_HASH` (made with `node scripts/hash-console-password.mjs`) | Functions | Production only | Yes | `guide.env.consolePassword` |
+| `ANTHROPIC_API_KEY` (optional) | Functions | Production only | Yes | `guide.env.anthropic` |
+| `GITHUB_TOKEN` (optional) | Functions | Production only | Yes | `guide.env.githubToken` |
+| `GITHUB_REPO` (needed with the token) | Functions | Production only | No | `guide.env.githubRepo` (value `martinezkelleymr/CleanConnect`) |
+| `JOB_SIGNING_SECRET` (optional) | Functions | Production only | Yes | `guide.env.jobSecret` |
+| `CONSOLE_DAILY_BUDGET_CENTS` (optional, default 150) | Functions | Production only | No | `guide.env.budget` |
+
+Scopes and contexts are copied from `.env.example` (Wave 2 check). The rows are ordered by need: the first five are what the console needs to open at all; the rest add chat, Approve, background jobs and the spend limit. "Optional" is written at the start of each description (`guide.env.*`), in words, so it is not colour or position only. **Without `ANTHROPIC_API_KEY` or `GITHUB_TOKEN` the console opens read-only** (no chat, no Approve). `.env.example` also lists `CONSOLE_DAILY_TOKEN_BACKSTOP`; the guide leaves it out (it has a safe default and is an operator setting).
+
+The paragraph before the table (`guide.step1.body`) tells the reader the minimum. The table rows are literal markup; the names, the script command and `true` are wrapped with `lang="en"` in the Spanish page.
 
 Table accessibility: a real `<table>` with `<caption>` (the step title), `<th scope="col">` headers (`guide.env.header.*`) and `<th scope="row">` for the name. On a phone the table becomes stacked rows (each row a card with label/value pairs); it never scrolls sideways. The Secret column is words ("Yes"/"No" via the description), not an icon.
 
@@ -217,7 +222,7 @@ where id = 'YOUR-USER-ID'
                 and f.factor_type = 'totp' and f.status = 'verified');
 ```
   This is the statement in `docs/06-security.md` section 4a, with the placeholder renamed. The result message tells the reader what UPDATE 1 and UPDATE 0 mean (`guide.step6.result`). **The `auth.mfa_factors` column names are not verified against our project** (06 section 4 says so); Vera runs it on the preview project first.
-- **Step 7**: go to `/console/`, log in, enter the 6-digit code, then the console password. The button opens `/console/`.
+- **Step 7**: go to `/console/`, log in, enter the 6-digit code, then the console password. The button opens `/console/`. If the optional keys are not set, the console opens read-only (the lead can add them later without repeating steps 3 to 6).
 - Closing line `guide.stuck` (support address, same help place as the footer).
 
 ### 5.6 States and accessibility (guide)
@@ -234,7 +239,7 @@ where id = 'YOUR-USER-ID'
 - Code blocks: `tabindex="0"` only if they can scroll; text wraps by default (`white-space: pre-wrap`) so 320 px needs no sideways scroll; monospace at least 15 px; contrast 4.5:1 in both themes.
 - No colour-only meaning: "Secret: Yes" is text; warnings begin with a word ("Do not ...").
 - Language: code, URLs, variable names and menu names that stay in English in the dashboards are wrapped with `lang="en"` inside the Spanish page so a screen reader pronounces them correctly.
-- Search engines: `noindex` recommended (section 0, item 4).
+- Search engines: the page has `<meta name="robots" content="noindex">` (decided; section 0, item 4). Nell may add the matching `X-Robots-Tag` header in `netlify.toml`; that is not in my files.
 
 ## 6. Offline page and install prompt
 
@@ -264,7 +269,9 @@ flowchart TD
 
 ### 6.2 Install prompt
 
-Purpose: let people add CleanConnect to the home screen, **after** a moment of value, never on first load (HIG onboarding, `pwa-core`). The prompt is a small card (not a modal) at the bottom of the content, above any tab bar, with `install.title`, `install.body`, a primary **Install** button (`install.action`) and a plain **Not now** (`install.dismiss`).
+Purpose: let people add CleanConnect to the home screen, **after** a moment of value, never on first load (HIG onboarding, `pwa-core`). The prompt is a small card (not a modal) at the bottom of the content, above any tab bar, with `install.title`, `install.body`, a primary **Install** button (`install.action`) and a plain **Not now** (`install.dismiss`). The card is a region labelled `install.region` ("Install the app"). On iPhone the card's text is the one-line `install.ios.body` ("Tap the Share button, then choose Add to Home Screen.") with only **Not now**, because there is nothing to install by script; the three-step sheet below is the fuller version and may come later.
+
+**Key names used by Piper's code** (`src/pwa`): the code asks for `install.button` and `pwa.update.reload` and `pwa.update.later`. The catalog already has the same words as `install.action`, `install.update.action` and `install.update.later`, so I did not add duplicates; Piper switches the three lookups to the catalog names. `install.title`, `install.body` (catalog wording wins over the English fallback in the code) and `install.dismiss` already existed under the same names.
 
 When to show:
 - Android/Chromium: only after the `beforeinstallprompt` event has fired **and** a moment of value happened (a booking confirmed, or a second visit). The card's Install button calls the saved event's `prompt()`. On `appinstalled`, hide the card and say `install.installed` in a polite live region.
@@ -286,7 +293,7 @@ flowchart TD
   D -- other --> X
 ```
 
-Update prompt (service worker): when a new worker is waiting, show a bar with `install.update.body` and **Reload** (`install.update.action`) or **Later** (`install.update.later`). Never reload automatically and never while a booking, payment or form with typed data is open: wait until the person finishes or taps Reload.
+Update prompt (service worker): when a new worker is waiting, show a bar with the title `pwa.update.title`, the body `pwa.update.body` and **Reload** (`install.update.action`) or **Later** (`install.update.later`). (`install.update.body`, "A new version is ready.", is superseded by the two `pwa.update.*` strings and can be removed in a later pass.) Never reload automatically and never while a booking, payment or form with typed data is open: wait until the person finishes or taps Reload.
 
 States: Android card (default, dismissed, accepted, declined); iOS card and sheet; installed (nothing shown); offline (the card is not shown: `prompt()` needs the network for the first install).
 
@@ -303,6 +310,10 @@ Both pages use the shared header and footer and static HTML. Final content is Wa
 `h1` `svc.title`; `svc.status`; `svc.body`; a plain `<ul>` of four service types (`svc.type.standard`, `svc.type.deep`, `svc.type.moveOut`, `svc.type.turnover`) with **no prices** (prices and inclusions are Marco's and come in Wave 3); the primary action is **Book a cleaning** (`nav.book`). Meta `svc.meta.*`.
 
 States: static; offline as other pages. A11y: one `h1`; list semantics; the "coming soon" text is not hidden from screen readers; no empty cards or placeholder images.
+
+### 7.3 Pro availability strings
+
+The pro availability screen (hours a pro is free) is not specified here; this change only supplies its strings so the code does not ship English fallbacks. Time blocks are `avail.block.morning|afternoon|evening` ("Morning", "Afternoon", "Evening"). **Time labels for a slot ("8:00 AM to 12:00 PM") come from `Intl.DateTimeFormat` in the active language, so there are no keys for them.** `avail.sameWeekdays` is the label of the toggle that copies one day's hours to Monday through Friday (my reading of the key name; Piper confirms). `avail.empty` ("Set your hours to see jobs") is the empty state of the jobs list when no hours are set, with one action that opens the hours editor. Maria checks ES "Noche" (used for the 6 PM to 10 PM block; she may prefer "Tarde-noche" or an explicit hour range).
 
 ## 8. Agent Console states (`/console/`)
 
@@ -347,17 +358,28 @@ flowchart TD
 
 Mid-visit changes: a 401 or 403 on any later call replaces the page with the matching screen and **drops what was on screen** (agent data, chat, diff). No cached agent data is shown.
 
-### 8.2 Agent list (row 6)
+### 8.2 Agent list and layout (row 6)
 
-Purpose: choose an agent. Primary action: **Chat with {name}** on each card (one per card; the card's title is the link target).
-Content per agent card: name (`h2`), description (from `agents.json`), then a definition list: **Model** (`console.agent.model`), **Personality** (`console.agent.personality`), **Knowledge files** (`console.agent.knowledge`, a number). Model and agent names are not translated.
+Purpose: choose an agent. Primary action: **Chat with {name}** on each card (one per card).
+
+**Headings.** One `h1` for the whole console: `console.title` ("Agent Console"). Under it, `h2` `console.agents.title` ("Agents") heads the agent list. Each agent's name is a heading one level below it (`h3`) so the outline stays in order (see the hand-off: the brief said `h2` for the name; `h3` avoids skipping the "Agents" `h2`).
+
+**Phone (under 60rem), no agent selected: the full card list.** A `<ul>` of cards. Each card: the name (heading), the description (from `agents.json`), a definition list **Model** (`console.agent.model`), **Personality** (`console.agent.personality`), **Knowledge files** (`console.agent.knowledge`, a number), and the button **Chat with {name}** (`console.agent.open`). Model and agent names are not translated. Choosing an agent opens the chat full screen with the back link **All agents** (`console.agents.back`).
+
+**Desktop (60rem and wider): sidebar plus chat pane.**
+- Left, a sidebar `<nav>` labelled by the `h2` `console.agents.title`: one row per agent (name, with the model on a second line), the selected row marked `aria-current="true"` and a non-colour cue. Same data as the cards, so the dl facts (Model, Personality, Knowledge files) show in the pane header of the selected agent.
+- Right, the chat pane. With **no agent selected** it shows `console.agents.lead` ("Pick an agent to chat with.") and nothing else; no agent is chosen for the person and no chat starts by itself.
+- The selected agent is kept in the URL hash so Back and reload work. The back link `console.agents.back` is hidden at this width (the sidebar replaces it).
+
 At the top of the page, the **counters bar** (always visible on the console pages, in the same place): `console.counter.approvals` and `console.counter.deploys`, filled from the `session` action.
-States: loading (skeleton cards, `aria-busy`); empty (`console.agents.empty`); error (`console.agents.error` + button `console.retry`); offline (`offline.banner`; chat and approve disabled with a visible reason); budget reached (banner, section 8.4).
-Accessibility: list of cards is a `<ul>`; each card's button has the unique label `console.agent.open` (name inside), not a bare "Chat"; the dl is `<dl>` with `<dt>/<dd>`; text 4.5:1 on glass; at 200% the cards stack to one column.
+
+States: loading (skeleton cards or sidebar rows, `aria-busy`); empty (`console.agents.empty`); error (`console.agents.error` + button `console.retry`); offline (`offline.banner`; chat and approve disabled with a visible reason); budget reached (banner, section 8.4).
+
+Accessibility: each card's button has the unique label `console.agent.open` (name inside), not a bare "Chat"; the facts are a `<dl>` with `<dt>/<dd>`; text 4.5:1 on glass; at 200% text the cards stack to one column and the desktop layout falls back to the phone one (the breakpoint is in rem, so zoom triggers it); resizing across 60rem keeps the selected agent and the typed message.
 
 ### 8.3 Chat with streaming
 
-Layout: a back link **All agents** (`console.agents.back`), the `h1` `console.chat.title`, the counters bar, a conversation log, and a composer: a textarea labelled `console.chat.input.label` and a **Send** button (`console.chat.send`). While a reply streams, Send becomes **Stop** (`console.chat.stop`). One primary action at a time (Send).
+Layout: on phones a back link **All agents** (`console.agents.back`); the `h2` `console.chat.title` (the `h1` stays `console.title`); the counters bar, a conversation log, and a composer: a textarea labelled `console.chat.input.label` and a **Send** button (`console.chat.send`). While a reply streams, Send becomes **Stop** (`console.chat.stop`). One primary action at a time (Send).
 - Empty: `console.chat.empty`.
 - Each turn has a visible speaker label: `console.chat.you` or the agent's name (not colour only).
 - **Streaming and screen readers**: the reply element has `aria-live="polite"` and `aria-busy="true"` while text arrives, so a screen reader does not read every token; when the stream ends `aria-busy` turns `false` and the finished reply is read once. A separate status line (`role="status"`) says `console.chat.writing` at the start and `console.chat.ready` at the end. If the person taps Stop, the status says `console.chat.stopped`.
@@ -384,12 +406,16 @@ Purpose: let the lead read exactly what will change, then decide. **Primary acti
 
 Content, top to bottom:
 1. `h2` `console.proposal.title` and the agent's one-line summary.
-2. **The warning block** (always visible, not collapsible, before the buttons): title `console.proposal.warning.title` ("Approve saves to main and deploys the site"), body `console.proposal.warning.body` (uses `{left}` approvals). Plain text with a leading word, plus an icon that is decorative.
-3. Counters bar values repeated next to the buttons: approvals left and deploys this month (`console.counter.*`). At 15 or more deploys this month add `console.counter.deploys.warn`.
-4. `console.proposal.files` ("Files changed: n"), then one expandable section per file: a heading with the path and a status word (`console.proposal.file.added|modified|deleted`), and the diff.
+2. **The warning block** (always visible, not collapsible, before the buttons): title `console.proposal.warning.title` ("Approve saves this change to main and deploys the site."), body `console.proposal.warning.body` (uses `{left}` approvals). Plain text with a leading word, plus an icon that is decorative. The word "commit" is not used in the warning; it appears only on the success link (`console.approve.success.link`, "View the commit on GitHub"), where it names what the link opens.
+3. Counters bar values repeated next to the buttons: approvals left and deploys this month (`console.counter.*`, for example "Deploys this month: 12 of 18."). The deploy limit is 18; at 15 or more deploys this month add `console.counter.deploys.warn`, and at 18 `console.counter.deploys.blocked`.
+4. `console.proposal.files` ("Files changed: n"), then one `<details>` per file. The `<summary>` holds the path and a **status word** (`console.proposal.file.added|modified|deleted`: Added, Changed, Deleted), so the state is text, not colour. **The first file starts open**; the rest are closed.
 5. Buttons: **Reject** and **Approve**.
 
-Diff rendering: a monospace block, wrapped (no sideways scroll at 320 px), each line has a gutter with `+` or `-` **and** a visually hidden prefix (`console.proposal.diff.added` / `.removed`) so colour is never the only cue. The region has an accessible name `console.proposal.diff.label` (with the path). Long diffs are collapsed per file; the first file starts open. Never render agent text as HTML (`textContent` only).
+Diff rendering:
+- A monospace block per file, never rendered as HTML (`textContent` only).
+- **Under 40rem the diff wraps** (`white-space: pre-wrap`, long words break); there is **no sideways scroll** at 320 px.
+- **From 40rem the diff is a scroll region** with **line numbers** in a gutter: `role="region"`, `tabindex="0"`, accessible name `console.proposal.diff.label` (with the path), and it scrolls sideways inside itself without moving the page. Line numbers are decorative (`aria-hidden`).
+- Every changed line has a `+` or `-` marker in the gutter (decorative) **and** a short visually hidden prefix as real text: `console.proposal.diff.added.short` ("Added") or `console.proposal.diff.removed.short` ("Removed"), so a screen reader says "Added" then the line, and colour is never the only cue. The longer `console.proposal.diff.added` ("Added line") and `.removed` ("Removed line") stay in the catalog for **region labels only** (for example a legend or the accessible name of a group of lines), not for each line, so the reading is short.
 
 Approve disabled states (button `aria-disabled`, reason shown beside it and linked with `aria-describedby`):
 - no approvals left today: `console.counter.approvals.none`;
@@ -408,14 +434,15 @@ Approve disabled states (button `aria-disabled`, reason shown beside it and link
 
 ### 8.6 Counters (always visible on console pages)
 
-Two plain text lines in a bar below the page title: `console.counter.approvals` ("Approvals left today: 4 of 5") and `console.counter.deploys` ("Deploys this month: 12 of 18"). Values come from the `session` action and refresh after every approve. Never colour-only: a warning adds a text line (`console.counter.deploys.warn` from 15 deploys, `console.counter.deploys.blocked` at the limit). Numbers use plain digits in both languages. The bar is a `role="status"` region so a change after Approve is announced politely once.
+Two plain text lines in a bar below the page title: `console.counter.approvals` ("Approvals left today: 4 of 5.") and `console.counter.deploys` ("Deploys this month: 12 of 18."). Both end with a full stop so a screen reader pauses between them. Values come from the `session` action and refresh after every approve. Never colour-only: a warning adds a text line (`console.counter.deploys.warn` from 15 deploys, `console.counter.deploys.blocked` at the limit of 18). Numbers use plain digits in both languages. The bar is a `role="status"` region so a change after Approve is announced politely once.
 
 ### 8.7 Console accessibility (WCAG 2.2 AA)
 
-- Console is desktop-first but must work on a phone and at 200% text. No horizontal scroll at 320 px (diffs wrap).
-- Landmarks and headings: shared header and footer; `main`; one `h1` per screen state (the state's title); `h2` per agent, proposal, file.
+- Console is desktop-first but must work on a phone and at 200% text. No horizontal scroll at 320 px (diffs wrap under 40rem; from 40rem the diff scrolls inside its own labelled region).
+- Landmarks and headings: shared header and footer; `main`; one `h1` per screen state. For the gate screens (8.1 rows 1 to 5) it is the state's title; for the console itself (row 6 and the chat) it is `console.title`, with `h2` `console.agents.title`, `h2` `console.chat.title` and `h2` `console.proposal.title`. Agent names in the list are `h3`; each file is a `<details>` summary.
 - Focus: on every state change the heading of the new state receives focus (`tabindex="-1"`), the same pattern as the auth screens. Dialogs trap focus and return it to the button that opened them. No auto redirect.
-- Target size 44 px for Approve, Reject, Send, Stop, Open console; 24 px minimum anywhere else.
+- Target size 44 px for Approve, Reject, Send, Stop, Open console and the `<summary>` of each file; 24 px minimum anywhere else.
+- Voice control: the Spanish chat title (`console.chat.title`) and the button (`console.agent.open`) both use the verb "Conversar con {name}", so a person who says the words they see gets the control. English uses "Chat with {name}" in both.
 - Status messages (4.1.3): loading, writing, ready, counters, success, rejected are in polite live regions; errors that block a decision are `role="alert"`.
 - Authentication (3.3.8): the password field allows paste and password managers (`autocomplete="current-password"`, a show/hide control, no puzzle). The authenticator code allows paste and `autocomplete="one-time-code"` (owned by the auth screens).
 - Do not ask twice (3.3.7): the page does not ask for the console password again until the console cookie expires (30 min idle, 8 h absolute).
@@ -426,28 +453,28 @@ Two plain text lines in a bar below the page title: `console.counter.approvals` 
 
 | Screen | Key checks |
 |---|---|
-| Header and footer (2) | Landmarks and labels; skip link; 2.4.11 scroll padding; 44 px menu button; disclosure with `aria-expanded`; `aria-current`; 3.2.6 help in the same place; ES label length at 320 px |
-| How it works (3) | One `h1`, two `h2`; ordered lists; "Step n" as text; 200% text, one column |
+| Header and footer (2) | Landmarks and labels; skip link; 2.4.11 scroll padding; 44 px menu button; disclosure with `aria-expanded`; language toggle and Log in inside the phone panel; `aria-current`; 3.2.6 help in the same place; ES label length at 320 px and the wider Spanish breakpoint |
+| How it works (3) | One `h1`, two `h2`; ordered lists; hidden "Step n" as text and a decorative circle number; 200% text, one column |
 | Resources (4) | Descriptive link text; external-link notice for screen readers; grouped lists; 44 px rows |
 | Guide (5) | `<table>` semantics and a stacked phone layout; copy buttons with live status; wrapped code; `lang="en"` on English snippets in ES; no values; focus moves to the section on anchor |
 | Offline page (6.1) | Works with no script fetch; `lang` set; one button; polite banner for status |
 | Install card and iOS sheet (6.2) | Not focus-stealing; modal sheet traps and returns focus; steps are text; no motion if reduced |
 | Placeholders (7) | One `h1`; real text for "coming soon"; one primary action |
 | Console states (8.1) | Focus to the new heading; generic title before access; no leak of what the page contains |
-| Agent list (8.2) | Unique button names; `<dl>` for facts; skeleton with `aria-busy` |
+| Agent list (8.2) | Unique button names; `<dl>` for facts; one `h1`, `h2` Agents, `h3` names; sidebar `aria-current` on desktop; skeleton with `aria-busy` |
 | Chat (8.3) | Polite live region with `aria-busy` while streaming; speaker labels; text kept on error |
-| Proposal and dialogs (8.5) | Warning before the buttons; diff has text cues; Cancel default focus; double-submit blocked; errors in `role="alert"` |
+| Proposal and dialogs (8.5) | Warning before the buttons; diff has short hidden text prefixes; first file open, status word in each summary; wrapped under 40rem, labelled scroll region from 40rem; Cancel default focus; double-submit blocked; errors in `role="alert"` |
 | Counters (8.6) | Text, not colour; `role="status"` |
 
 Test with VoiceOver on iPhone and TalkBack on Android for: header menu, guide copy buttons, chat streaming, Approve dialog. Keyboard-only pass on desktop. Axe in every Playwright run, in EN and ES, on every page and dialog above (fail on serious or critical).
 
 ## 10. Test notes for Tessa (Playwright, iPhone, Pixel, desktop; EN and ES; axe)
 
-1. Header: Agents link absent for signed-out, `user` and `pro`; present only after a `super_admin` session; absent from the static HTML source.
+1. Header: four links (Find pros, Services, How it works, Resources) and no Guide link; Agents link absent for signed-out, `user` and `pro`; present only after a `super_admin` session; absent from the static HTML source. Under 48rem (EN) and 64rem (ES) only the logo and Menu show, and the language toggle and Log in are inside the panel.
 2. Console state matrix (8.1) with mocked function answers: 503, 401, 403 forbidden, 403 mfa_required (with and without a factor), 401 console_session_required, 200. For each: the `h1`, the focus target, no leak of agent names in non-200 states, and the document title is "CleanConnect" before 200.
 3. Chat: a mocked stream shows `aria-busy` true then false; Stop works; each error code shows its message and keeps the typed text.
-4. Proposal: the warning is visible before Approve; Approve opens the dialog with Cancel focused; double click sends one request; stale 409, 429, 401 and success paths; the commit link text and URL; counters update.
-5. Guide: every variable name from the table is present; no value-shaped strings (secret scan); copy button success and failure; the SQL block contains `YOUR-USER-ID` and the `exists` clause.
+4. Proposal: the diff wraps with no sideways scroll at 320 px and is a labelled scroll region with line numbers at 40rem and wider; the first file is open and each summary has a status word; each changed line has a hidden "Added"/"Removed" prefix; the warning is visible before Approve; Approve opens the dialog with Cancel focused; double click sends one request; stale 409, 429, 401 and success paths; the commit link text and URL; counters update.
+5. Guide: every variable name from the table is present (`CONSOLE_COOKIE_SECRET`, not `CONSOLE_SESSION_SECRET`); `noindex` meta present; no value-shaped strings (secret scan); copy button success and failure; the SQL block contains `YOUR-USER-ID` and the `exists` clause.
 6. Offline: with the network off, an uncached page shows `/offline.html` in the stored language; Try again reloads.
 7. Install: Android card appears only after the saved event and a moment of value; iOS sheet shows three steps; dismissed for 30 days.
 8. Resources: every URL in section 4 is present once and has `rel="noopener noreferrer"` when external.
@@ -455,7 +482,7 @@ Test with VoiceOver on iPhone and TalkBack on Android for: header menu, guide co
 
 ## 11. Key list (new keys) and string table
 
-Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `offline.`, `install.`, `console.`, `pros.`, `svc.`. Existing keys reused (not duplicated): `nav.book`, `nav.bookings`, `common.*`, `home.footer.*`, `auth.console.*`, `auth.error.offline`.
+Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `offline.`, `install.`, `console.`, `pros.`, `svc.`, and (Wave 2 fix round) `avail.` and `pwa.`. Existing keys reused (not duplicated): `nav.book`, `nav.bookings`, `common.*`, `home.footer.*`, `auth.console.*`, `auth.error.offline`.
 
 | Prefix | New keys (each in EN and ES) |
 |---|---|
@@ -465,12 +492,15 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `res.` | 40 |
 | `guide.` | 49 |
 | `offline.` | 6 |
-| `install.` | 14 |
-| `console.` | 81 |
+| `install.` | 16 |
+| `console.` | 83 |
 | `pros.` | 5 |
 | `svc.` | 9 |
-| **Total** | **247** |
+| `avail.` | 5 |
+| `pwa.` | 2 |
+| **Total** | **258** |
 
+First draft total was 247. Wave 2 fix round: +12 keys, -1 (`guide.env.budgets` replaced by `guide.env.budget`), so +11 net. Existing keys reused, not duplicated: `nav.book`, `nav.bookings` and the rest listed above. Text changed in 12 existing keys (EN) and 14 (ES; ES also changes `console.chat.title` and `guide.meta.description`): the two counters, `console.proposal.warning.title`, `console.error.commit`, `console.error.stale.body`, and seven `guide.env.*` descriptions.
 
 ### String table (EN / ES)
 
@@ -560,7 +590,7 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `res.link.guide.label` | Setup guide | Guía de configuración |
 | `res.link.guide.desc` | Step-by-step setup for the Agent Console. | Configuración paso a paso de la consola de agentes. |
 | `guide.meta.title` | Setup guide: CleanConnect | Guía de configuración: CleanConnect |
-| `guide.meta.description` | Step-by-step setup for the project lead: Netlify variables, Supabase sign-in settings, the authenticator and first access to the console. | Configuración paso a paso para el responsable del proyecto: variables de Netlify, ajustes de inicio de sesión de Supabase, el autenticador y el primer acceso a la consola. |
+| `guide.meta.description` | Step-by-step setup for the project lead: Netlify variables, Supabase sign-in settings, the authenticator and first access to the console. | Configuración paso a paso para el responsable del proyecto: variables de Netlify, ajustes de Supabase, autenticador y primer acceso a la consola. |
 | `guide.title` | Setup guide | Guía de configuración |
 | `guide.lead` | For the project lead. Follow these steps once, in order, to turn on the Agent Console. | Para el responsable del proyecto. Siga estos pasos una vez, en orden, para activar la consola de agentes. |
 | `guide.secretsNote` | Names are safe to share. Values are not. Never paste a key, token or password into this site, a chat or an email. | Los nombres se pueden compartir. Los valores no. Nunca pegue una clave, un token o una contraseña en este sitio, en un chat ni en un correo. |
@@ -578,14 +608,14 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `guide.env.header.what` | What it is | Qué es |
 | `guide.env.supabaseUrl` | Your Supabase project address. Find it in Supabase under Project Settings, then API. | La dirección de su proyecto de Supabase. La encuentra en Supabase, en Project Settings y luego API. |
 | `guide.env.supabaseKey` | The publishable key from the same page. It is built into the site and is meant to be public. | La clave publicable de la misma página. Se incluye en el sitio y está pensada para ser pública. |
-| `guide.env.anthropic` | Your Claude API key, from the Anthropic Console. Set a monthly spend limit there first. | Su clave de la API de Claude, de la Consola de Anthropic. Antes, fije allí un límite de gasto mensual. |
-| `guide.env.githubToken` | A fine-grained GitHub token for this repository only: Contents read and write, no Workflows, expiring within 90 days. | Un token de GitHub de acceso detallado solo para este repositorio: Contents con lectura y escritura, sin Workflows, con vencimiento en 90 días o menos. |
-| `guide.env.githubRepo` | The repository, written owner/name: martinezkelleymr/CleanConnect. | El repositorio, escrito como propietario/nombre: martinezkelleymr/CleanConnect. |
-| `guide.env.consoleEnabled` | Type true to turn the console on. Type false to switch it off. | Escriba true para activar la consola. Escriba false para apagarla. |
-| `guide.env.consoleSecret` | A long random value that signs your console session. Make one with a password manager. | Un valor largo y aleatorio que firma su sesión de la consola. Créelo con un administrador de contraseñas. |
-| `guide.env.consolePassword` | A hash of your console password, not the password itself. The password needs at least 20 random characters and must be used nowhere else. | Un hash de su contraseña de la consola, no la contraseña. La contraseña necesita al menos 20 caracteres aleatorios y no debe usarse en ningún otro lugar. |
-| `guide.env.jobSecret` | A long random value that signs background jobs. Use 64 random hex characters. | Un valor largo y aleatorio que firma las tareas en segundo plano. Use 64 caracteres hexadecimales aleatorios. |
-| `guide.env.budgets` | Budget limits, if .env.example lists any. Without them the defaults apply: 5 approvals a day and a stop at 18 deploys a month. | Los límites de presupuesto, si .env.example los incluye. Sin ellos se aplican los valores por defecto: 5 aprobaciones al día y un tope de 18 despliegues al mes. |
+| `guide.env.anthropic` | Optional. Your Claude API key, from the Anthropic Console. Without it the console is read-only and chat is off. Set a monthly spend limit there first. | Opcional. Su clave de la API de Claude, de la Consola de Anthropic. Sin ella la consola es de solo lectura y el chat no funciona. Antes, fije allí un límite de gasto mensual. |
+| `guide.env.githubToken` | Optional. A fine-grained GitHub token for this repository only: Contents read and write, no Workflows, expiring within 90 days. Without it the console is read-only and Approve is off. | Opcional. Un token de GitHub de acceso detallado solo para este repositorio: Contents con lectura y escritura, sin Workflows, con vencimiento en 90 días o menos. Sin él la consola es de solo lectura y Aprobar no funciona. |
+| `guide.env.githubRepo` | Needed with the token. The repository, written owner/name: martinezkelleymr/CleanConnect. | Se necesita junto con el token. El repositorio, escrito como propietario/nombre: martinezkelleymr/CleanConnect. |
+| `guide.env.consoleEnabled` | Type true, in lowercase and nothing else, to turn the console on. Any other value keeps it off. | Escriba true, en minúsculas y nada más, para activar la consola. Cualquier otro valor la mantiene apagada. |
+| `guide.env.consoleSecret` | A long random value that signs your console session. Make one with a password manager. If you change it, everyone is signed out of the console. | Un valor largo y aleatorio que firma su sesión de la consola. Créelo con un administrador de contraseñas. Si lo cambia, se cierra la sesión de todos en la consola. |
+| `guide.env.consolePassword` | A hash of your console password, not the password itself. Make it by running node scripts/hash-console-password.mjs in the project folder. The password needs at least 20 random characters and must be used nowhere else. | Un hash de su contraseña de la consola, no la contraseña. Créelo ejecutando node scripts/hash-console-password.mjs en la carpeta del proyecto. La contraseña necesita al menos 20 caracteres aleatorios y no debe usarse en ningún otro lugar. |
+| `guide.env.jobSecret` | Optional. A long random value that signs background jobs. Use 64 random hex characters. Without it, agent jobs are off. | Opcional. Un valor largo y aleatorio que firma las tareas en segundo plano. Use 64 caracteres hexadecimales aleatorios. Sin él, las tareas de los agentes no funcionan. |
+| `guide.env.budget` | Optional. The daily limit for AI spend, in US cents. If you leave it out, 150 applies (about $1.50 a day). | Opcional. El límite diario de gasto en IA, en centavos de dólar. Si no lo agrega, se usa 150 (unos $1.50 al día). |
 | `guide.step2.title` | Redeploy the site | Vuelva a desplegar el sitio |
 | `guide.step2.body` | New values only reach the site after a new deploy. In Netlify, open Deploys, then Trigger deploy, then Deploy site. Wait until it says Published. | Los valores nuevos solo llegan al sitio con un nuevo despliegue. En Netlify, abra Deploys, luego Trigger deploy y después Deploy site. Espere hasta que diga Published. |
 | `guide.step2.credits` | Do this once, after every value is in. Each deploy uses one of about 20 monthly credits on the Free plan. | Hágalo una sola vez, cuando todos los valores estén cargados. Cada despliegue usa uno de unos 20 créditos mensuales del plan gratuito. |
@@ -628,6 +658,10 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `install.update.body` | A new version is ready. | Hay una versión nueva lista. |
 | `install.update.action` | Reload | Recargar |
 | `install.update.later` | Later | Más tarde |
+| `install.region` | Install the app | Instalar la app |
+| `install.ios.body` | Tap the Share button, then choose Add to Home Screen. | Toque el botón Compartir y elija Agregar a pantalla de inicio. |
+| `pwa.update.title` | A new version is available | Hay una versión nueva disponible |
+| `pwa.update.body` | Reload to get the latest CleanConnect. Finish what you are doing first. | Recargue para obtener la versión más reciente de CleanConnect. Antes, termine lo que está haciendo. |
 | `pros.meta.title` | Find cleaning pros: CleanConnect | Buscar profesionales de limpieza: CleanConnect |
 | `pros.meta.description` | Browse vetted cleaning pros in Miami-Dade, Broward and Palm Beach. This page is coming soon. | Explore profesionales de limpieza verificados en Miami-Dade, Broward y Palm Beach. Esta página estará disponible pronto. |
 | `pros.title` | Find cleaning pros | Buscar profesionales de limpieza |
@@ -642,6 +676,11 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `svc.type.deep` | Deep clean | Limpieza profunda |
 | `svc.type.moveOut` | Move-out clean | Limpieza de mudanza |
 | `svc.type.turnover` | Vacation rental turnover | Limpieza entre huéspedes de alquiler vacacional |
+| `avail.block.morning` | Morning | Mañana |
+| `avail.block.afternoon` | Afternoon | Tarde |
+| `avail.block.evening` | Evening | Noche |
+| `avail.sameWeekdays` | Same hours Monday to Friday | Mismo horario de lunes a viernes |
+| `avail.empty` | Set your hours to see jobs | Indique su horario para ver trabajos |
 | `console.meta.title` | Agents: CleanConnect | Agentes: CleanConnect |
 | `console.title` | Agent Console | Consola de agentes |
 | `console.loading` | Checking your access... | Comprobando su acceso... |
@@ -673,7 +712,7 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `console.agent.personality` | Personality | Personalidad |
 | `console.agent.knowledge` | Knowledge files | Archivos de conocimiento |
 | `console.agent.open` | Chat with {name} | Conversar con {name} |
-| `console.chat.title` | Chat with {name} | Conversación con {name} |
+| `console.chat.title` | Chat with {name} | Conversar con {name} |
 | `console.chat.empty` | Say hello or describe the change you want. | Salude o describa el cambio que desea. |
 | `console.chat.input.label` | Message for {name} | Mensaje para {name} |
 | `console.chat.send` | Send | Enviar |
@@ -690,8 +729,8 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `console.budget.month.body` | The monthly AI limit is used up. Chat and agent jobs are paused until {date}. Approve, Reject and Revert still work. | Se agotó el límite mensual de IA. El chat y las tareas de los agentes están en pausa hasta el {date}. Aprobar, Rechazar y Revertir siguen funcionando. |
 | `console.budget.day.title` | Today's budget is used up | Se agotó el presupuesto de hoy |
 | `console.budget.day.body` | Today's AI budget is used up. Chat and agent jobs resume after midnight (New York time). | Se agotó el presupuesto de IA de hoy. El chat y las tareas de los agentes vuelven después de la medianoche (hora de Nueva York). |
-| `console.counter.approvals` | Approvals left today: {left} of {total} | Aprobaciones restantes hoy: {left} de {total} |
-| `console.counter.deploys` | Deploys this month: {used} of {limit} | Despliegues este mes: {used} de {limit} |
+| `console.counter.approvals` | Approvals left today: {left} of {total}. | Aprobaciones restantes hoy: {left} de {total}. |
+| `console.counter.deploys` | Deploys this month: {used} of {limit}. | Despliegues este mes: {used} de {limit}. |
 | `console.counter.deploys.warn` | You are close to the monthly deploy limit. Batch your changes into one proposal. | Está cerca del límite mensual de despliegues. Agrupe sus cambios en una sola propuesta. |
 | `console.counter.deploys.blocked` | The monthly deploy limit is reached. Approve is paused until next month. | Se alcanzó el límite mensual de despliegues. Aprobar está en pausa hasta el próximo mes. |
 | `console.counter.approvals.none` | No approvals left today. Try again after midnight (New York time). | No quedan aprobaciones hoy. Intente de nuevo después de la medianoche (hora de Nueva York). |
@@ -703,7 +742,9 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `console.proposal.diff.label` | Changes to {path} | Cambios en {path} |
 | `console.proposal.diff.added` | Added line | Línea agregada |
 | `console.proposal.diff.removed` | Removed line | Línea eliminada |
-| `console.proposal.warning.title` | Approve saves to main and deploys the site | Aprobar guarda en main y despliega el sitio |
+| `console.proposal.diff.added.short` | Added | Agregada |
+| `console.proposal.diff.removed.short` | Removed | Eliminada |
+| `console.proposal.warning.title` | Approve saves this change to main and deploys the site. | Aprobar guarda este cambio en main y despliega el sitio. |
 | `console.proposal.warning.body` | The change goes live in a few minutes and may use a deploy credit. You have {left} approvals left today. Reject it if you are not sure. | El cambio se publica en unos minutos y puede usar un crédito de despliegue. Le quedan {left} aprobaciones hoy. Rechácelo si no está seguro. |
 | `console.approve.action` | Approve | Aprobar |
 | `console.approve.confirm.title` | Approve this change? | ¿Aprobar este cambio? |
@@ -719,9 +760,9 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `console.reject.confirm.action` | Reject change | Rechazar cambio |
 | `console.reject.done` | Proposal rejected. Nothing was saved. | Propuesta rechazada. No se guardó nada. |
 | `console.error.stale.title` | The code changed after this proposal | El código cambió después de esta propuesta |
-| `console.error.stale.body` | A newer version of these files was saved. Nothing was committed. Ask the agent to redo it on the latest code. | Se guardó una versión más nueva de estos archivos. No se confirmó nada. Pida al agente que lo rehaga con el código más reciente. |
+| `console.error.stale.body` | A newer version of these files was saved, so this change was not applied. Nothing was changed. Ask the agent to redo it on the latest code. | Se guardó una versión más nueva de estos archivos, así que este cambio no se aplicó. No se cambió nada. Pida al agente que lo rehaga con el código más reciente. |
 | `console.error.stale.action` | Ask the agent to redo it | Pedir al agente que lo rehaga |
-| `console.error.commit` | The commit didn't go through. Nothing was saved. Try again. | El commit no se completó. No se guardó nada. Intente de nuevo. |
+| `console.error.commit` | The change didn't go through. Nothing was saved. Try again. | El cambio no se completó. No se guardó nada. Intente de nuevo. |
 | `console.error.githubAuth` | GitHub refused the request. The token may have expired. Check it in Netlify, then try again. | GitHub rechazó la solicitud. Es posible que el token haya vencido. Revíselo en Netlify e intente de nuevo. |
 
 ## 12. Definition of done

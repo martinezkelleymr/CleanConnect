@@ -103,10 +103,14 @@ export type AuditWriter = (input: AuditInput) => Promise<void>;
  */
 export function createAuditLog(store: BlobStore, opts: { now?: () => number; onError?: (err: unknown) => void } = {}): AuditWriter {
   const now = opts.now ?? Date.now;
+  let seq = 0;
   return async (input) => {
     const t = now();
     const entry = toEntry(input, t);
-    const key = `${utcMonthKey(t)}/${entry.t}-${randomBytes(6).toString('hex')}`;
+    // ISO time, then a per-instance sequence (stable order within one instance and millisecond), then randomness
+    // (no collision across instances). Entries from two instances in the same millisecond have no defined order.
+    seq = (seq + 1) % 1_000_000;
+    const key = `${utcMonthKey(t)}/${entry.t}-${String(seq).padStart(6, '0')}-${randomBytes(6).toString('hex')}`;
     try {
       await store.setJSON(key, entry, { onlyIfNew: true });
     } catch (err) {
