@@ -144,7 +144,7 @@ describe('anthropic mock: recording', () => {
       fetch(`${m.url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(req({ stream: false })) });
     expect((await send({ 'x-api-key': A.MOCK_API_KEY })).status).toBe(200);
     expect((await send({ authorization: `Bearer ${A.MOCK_API_KEY}` })).status).toBe(200);
-    for (const h of [{}, { 'x-api-key': '' }, { authorization: 'Bearer ' }, { authorization: 'Basic abc' }]) {
+    for (const h of <Array<Record<string, string>>>[{}, { 'x-api-key': '' }, { authorization: 'Bearer ' }, { authorization: 'Basic abc' }]) {
       const r = await send(h);
       expect(r.status).toBe(401);
       expect(await r.text()).not.toContain(A.MOCK_API_KEY);

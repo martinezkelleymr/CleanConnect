@@ -33,7 +33,7 @@ describe('ConsoleError is an HttpError with status, code, Retry-After and data (
   });
   it('503 through withErrors, with Retry-After', async () => {
     const h = withErrors(async () => { throw new ConsoleError(503, 'retry_later', { retryAfterSeconds: 5 }); });
-    const r = await h();
+    const r = await h(new Request('http://localhost/api/console/session'));
     expect([r.status, r.headers.get('retry-after'), (await r.json() as { error: string }).error]).toEqual([503, '5', 'retry_later']);
   });
 });

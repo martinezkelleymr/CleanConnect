@@ -35,7 +35,8 @@ async function wire(page: Page, opts: { who?: Who; configured?: boolean } = {}):
     const headers = new Headers(await r.allHeaders());
     headers.delete('cookie');
     if (cookie) headers.set('cookie', cookie);
-    const body = ['GET', 'HEAD'].includes(r.method()) ? undefined : (r.postDataBuffer() ?? undefined);
+    const buf = ['GET', 'HEAD'].includes(r.method()) ? null : r.postDataBuffer();
+    const body = buf ? new Uint8Array(buf) : undefined;
     const req = new Request(r.url(), { method: r.method(), headers, body });
     const res = new URL(r.url()).pathname.startsWith('/api/agent-chat') ? await h.chat(req) : await h.console(req);
     const set = res.headers.get('set-cookie');
