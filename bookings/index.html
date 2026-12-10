@@ -33,7 +33,8 @@
     </div>
   </header>
   <main id="main" class="page container stack">
-    <p class="alert alert--success" role="status" id="flash" hidden></p>
+    <p class="banner" id="offline-banner" role="status" hidden></p>
+    <p class="alert alert--success" role="status" id="flash" tabindex="-1" hidden></p>
     <section data-panel="loading" class="stack">
       <h1 data-i18n="bookings.title">My bookings</h1>
       <p><span class="spinner" aria-hidden="true"></span> <span role="status" data-i18n="common.loading">Loading...</span></p>
@@ -55,6 +56,7 @@
     <section data-panel="main" class="stack" hidden>
       <h1 data-i18n="bookings.title">My bookings</h1>
       <p role="status" aria-live="polite" data-status></p>
+      <section class="alert alert--info" id="cap" role="status" hidden><h2 id="cap-title"></h2><p id="cap-body"></p></section>
       <ul class="booking-list" id="list"></ul>
     </section>
     <dialog id="confirm-cancel" role="alertdialog" aria-labelledby="cc-title" aria-describedby="cc-body" class="card stack">
@@ -64,6 +66,19 @@
         <button class="btn btn--secondary" type="button" id="cc-keep" autofocus data-i18n="bookings.cancel.keep">Keep booking</button>
         <button class="btn btn--primary" type="button" id="cc-confirm" data-i18n="bookings.cancel.confirm">Cancel booking</button>
       </div>
+    </dialog>
+    <dialog id="choose" aria-labelledby="choose-title" class="dialog">
+      <form method="post" id="choose-form" class="stack" novalidate>
+        <h2 id="choose-title" class="dialog__title" tabindex="-1" data-i18n="bookings.choose.title">Choose a pro</h2>
+        <p id="choose-lead"></p>
+        <p class="alert alert--error" role="alert" id="choose-error" hidden></p>
+        <button type="button" class="btn btn--secondary" id="choose-retry" hidden data-i18n="auth.common.tryAgain">Try again</button>
+        <fieldset class="stack" id="choose-list"><legend class="visually-hidden" data-i18n="bookings.choose.title">Choose a pro</legend></fieldset>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn--secondary" id="choose-cancel" data-i18n="auth.common.cancel">Cancel</button>
+          <button type="submit" class="btn btn--primary" id="choose-confirm" disabled data-i18n="bookings.choose.confirm">Choose this pro</button>
+        </div>
+      </form>
     </dialog>
   </main>
   <footer class="site-footer">

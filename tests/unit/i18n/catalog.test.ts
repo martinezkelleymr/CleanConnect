@@ -71,7 +71,10 @@ describe('keys used in the code exist', () => {
     ...walk(path.join(root, 'auth'), ['.html']),
     ...walk(path.join(root, 'account'), ['.html']),
   ];
-  const srcFiles = walk(path.join(root, 'src'), ['.ts', '.js']).filter((f) => !f.includes(`${path.sep}i18n${path.sep}`));
+  // src/console has its own EN/ES catalog under src/console/strings (PP4); it is checked in the block below.
+  const consoleDir = `${path.sep}src${path.sep}console${path.sep}`;
+  const srcFiles = walk(path.join(root, 'src'), ['.ts', '.js'])
+    .filter((f) => !f.includes(`${path.sep}i18n${path.sep}`) && !f.includes(consoleDir));
 
   const used = new Map<string, string>(); // key -> first file
   const add = (k: string, f: string) => { if (!used.has(k)) used.set(k, path.relative(root, f)); };
@@ -99,5 +102,31 @@ describe('keys used in the code exist', () => {
   it('every used key exists in en.json and es.json', () => {
     const missing = [...used].filter(([k]) => !(k in en.flat) || !(k in es.flat)).map(([k, f]) => `${k} (${f})`);
     expect(missing).toEqual([]);
+  });
+});
+
+describe('Agent Console catalog (src/console/strings, PP4)', () => {
+  const dir = path.join(root, 'src/console');
+  const loadConsole = (l: 'en' | 'es') => {
+    const { _meta, ...rest } = JSON.parse(read(`src/console/strings/${l}.json`));
+    return flatten(rest);
+  };
+  const cen = existsSync(path.join(dir, 'strings/en.json')) ? loadConsole('en') : {};
+  const ces = existsSync(path.join(dir, 'strings/es.json')) ? loadConsole('es') : {};
+  const used = new Map<string, string>();
+  for (const f of walk(dir, ['.ts'])) {
+    for (const m of readFileSync(f, 'utf8').matchAll(/\bt\(\s*['"`]([A-Za-z0-9_.-]+)['"`]/g)) if (!used.has(m[1])) used.set(m[1], path.relative(root, f));
+  }
+  const html = path.join(root, 'console/index.html');
+  if (existsSync(html)) for (const m of readFileSync(html, 'utf8').matchAll(/data-i18n(?:-attr)?="(?:[a-z-]+:)?([^"]+)"/g)) used.set(m[1], 'console/index.html');
+
+  it('every key the console uses is in its own en.json and es.json', () => {
+    const missing = [...used].filter(([k]) => !(k in cen) || !(k in ces)).map(([k, f]) => `${k} (${f})`);
+    expect(missing).toEqual([]);
+  });
+  it('the console catalogs have the same keys and placeholders', () => {
+    expect(Object.keys(cen).sort()).toEqual(Object.keys(ces).sort());
+    const ph = (x: string) => (x.match(/\{[a-zA-Z]+\}/g) ?? []).sort().join(',');
+    expect(Object.keys(cen).filter((k) => ph(cen[k]) !== ph(ces[k] ?? ''))).toEqual([]);
   });
 });

@@ -81,7 +81,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     sourcemap: false,
-    cssCodeSplit: false,
+    cssCodeSplit: true, // per-page CSS: /console/ loads only src/console/console.css (PP4), the site pages only styles/
     assetsDir: 'assets',
     rollupOptions: {
       input: inputs,
