@@ -78,9 +78,15 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
-# The service worker is always revalidated, so an update reaches users (docs/02, pwa-core).
+# The service worker and the offline page are always revalidated, so an update reaches users (docs/02, pwa-core).
+# No scope-widening header is set anywhere: the worker keeps the default scope "/" (W1, checked by check-module-graph).
 [[headers]]
   for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/offline/*"
   [headers.values]
     Cache-Control = "no-cache"
 

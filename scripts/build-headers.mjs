@@ -67,7 +67,8 @@ const csp = [
 // Agent Console (X3): the same per-context CSP plus Trusted Types. With `trusted-types 'none'` no policy can be
 // created, and `require-trusted-types-for 'script'` makes any HTML sink (innerHTML, insertAdjacentHTML ...) throw in
 // Chromium. Linus's console UI therefore uses only textContent and DOM APIs.
-const consoleCsp = [csp, `require-trusted-types-for 'script'`, `trusted-types 'none'`, `frame-ancestors 'none'`].join('; ');
+// frame-ancestors 'none' is already in the base policy, so it is not repeated.
+const consoleCsp = [csp, `require-trusted-types-for 'script'`, `trusted-types 'none'`].join('; ');
 
 // Only Content-Security-Policy lives here. Every other header is in netlify.toml, so no header name is set twice.
 const out = `/*\n  Content-Security-Policy: ${csp}\n\n/console/*\n  Content-Security-Policy: ${consoleCsp}\n`;

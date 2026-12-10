@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "test -f scripts/build-agents-json.mjs || { echo 'build: scripts/build-agents-json.mjs is missing (owner: agent-console-engineer). Build stopped.' >&2; exit 1; } && node scripts/build-agents-json.mjs && vite build && node scripts/build-headers.mjs && node tests/secret-scan.mjs dist",
+    "build": "test -f scripts/build-agents-json.mjs || { echo 'build: scripts/build-agents-json.mjs is missing (owner: agent-console-engineer). Build stopped.' >&2; exit 1; } && node scripts/build-agents-json.mjs && vite build && node scripts/stamp-sw.mjs && node scripts/build-headers.mjs && node scripts/check-module-graph.mjs && node tests/secret-scan.mjs dist",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
