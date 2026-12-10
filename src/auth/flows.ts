@@ -35,6 +35,8 @@ export async function signUp(input: {
 
   // Only display_name and locale go in metadata. NEVER a role: user_metadata is user-editable and the
   // signup trigger ignores it (roles live only in profiles.role, granted by the lead).
+  // B10 contract with the trigger (private.handle_new_user): the key is exactly `display_name`. The trigger reads
+  // `display_name` first, then `full_name` / `name` (Google sends those), capped at 80 characters.
   const data: Record<string, string> = { locale: input.locale === 'es' ? 'es' : 'en' };
   const name = input.displayName?.trim();
   if (name) data.display_name = name.slice(0, 80);
