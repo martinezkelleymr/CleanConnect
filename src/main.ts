@@ -21,8 +21,14 @@ function renderToggle(): void {
       b.type = 'button';
       b.className = 'btn btn--ghost';
       b.lang = l;
-      b.textContent = t(l === 'en' ? 'common.language.enShort' : 'common.language.esShort');
-      b.setAttribute('aria-label', t(l === 'en' ? 'common.language.en' : 'common.language.es'));
+      // Visible short label first, full language name for screen readers after it, so the
+      // accessible name starts with the visible text (WCAG 2.5.3 Label in Name).
+      const short = document.createElement('span');
+      short.textContent = t(l === 'en' ? 'common.language.enShort' : 'common.language.esShort');
+      const full = document.createElement('span');
+      full.className = 'visually-hidden';
+      full.textContent = ` ${t(l === 'en' ? 'common.language.en' : 'common.language.es')}`;
+      b.append(short, full);
       b.setAttribute('aria-pressed', String(l === current));
       b.addEventListener('click', () => {
         if (l === getLocale()) return;

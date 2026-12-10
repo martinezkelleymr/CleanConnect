@@ -22,7 +22,8 @@ for (const next of EVIL) {
     await page.waitForTimeout(1500); // allow any (wrong) redirect to fire; this is a negative test
     expect(new URL(page.url()).hostname).toBe('localhost');
     expect(new URL(page.url()).pathname).toMatch(/^\/auth\/callback\/?$/);
-    expect(requested.some((u) => u.includes('evil.example'))).toBe(false);
+    // Our own page URL carries the test value in its query string; only a request TO that host is a failure.
+    expect(requested.some((u) => { try { return new URL(u).hostname.endsWith('evil.example'); } catch { return false; } })).toBe(false);
   });
 }
 

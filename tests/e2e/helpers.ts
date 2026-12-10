@@ -41,7 +41,13 @@ export function strsWithPrefix(locale: Locale, prefix: string): string[] {
 
 export async function setLocale(page: Page, locale: Locale) {
   await page.addInitScript((l) => {
-    try { localStorage.setItem('cc.locale', l); } catch { /* ignore */ }
+    // Seed the locale once per tab only, so a reload keeps whatever the user chose with the toggle.
+    try {
+      if (!sessionStorage.getItem('cc.test.localeSeeded')) {
+        localStorage.setItem('cc.locale', l);
+        sessionStorage.setItem('cc.test.localeSeeded', '1');
+      }
+    } catch { /* ignore */ }
   }, locale);
 }
 

@@ -28,6 +28,8 @@
 }
 .site-header nav a:hover { background: color-mix(in srgb, var(--cc-brand) 12%, transparent); }
 .site-header nav a[aria-current="page"] { color: var(--cc-brand); }
+/* A primary button in the header keeps its on-brand text (the header link color must not override it). */
+.site-header a.btn--primary, .site-header a.btn--primary:hover { color: var(--cc-on-brand); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .site-header {
     background: var(--cc-glass-regular);
