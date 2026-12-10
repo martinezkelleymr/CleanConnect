@@ -6,12 +6,17 @@ const PROTECTED = 'path is protected';
 const OUTSIDE = 'path is outside the allow-list';
 
 // The canonical lists, written out again here so a change to the policy file must be a change here too.
-const CANONICAL_ALLOW = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+// CL-3 (Argus): public/ is a static allow-list; no .html, .htm, .xhtml, .svg or .xml (each can carry script).
+const PUBLIC_STATIC = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,ttf,otf,webmanifest,txt}';
+const CANONICAL_ALLOW = ['src/**', PUBLIC_STATIC, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
 const CANONICAL_DENY = {
   '.github/**': ['.github/workflows/ci.yml', '.github/CODEOWNERS'],
   '.claude/**': ['.claude/agents/orchestrator.md', '.claude/skills/x/SKILL.md', '.claude/settings.json'],
   'knowledge/**': ['knowledge/qa-engineer/docs/a.md', 'knowledge/run-all.sh'],
   'CLAUDE.md': ['CLAUDE.md', 'src/CLAUDE.md', 'docs/CLAUDE.md'],
+  // CL-2: a bare .claude segment and CLAUDE*.md at any depth (Claude Code loads nested ones).
+  '.claude': ['.claude', 'src/.claude/x.md', 'docs/a/.Claude/settings.json'],
+  'CLAUDE*.md': ['CLAUDE.local.md', 'src/CLAUDE.local.md', 'docs/deep/Claude.md', 'tests/CLAUDE-notes.md'],
   'docs/decisions.md': ['docs/decisions.md'],
   'docs/adr/**': ['docs/adr/0007-auth.md'],
   '.env*': ['.env', '.env.local', 'src/.env.production', 'tests/.env.test'],
@@ -46,11 +51,19 @@ const CANONICAL_DENY = {
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts': [
     'src/pages/login.ts', 'src/pages/signup.ts', 'src/pages/forgot.ts', 'src/pages/reset.ts', 'src/pages/callback.ts',
     'src/pages/check-email.ts', 'src/pages/mfa.ts', 'src/pages/mfa-enroll.ts'],
+  // W2-3: the account page controller is a sign-in page entry (MFA, sign-out everywhere).
+  'src/pages/account.ts': ['src/pages/account.ts', 'SRC/Pages/Account.ts'],
   'public/**/*.{js,mjs,cjs}': ['public/sw2.js', 'public/a/b.mjs', 'public/x.cjs', 'public/deep/er/x.JS'],
   'src/pwa/**': ['src/pwa/register.ts', 'src/pwa/index.ts'],
   'offline/**': ['offline/index.html'],
   'public/.well-known/**': ['public/.well-known/assetlinks.json', 'public/.well-known/apple-app-site-association'],
   'tests/secret-scan.mjs': ['tests/secret-scan.mjs'],
+  // CL-3: public/ folders that shadow the sign-in, console, offline, account and pro pages.
+  'public/auth/**': ['public/auth/login/x.png'],
+  'public/console/**': ['public/console/a.txt'],
+  'public/offline/**': ['public/offline/x.png'],
+  'public/account/**': ['public/account/a.png'],
+  'public/pro/**': ['public/pro/a.webp'],
 };
 
 test('the policy file has exactly the canonical allow and deny lists', () => {
@@ -71,10 +84,19 @@ test('src/auth/** (sign-in code) is protected: the console cannot change flowTyp
 });
 
 test('JSON string catalogs and other public assets stay allowed; scripts and the sign-in import graph are denied', () => {
-  for (const p of ['src/i18n/en.json', 'src/i18n/README.md', 'public/icons/a.svg', 'public/jsx.txt', 'public/manifest.webmanifest', 'src/pages/book.ts'])
+  for (const p of ['src/i18n/en.json', 'src/i18n/README.md', 'public/icons/a.png', 'public/jsx.txt', 'public/manifest.webmanifest', 'src/pages/book.ts'])
     assert.equal(checkPath(p), null, p);
   for (const p of ['src/i18n/index.ts', 'public/js/app.js', 'src/pages/shell.ts'])
     assert.equal(checkPath(p), PROTECTED, p);
+});
+
+test('CL-3: public/ accepts only static file types; scripts are protected, everything else is outside the allow-list', () => {
+  for (const p of ['public/icons/icon-192.png', 'public/a.jpg', 'public/f/x.woff2', 'public/manifest.webmanifest', 'public/robots.txt', 'public/favicon.ico'])
+    assert.equal(checkPath(p), null, p);
+  for (const p of ['public/sitemap.xml', 'public/icons/icon.svg', 'public/a.htm', 'public/a.xhtml', 'public/page.html', 'public/data.json',
+    'public/a.wasm', 'public/x.css', 'public/noext', 'public/a.PNG', 'public/x.map'])
+    assert.equal(checkPath(p), OUTSIDE, p);
+  assert.equal(checkPath('public/js/app.js'), PROTECTED);
 });
 
 test('commit tree entries always use mode 100644 (no symlink, executable or submodule)', () => {

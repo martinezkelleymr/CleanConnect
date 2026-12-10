@@ -159,12 +159,13 @@ test.describe('bookings', () => {
   const pro = ana;
 
   test('Pick another pro opens the sheet; assignment_limit gives a calm message', async ({ page, supabase }) => {
-    await supabase('customer', {
+    const sb = await supabase('customer', {
       tables: { bookings: [row('d', { scheduled_at: iso(60), pro_declined_at: iso(-2) })] },
       rpc: {
         payments_enabled: false,
         list_available_pros: [{ pro_id: PRO1, public_name: 'Ana R.', rating: null, reviews_count: 0, jobs_completed: 0, languages: [], years_experience: null }],
         assign_pro: 'assignment_limit',
+        unassign_pro: 'unassigned',
       },
     });
     await page.goto('/bookings/');
@@ -175,6 +176,43 @@ test.describe('bookings', () => {
     await page.getByLabel('Ana R.').check();
     await page.click('#choose-confirm');
     await expect(page.locator('#flash')).toContainText('Any available pro');
+    // The sheet narrows to Any available pro, which unassigns.
+    await expect(page.locator('#choose input[name="choose"]')).toHaveCount(1);
+    await page.getByLabel('Any available pro').check();
+    await page.click('#choose-confirm');
+    await expect(page.locator('#choose')).toBeHidden();
+    expect(sb.calls.some((c) => c.path.endsWith('/unassign_pro'))).toBe(true);
+  });
+
+  test('after assignment_limit, leaving the sheet shows Finding a pro and no more choosing', async ({ page, supabase }) => {
+    const pro = { public_name: 'Ana R.', rating: null, reviews_count: 0, jobs_completed: 0, languages: [], active: true };
+    await supabase('customer', {
+      tables: { bookings: [row('p', { scheduled_at: iso(60), pro_id: PRO1, pro_assigned_at: iso(-1), pro })] },
+      rpc: {
+        payments_enabled: false,
+        list_available_pros: [{ pro_id: PRO2, public_name: 'Lee K.', rating: null, reviews_count: 0, jobs_completed: 0, languages: [], years_experience: null }],
+        assign_pro: 'assignment_limit',
+      },
+    });
+    await page.goto('/bookings/');
+    await page.getByRole('button', { name: 'Pick another pro' }).click();
+    await page.getByLabel('Lee K.').check();
+    await page.click('#choose-confirm');
+    await page.click('#choose-cancel');
+    await expect(page.locator('[data-bid="p"]')).toContainText('Finding a pro');
+    await expect(page.locator('[data-bid="p"]').getByRole('button', { name: 'Pick another pro' })).toHaveCount(0);
+  });
+
+  test('unassign refused with invalid_transition closes the sheet and refreshes', async ({ page, supabase }) => {
+    await supabase('customer', {
+      tables: { bookings: [row('d', { scheduled_at: iso(60), pro_declined_at: iso(-2) })] },
+      rpc: { payments_enabled: false, list_available_pros: [], unassign_pro: 'invalid_transition' },
+    });
+    await page.goto('/bookings/');
+    await page.getByRole('button', { name: 'Pick another pro' }).click();
+    await page.getByLabel('Any available pro').check();
+    await page.click('#choose-confirm');
+    await expect(page.locator('#choose-error')).toContainText('changed');
   });
 });
 

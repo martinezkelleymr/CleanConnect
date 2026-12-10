@@ -4,7 +4,8 @@
 //
 // The two lists below are the CANONICAL lists (also in the llm-safety skill). Keep them identical to
 // netlify/functions/_lib/console/paths.ts; tests/unit/console-paths.test.ts (row PP10) compares them.
-// Synced 2026-12-10 with the docs/06 section 19 denies (T1 to T4), Piper's PWA denies and O6.
+// Synced 2026-12-10 with paths.ts: the docs/06 section 19 denies (T1 to T4), Piper's PWA denies, O6, W2-3 (src/pages/account.ts),
+// CL-2 (nested .claude and CLAUDE*.md), CL-3 (public/ is a static allow-list; public/ folders that shadow pages) and CL-7 (invisible characters).
 // Glob rules (gitignore-like):
 //   - "dir/**"       anchored at the repo root: everything under dir.
 //   - a pattern with another "/" in it is anchored at the repo root ("docs/decisions.md").
@@ -15,11 +16,17 @@
 // Deny globs are matched case-insensitively (so ".CLAUDE/x" and "Netlify/x" are protected on
 // case-insensitive file systems); allow globs are case-sensitive.
 
-export const ALLOW_GLOBS = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+// CL-3 (Argus, 2026-12-10): public/ is an allow-list of static file types (raster images, icons, fonts, the manifest,
+// txt), not "everything except scripts". No .html, .htm, .xhtml, .svg or .xml: each can carry script when served from
+// our origin. The script deny below stays as a second line.
+export const PUBLIC_STATIC_GLOB = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,ttf,otf,webmanifest,txt}';
+export const ALLOW_GLOBS = ['src/**', PUBLIC_STATIC_GLOB, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
 
 export const DENY_GLOBS = [
   // Repo and agent files
-  '.github/**', '.claude/**', 'knowledge/**', 'CLAUDE.md', 'docs/decisions.md', 'docs/adr/**', '.env*',
+  '.github/**', '.claude/**', 'knowledge/**', 'CLAUDE.md',
+  // CL-2 (Argus): a `.claude` segment and CLAUDE*.md (CLAUDE.local.md...) at ANY depth; Claude Code loads nested ones.
+  '.claude', 'CLAUDE*.md', 'docs/decisions.md', 'docs/adr/**', '.env*',
   // Netlify and server code
   'netlify.toml', 'netlify/**', '**/_headers', '**/_redirects', 'public/sw.js',
   // Console and shared code
@@ -31,7 +38,7 @@ export const DENY_GLOBS = [
   'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'scripts/**',
   // Database (migrations, RLS and grants go through Git, never through the console)
   'supabase/**',
-  // O6 (the lead, 2026-12-10): the security doc that defines this policy.
+  // O6, decided by the lead 2026-12-10: the security doc that defines this policy.
   'docs/06-security.md',
   // docs/06 section 19 (Argus, 2026-12-10), findings T1 to T4:
   // T1/PP5: the sign-in pages' import graph: the page HTML folders, their controllers and the shared modules they
@@ -39,12 +46,16 @@ export const DENY_GLOBS = [
   'auth/**', 'console/**',
   'src/main.ts', 'src/i18n/*.ts', 'src/pages/_ui.ts', 'src/pages/shell.ts',
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
+  // W2-3 (Argus, 2026-12-10): the account page controller is a sign-in page entry too (MFA, sign-out everywhere).
+  'src/pages/account.ts',
   // T2/PP2/PP3: no script under public/ (a root-scope service worker) and the worker source.
   'public/**/*.{js,mjs,cjs}', 'src/pwa/**',
   // Piper: the offline fallback page folder (served by the service worker).
   'offline/**',
   // T4/PP2: app-association files tie our origin to an app.
   'public/.well-known/**',
+  // CL-3 (Argus): public/ folders that shadow the sign-in, console, offline, account and pro pages.
+  'public/auth/**', 'public/console/**', 'public/offline/**', 'public/account/**', 'public/pro/**',
   // T3/PP6: the build's secret scan gate (scripts/** is already denied above).
   'tests/secret-scan.mjs',
 ];
@@ -79,7 +90,9 @@ const ALLOW = ALLOW_GLOBS.map((g) => globToRegExp(g, '', true))   // allow: only
 const DENY = DENY_GLOBS.map((g) => globToRegExp(g, 'i'));
 
 // Invisible and bidi characters ("Trojan Source", docs/06 X5 and T17): refused in paths.
-const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+// CL-7 (Argus): also U+2028/2029, U+061C, U+2060 to U+2064, the soft hyphen, U+180E, C0 controls other than tab and
+// newline, DEL, and a lone carriage return (not before \n).
+const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u2028\u2029\u061C\u2060-\u2064\u00AD\u180E\x00-\x08\x0B\x0C\x0E-\x1F\x7F]|\r(?!\n)/;
 
 export function checkPath(path) {
   if (typeof path !== 'string' || path.length === 0 || path.length > MAX_PATH) return 'invalid path';

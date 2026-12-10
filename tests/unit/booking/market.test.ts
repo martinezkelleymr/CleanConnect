@@ -29,3 +29,21 @@ describe('assignPro: refusals arrive as data', () => {
     expect(await assignPro('b', 'p')).toMatchObject({ ok: false, word: 'rate_limited', messageKey: 'book.error.rateLimited' });
   });
 });
+
+import { unassignPro } from '../../../src/booking/market';
+
+describe('unassignPro (same contract as assignPro)', () => {
+  it('unassigned is success, and it calls the RPC with the booking id', async () => {
+    rpc.mockResolvedValue({ data: 'unassigned', error: null });
+    expect(await unassignPro('b1')).toEqual({ ok: true, data: 'unassigned' });
+    expect(rpc).toHaveBeenCalledWith('unassign_pro', { p_booking_id: 'b1' });
+  });
+  it.each(['not_found', 'invalid_transition', 'invalid_input'])('refusal %s arrives as data and becomes a failure', async (word) => {
+    rpc.mockResolvedValue({ data: word, error: null });
+    expect(await unassignPro('b1')).toMatchObject({ ok: false, word });
+  });
+  it('a raised rate_limited maps to the rate-limit wording', async () => {
+    rpc.mockResolvedValue({ data: null, error: { message: 'rate_limited', code: 'P0001' } });
+    expect(await unassignPro('b1')).toMatchObject({ ok: false, word: 'rate_limited', messageKey: 'book.error.rateLimited' });
+  });
+});
