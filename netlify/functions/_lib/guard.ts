@@ -228,9 +228,11 @@ function claimsAreValid(claims: Claims, url: string): boolean {
  * with the runbook (docs/runbooks/jwt-signing-keys.md).
  *
  * Accepted for now: a well-shaped ES256 token with a kid the project does not have (a forger can pick any kid).
- * auth-js then makes one JWKS fetch (cached for a short time) and, finding no key, one GET /auth/v1/user, which
- * answers 401. So a forger costs at most one JWKS fetch plus one /user call per request. Expired tokens never get that
- * far: getClaims checks exp first. Mitigations: the per-IP rate limits on the routes and Auth's own limit on /user.
+ * auth-js then makes one JWKS fetch and, finding no key, one GET /auth/v1/user, which answers 401. auth-js never
+ * caches a JWKS miss, so a forger costs one JWKS fetch plus one /user call on EVERY request. Expired tokens never get
+ * that far: getClaims checks exp first. TODO before the first ordinary claims-mode route ships (none does today): keep
+ * the public JWKS in the module, refetch at most once per 60 s on an unknown kid, answer 401 locally if still unknown,
+ * pass { jwks } to getClaims, and expect 0 /user calls in the test (docs/runbooks/jwt-signing-keys.md). Mitigations: the per-IP rate limits on the routes and Auth's own limit on /user.
  * We could also pin the kid list, but that breaks on rotation; revisit if abuse shows up in the logs.
  */
 function hasAcceptableHeader(token: string): boolean {
