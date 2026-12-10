@@ -1,6 +1,7 @@
 // Shared boot for every page: locale, language toggle, "not configured" banner.
 import { applyTranslations, getLocale, setLocale, t, type Locale } from './i18n';
 import { isAuthConfigured } from './auth/config';
+import { initPwa } from './pwa';
 
 const listeners = new Set<() => void>();
 
@@ -70,3 +71,4 @@ function refresh(): void {
 
 renderBanner();
 refresh();
+initPwa();

@@ -14,8 +14,11 @@ export const VALUE_RULES = [
   ['sk-ant- (Anthropic key)', /sk-ant-[A-Za-z0-9_-]{20,}/],
   ['github_pat_ (GitHub token)', /github_pat_[A-Za-z0-9_]{20,}/],
   ['ghp_ (GitHub token)', /ghp_[A-Za-z0-9]{30,}/],
+  // OAuth, user-to-server, server-to-server and refresh tokens. The lookbehind keeps a long identifier that merely
+  // ends in these letters (for example a snake_case name) from matching; a real token is never glued to a letter.
+  ['gho_/ghu_/ghs_/ghr_ (GitHub OAuth, user, server, refresh token)', /(?<![A-Za-z0-9])gh[ousr]_[A-Za-z0-9]{30,}/],
   ['sk_live_/sk_test_ (Stripe secret key)', /sk_(?:live|test)_[A-Za-z0-9]{20,}/],
-  ['rk_live_ (Stripe restricted key)', /rk_live_[A-Za-z0-9]{20,}/],
+  ['rk_live_/rk_test_ (Stripe restricted key)', /rk_(?:live|test)_[A-Za-z0-9]{20,}/],
   ['whsec_ (Stripe webhook secret)', /whsec_[A-Za-z0-9]{20,}/],
   ['PEM private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ['JWT-like token', /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/],

@@ -9,6 +9,8 @@ node_modules/
 # Build and tool output
 dist/
 .netlify/
+# Generated at build time by scripts/build-agents-json.mjs (agent summary and prompts)
+netlify/functions/_generated/
 test-results/
 playwright-report/
 coverage/

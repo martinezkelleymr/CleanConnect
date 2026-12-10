@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/build-headers.mjs && node tests/secret-scan.mjs dist",
+    "build": "test -f scripts/build-agents-json.mjs || { echo 'build: scripts/build-agents-json.mjs is missing (owner: agent-console-engineer). Build stopped.' >&2; exit 1; } && node scripts/build-agents-json.mjs && vite build && node scripts/build-headers.mjs && node tests/secret-scan.mjs dist",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -17,6 +17,9 @@
     "scan": "node tests/secret-scan.mjs dist ."
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.19.0",
+    "@netlify/blobs": "11.1.13",
+    "@netlify/functions": "7.0.0",
     "@supabase/supabase-js": "^2.120.0",
     "qrcode": "^1.5.4"
   },
@@ -26,8 +29,12 @@
     "@types/node": "^22.0.0",
     "@types/qrcode": "^1.5.5",
     "jsdom": "^26.0.0",
+    "netlify-cli": "27.27.0",
     "typescript": "^5.9.0",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "tar": "8.1.7"
   }
 }

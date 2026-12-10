@@ -17,6 +17,6 @@
     "allowSyntheticDefaultImports": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "tests", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"],
+  "include": ["src", "netlify", "tests", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"],
   "exclude": ["node_modules", "dist", "knowledge", "docs", "supabase", ".claude"]
 }

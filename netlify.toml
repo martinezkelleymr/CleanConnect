@@ -1,7 +1,8 @@
 # CleanConnect Netlify config (Free plan). Owner: Nell (netlify-engineer). Reviewed by Argus (security-expert).
-# No secrets here. Browser values come from the Netlify UI at build time (see vite.config.ts allow-list).
+# No secrets here: values come from the Netlify UI or CLI (.env.example lists the names).
 # The Content-Security-Policy is NOT here: scripts/build-headers.mjs writes it per context to dist/_headers.
-# Keep every header name in only one place per path, so no two rules fight over the same header.
+# Each header name is set once per path, so no two rules fight over the same header.
+# Changes to this file and to headers need an Argus review (docs/06 §16); the Agent Console cannot edit it.
 
 [build]
   command = "npm run build"
@@ -16,25 +17,59 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
+  # Files the functions read at run time (the agent prompts and the generated summary). They are bundled
+  # into the function artifacts only; they are not public static files.
+  included_files = ["netlify/functions/_generated/**", "knowledge/**", ".claude/agents/**"]
 
+# Function routes. A function with config.path keeps its own route; this rewrite maps a flat function
+# name (/api/agent-chat -> /.netlify/functions/agent-chat). Nested console routes must use config.path
+# (see the hand-off report). Static files win over this rule because force is not set.
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/:splat"
+  status = 200
+
+# The Agents page is part of the console now.
+[[redirects]]
+  from = "/agents/"
+  to = "/console/"
+  status = 301
+
+# One Referrer-Policy for the whole site (B4). Nothing we load needs a Referer, so the strictest value is safe
+# everywhere. The auth pages also carry <meta name="referrer" content="no-referrer"> (Piper).
+# B11: HSTS with includeSubDomains and preload is fine on netlify.app. Before a custom apex domain is attached,
+# re-review it with Argus: preload is close to permanent.
 [[headers]]
   for = "/*"
   [headers.values]
     Strict-Transport-Security = "max-age=63072000; includeSubDomains; preload"
     X-Content-Type-Options = "nosniff"
-    Referrer-Policy = "strict-origin-when-cross-origin"
+    Referrer-Policy = "no-referrer"
     Permissions-Policy = "camera=(), microphone=(), geolocation=(self)"
 
-# Reset and OAuth codes must not leak in the Referer header (docs/06 §6).
+# Signed-in and personal pages must not be cached (back-forward and shared devices; docs/06 §10).
 [[headers]]
   for = "/auth/*"
   [headers.values]
-    Referrer-Policy = "no-referrer"
     Cache-Control = "no-store"
 
-# Signed-in pages must not be cached (back-forward and shared devices).
 [[headers]]
   for = "/account/*"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/book/*"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/bookings/*"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/pro/*"
   [headers.values]
     Cache-Control = "no-store"
 
@@ -43,12 +78,18 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# The service worker is always revalidated, so an update reaches users (docs/02, pwa-core).
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
 [[headers]]
   for = "/manifest.webmanifest"
   [headers.values]
     Content-Type = "application/manifest+json"
 
-# Agent Console (not in this wave): noindex, never cached. Its tighter CSP is added with the console.
+# Agent Console: noindex, never cached. Its tighter CSP is added to dist/_headers with the console (Linus, Nell).
 [[headers]]
   for = "/console/*"
   [headers.values]

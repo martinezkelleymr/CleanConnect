@@ -1,0 +1,138 @@
+// Anthropic spend guards in the `budgets` Blobs store (docs/04 section 3.4, docs/06 section 12, O4).
+//
+// Lead decision on O4 (2026-12-10, relayed by the orchestrator): daily limit 150 cents of ESTIMATED spend
+// (America/New_York day) with a 1,000,000-token backstop. Both are configurable:
+//   CONSOLE_DAILY_BUDGET_CENTS     default 150
+//   CONSOLE_DAILY_TOKEN_BACKSTOP   default 1000000
+// The $50 monthly hard limit (D10.4) is enforced by Anthropic. When a call hits it, the caller sets
+// `anthropic_blocked_until` (00:00 UTC on the 1st of next month) with blockUntilNextMonth(): one audit entry, and from
+// then on checkBudget() refuses chat and job starts with 429 budget_reached BEFORE any Claude call.
+// Approve, Reject and Revert never call this module: they keep working at the limit.
+//
+// Spend is kept in integer nano-cents (models.ts) and reported in whole cents, rounded up.
+
+import type { BlobStore } from './common';
+import { ConsoleError, STRONG, nextNyMidnight, nextUtcMonthStart, nyDayKey, secondsUntil, updateJSON, utcMonthKey, writeIf } from './common';
+import type { AuditWriter } from './audit';
+import type { ModelId, Usage } from './models';
+import { NANO_PER_CENT, estimateNanoCents, nanoToCents, totalTokens } from './models';
+
+export const DEFAULT_DAILY_BUDGET_CENTS = 150;
+export const DEFAULT_DAILY_TOKEN_BACKSTOP = 1_000_000;
+export const BLOCK_KEY = 'anthropic_blocked_until';
+
+export interface BudgetConfig {
+  dailyBudgetCents: number;
+  dailyTokenBackstop: number;
+}
+
+/** A missing or malformed value falls back to the default (the defaults are the restrictive lead decision). */
+export function readBudgetConfig(env: Record<string, string | undefined>): BudgetConfig {
+  const int = (raw: string | undefined, def: number) => {
+    if (raw === undefined || !/^\d{1,12}$/.test(raw.trim())) return def;
+    const n = Number(raw.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : def;
+  };
+  return {
+    dailyBudgetCents: int(env.CONSOLE_DAILY_BUDGET_CENTS, DEFAULT_DAILY_BUDGET_CENTS),
+    dailyTokenBackstop: int(env.CONSOLE_DAILY_TOKEN_BACKSTOP, DEFAULT_DAILY_TOKEN_BACKSTOP),
+  };
+}
+
+interface Counter { tokens: number; nano_cents: number; calls: number }
+interface BlockFlag { until: string; set_at: string; code: string }
+
+const dayKey = (now: number) => `daily/${nyDayKey(now)}`;
+const monthKey = (now: number) => `monthly/${utcMonthKey(now)}`;
+const asCounter = (v: unknown): Counter => {
+  const o = (v && typeof v === 'object' ? v : {}) as Partial<Counter>;
+  const n = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : 0);
+  return { tokens: n(o.tokens), nano_cents: n(o.nano_cents), calls: n(o.calls) };
+};
+
+async function readBlock(store: BlobStore, now: number): Promise<number | null> {
+  const flag = (await store.get(BLOCK_KEY, STRONG)) as Partial<BlockFlag> | null;
+  if (!flag || typeof flag.until !== 'string') return null;
+  const until = Date.parse(flag.until);
+  return Number.isFinite(until) && until > now ? until : null;
+}
+
+/**
+ * Call before every Claude request (chat turn, job start, each job step). Throws ConsoleError 429 with Retry-After:
+ * `budget_reached` while the monthly flag is set, `token_budget_exhausted` when today's estimated spend or tokens are
+ * at the limit. One call can overshoot by at most its max_tokens (docs/06 section 12).
+ */
+export async function checkBudget(store: BlobStore, config: BudgetConfig, now = Date.now()): Promise<void> {
+  const until = await readBlock(store, now);
+  if (until !== null) throw new ConsoleError(429, 'budget_reached', { retryAfterSeconds: secondsUntil(now, until) });
+  const today = asCounter(await store.get(dayKey(now), STRONG));
+  if (today.nano_cents >= config.dailyBudgetCents * NANO_PER_CENT || today.tokens >= config.dailyTokenBackstop) {
+    throw new ConsoleError(429, 'token_budget_exhausted', { retryAfterSeconds: secondsUntil(now, nextNyMidnight(now)) });
+  }
+}
+
+/** Adds one response's usage to today's and this month's counters. Returns the estimated cost in nano-cents. */
+export async function recordUsage(store: BlobStore, usage: Usage | null | undefined, requested: ModelId,
+  served?: string | null, now = Date.now()): Promise<number> {
+  const tokens = totalTokens(usage);
+  const nano = estimateNanoCents(usage, requested, served);
+  if (tokens === 0 && nano === 0) return 0;
+  const add = (c: unknown): Counter => {
+    const x = asCounter(c);
+    return { tokens: x.tokens + tokens, nano_cents: x.nano_cents + nano, calls: x.calls + 1 };
+  };
+  await updateJSON<Counter>(store, dayKey(now), add);
+  await updateJSON<Counter>(store, monthKey(now), add);
+  return nano;
+}
+
+/**
+ * Sets the monthly block flag after Anthropic refused with a budget error (claude.ts isBudgetError). Idempotent: only
+ * the call that actually sets a new flag writes the audit entry, so a burst of failing calls audits once.
+ * Returns true if this call set the flag.
+ */
+export async function blockUntilNextMonth(store: BlobStore, audit: AuditWriter | null, ctx: { userId?: string | null } = {},
+  now = Date.now()): Promise<boolean> {
+  const until = nextUtcMonthStart(now);
+  const flag: BlockFlag = { until: new Date(until).toISOString(), set_at: new Date(now).toISOString(), code: 'budget_reached' };
+  for (let i = 0; i < 3; i++) {
+    const entry = await store.getWithMetadata(BLOCK_KEY, STRONG);
+    const current = entry?.data as Partial<BlockFlag> | null | undefined;
+    if (current && typeof current.until === 'string' && Date.parse(current.until) > now) return false; // already blocked
+    const won = entry?.etag
+      ? await writeIf(store, BLOCK_KEY, flag, { onlyIfMatch: entry.etag })
+      : await writeIf(store, BLOCK_KEY, flag, { onlyIfNew: true });
+    if (won) {
+      await audit?.({ event: 'budget_reached', userId: ctx.userId ?? null, code: 'anthropic_spend_limit' });
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface BudgetStatus {
+  tokens_today: number;
+  spent_cents_today: number;
+  daily_budget_cents: number;
+  daily_token_backstop: number;
+  /** Estimated, from usage x the price table. The Anthropic Console is the source of truth. */
+  estimated_month_cents: number;
+  blocked_until: string | null;
+  daily_resets_at: string;
+}
+
+/** For the `session` action: what the console shows next to Send and Start job. */
+export async function budgetStatus(store: BlobStore, config: BudgetConfig, now = Date.now()): Promise<BudgetStatus> {
+  const today = asCounter(await store.get(dayKey(now), STRONG));
+  const month = asCounter(await store.get(monthKey(now), STRONG));
+  const until = await readBlock(store, now);
+  return {
+    tokens_today: today.tokens,
+    spent_cents_today: nanoToCents(today.nano_cents),
+    daily_budget_cents: config.dailyBudgetCents,
+    daily_token_backstop: config.dailyTokenBackstop,
+    estimated_month_cents: nanoToCents(month.nano_cents),
+    blocked_until: until === null ? null : new Date(until).toISOString(),
+    daily_resets_at: new Date(nextNyMidnight(now)).toISOString(),
+  };
+}

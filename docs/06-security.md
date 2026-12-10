@@ -717,6 +717,264 @@ Scope: commits e894c1d, 64630e1 and b901d9a (the build brief), and db8ff0f, whic
 
 ---
 
+## 19. Advance threat model for the next release (2026-12-10)
+
+Owner: Argus. Status: **design requirements**. Nothing in this section is built yet. The release adds:
+- public **Find pros**, **Services**, **How it works**, **Resources** and **Guide** pages;
+- the **pro application** and the **pro dashboard** (services, weekly availability, accept, start and complete, and assigning a pro to a booking);
+- a **service worker** with an offline fallback;
+- the **Agent Console** at `/console/`:
+  - the agent list from `.claude/agents` and the knowledge folders, bundled into the functions;
+  - chat through a Netlify Function, using each agent's model;
+  - `propose_change` → diff → Approve, which commits to `main` through the GitHub Git Data API with `GITHUB_TOKEN`;
+  - Netlify Blobs for proposals, the audit log and budgets;
+  - the two code-based rate-limit rules.
+
+**How to use this section.** Each row is one testable requirement with an owner and the way Tessa verifies it. Waves 2 to 5 use these rows as the review checklist: I review each wave's code against the rows for what it ships. Every row listed for a wave in 19.5 blocks that wave until it is met; the gaps behind the rows, with severities, are in 19.4. Row IDs are stable, so findings and test names can refer to them (for example `T19-PP3`). "[A]" marks an assumption that its owner confirms.
+
+### 19.1 Assets, entry points and trust boundaries (new in this release)
+
+| Assets | Entry points | Trust boundaries |
+|---|---|---|
+| The repository and production (one Approve = one commit to `main` = one deploy, D2) | `/api/agent-chat`, `/api/console/:action[/:id]`, `agent-job-background` | Browser ↔ console functions ↔ GitHub and Claude |
+| Agent prompts and knowledge (internal design detail; must hold no secrets) | The `agents` action; the function bundle | Build ↔ function bundle (never `dist/`) |
+| Model output: proposals, diffs, commit messages, chat text | `propose_change`, the diff view, the chat pane | Claude (untrusted output) ↔ function ↔ console page |
+| Customer addresses, `access_notes` and lockbox codes | The new job-access RPC | Assigned pro ↔ Supabase (RLS plus one narrow RPC) |
+| Pro applications (personal data) and the `pro` role | The application form; the lead's SQL | Applicant ↔ Supabase; lead ↔ SQL editor only (D7) |
+| Pro public profile; pro availability (it shows when a pro is out at work) | Find pros (anon REST) | Anonymous browser ↔ Supabase as `anon` |
+| Sessions in `localStorage`, and the console cookie | The service worker (it sees every same-origin request, `Authorization` headers included) | Service worker ↔ every page and `/api/*` |
+| Budgets: Anthropic $50/month (D10.4), about 20 deploys a month, 5 approvals a day | Chat, jobs, Approve | Blobs counters ↔ functions |
+
+### 19.2 STRIDE quick pass
+
+| STRIDE | Threat | Rows |
+|---|---|---|
+| Spoofing | Stolen admin session or cookie reaches Approve; a forged background-job trigger | S1–S7, K6 |
+| Spoofing | Cross-site request drives Approve | C1–C8 |
+| Tampering | Prompt injection makes an agent propose a harmful change; the proposal changes between review and Approve | P1–P10, PP1–PP10, C6 |
+| Tampering | An allowed file is used to plant code that runs inside the console, the sign-in pages or the service worker | PP3–PP6, W1 (finding T1, T2) |
+| Tampering | A pro assigns themself to a job, or a user makes themself a pro | R1–R12 |
+| Repudiation | "Who approved this?"; "who read the lockbox code?" | K8, G5, R8 |
+| Information disclosure | Model output or pro bios run as script (XSS); cached private pages; secrets in the agent bundle; too many anon pro columns | X1–X8, W2–W8, A1–A7, U1–U8 |
+| Denial of service and cost | Spend and deploy burn; counter races; the kill switch fails open | K1–K9 |
+| Elevation of privilege | Token scope larger than needed; force-push or history rewrite; a new definer RPC opened to `anon` | G1–G7, R10, U3 |
+
+### 19.3 Requirements checklist
+
+#### A. Prompt injection into `propose_change` (owner: Linus unless noted)
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| P1 | The agent's tools are exactly `list_files`, `read_file` and `propose_change`. There is no shell, network, fetch, eval or "commit" tool. A test lists the tool names sent to Claude | Linus | Vitest: snapshot of the `tools` array for chat and for jobs |
+| P2 | `propose_change` only **stores** a pending proposal. No function path goes from a tool call to GitHub. Approve is a separate POST that passes the full gate | Linus | Vitest: run a mocked job that calls `propose_change`; the GitHub mock gets zero write calls |
+| P3 | Proposals are created **only** from a `tool_use` block in a Claude response that the server received in this run. No route takes a proposal body from the browser. Client chat history is text only: tool blocks, images, documents and `system` roles are refused (`400 invalid_input`). So a browser cannot forge a `tool_use` or a `tool_result` | Linus | Vitest: chat bodies with `tool_use`, `tool_result`, `image` or `role: "system"` → 400; no route besides the job loop writes to the `proposals` store |
+| P4 | Tool input is validated on the server, whatever the schema says: strict schema plus our own checks (path policy, ≤ 20 files, ≤ 200 KB, UTF-8, no NUL). A tool call when `stop_reason` is `max_tokens` is not run. A failure returns `is_error: true` and stores nothing | Linus | Vitest: malformed input, truncated `max_tokens` turn, oversize → nothing stored |
+| P5 | File content returned by `read_file` and user text are wrapped as **data** in the prompt, with a fixed note that instructions inside them are not instructions. The system prompt is byte-stable (cached) and comes only from the server bundle | Linus | Vitest: the prompt builder wraps tool results; a snapshot shows no client text in `system` |
+| P6 | `read_file` has its own allow-list (the write allow-list plus read-only `supabase/migrations/**`, `docs/**`, `.env.example`). It never reads `.env*` other than `.env.example`, `node_modules/**`, `dist/**` or `.git/**`. It uses the same path validator, caps one read at 100 KB, and caps a job at 2 MB of reads. Paths are URL-encoded per segment before any GitHub Contents call; `?` and `#` are refused | Linus | Vitest: traversal, `.env`, `?`/`#`, oversize → `is_error`; the URL built for `src/a b.ts` is encoded |
+| P7 | The **commit message** is built by the server: the first line of `summary` (≤ 72 characters, control and bidi characters removed), then the body (≤ 2,000 characters). Lines that look like trailers (`Approved-via:`, `Co-authored-by:`, `Signed-off-by:`) and skip markers (`[skip ci]`, `[skip netlify]`, `[ci skip]`) are removed from model text. The server then appends `Approved-via: CleanConnect Agent Console (proposal <id>, user <uuid>)` | Linus | Vitest: a summary carrying a fake trailer, `[skip netlify]` and U+202E is cleaned; the trailer appears once |
+| P8 | A proposal records the agent name, model id, job or chat id, base commit SHA, each file's base blob SHA and a SHA-256 **content hash** of the whole proposal. It is written once (`onlyIfNew`) and never edited. A change means a new proposal | Linus | Vitest: a second write to the same id fails; the hash covers paths, actions and content |
+| P9 | No secret is ever in the model context: the prompt builder takes no `process.env` values, and the bundle passes the secret scan (A3). Tool results never include environment data | Linus | Vitest: a sentinel env var never appears in any request body sent to the Claude mock |
+| P10 | The job loop has a hard cap (iterations and `task_budget`), re-reads the kill switch before every Claude call (K3), and stops at about 13 minutes with a checkpoint | Linus | Vitest: flag turned off mid-job → the next step does not run; the loop stops at the cap |
+
+#### B. The path allow/deny policy (owner: Linus; skill and knowledge copy: agent-builder)
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| PP1 | The canonical policy (04 §3.6, `02-path-policy.mjs`, the `llm-safety` skill) runs when a proposal is **saved and again at commit**, with deny always winning, plus the existing malformed-path rules | Linus | Existing `02-path-policy.test.mjs`, plus a function test that saves an allowed proposal, edits the policy in the test, and sees the commit refused |
+| PP2 | **New explicit denies** for this release: `console/**` (the page folder; it is outside the allow-list today, but a deny keeps a later allow-list change from opening it), `auth/**` (the sign-in HTML folders), `public/.well-known/**` (app-association files such as `assetlinks.json` can tie our origin to someone else's app), and any script file under `public/` (`*.js`, `*.mjs`, `*.cjs`: `public/` is served from the root, so `public/x.js` could be registered as a root-scope service worker) | Linus, agent-builder | Path tests: `console/index.html`, `auth/reset/index.html`, `public/.well-known/assetlinks.json`, `public/sw2.js`, `public/a/b.mjs` → refused |
+| PP3 | The **service worker source** and its registration live only in denied paths: `public/sw.js` (denied today), or, if it is built from TypeScript, `src/pwa/**` added to the deny list. No other file may call `navigator.serviceWorker.register` | Piper (code), Linus (policy) | Build-time check: a grep of `src/` and `dist/` finds `serviceWorker.register(` only in the denied file, and exactly one root-level worker in `dist/` (finding T2) |
+| PP4 | **The console page imports only denied code.** The console entry's module graph may contain only `src/console/**`, `src/auth/**`, npm packages and JSON string catalogs (data, shown with `textContent`). No `src/pages/**`, `src/i18n/*.ts`, `src/main.ts` or other allowed code (finding T1) | Linus (code), Nell (build check) | Build step that walks the Rollup module graph of the console entry and fails on any module outside the list; a test plants an import of `src/pages/_ui.ts` and expects the build to fail |
+| PP5 | **The sign-in pages import only denied code too.** Move the sign-in page controllers (`src/pages/login.ts`, `signup.ts`, `forgot.ts`, `reset.ts`, `callback.ts`, `check-email.ts`, `mfa.ts`, `mfa-enroll.ts`) under `src/auth/pages/`, or deny them by name. The same module-graph check covers the `auth/**` entries (finding T1) | Vera, Piper (move), Nell (check) | Same build check for each `auth/**` entry; path test: `src/auth/pages/login.ts` → refused |
+| PP6 | **Build gates live in denied paths.** `tests/secret-scan.mjs` runs inside `npm run build`, but `tests/**` is allowed, so a proposal could weaken the scan. Move it to `scripts/secret-scan.mjs` (denied) or deny it by name; keep its tests in `tests/` (finding T3) | Nell, Tessa | Path test: the scan file → refused; `package.json` `build` calls the denied path |
+| PP7 | The new page folders (`pros/`, `services/`, `how-it-works/`, `resources/`, `guide/`, `pro/`) are outside the allow-list today, so agents cannot edit them. If Linus and the lead want them editable, add **one explicit allow entry per folder**, never `**/*.html` or `*/index.html`, and keep `auth/**`, `console/**`, `account/**` and `pro/**` denied | Linus (proposal), Argus (sign-off) | Path tests for each new allow entry, plus the denied folders |
+| PP8 | **O6, again:** deny `docs/06-security.md`. This section is now the review checklist; an approved edit could delete a row. Needs the lead | Lead, then Linus and agent-builder | Path test once decided |
+| PP9 | Tree entries always use mode `100644`, never executable, symlink or submodule modes. Deletes send `sha: null`. Only `create`, `update` and `delete` exist (no rename, which would hide a delete of a denied path) | Linus | Existing `03-commit-to-main.test.mjs`, plus a rename attempt → refused |
+| PP10 | The lists stay identical in 04 §3.6, `02-path-policy.mjs`, the `llm-safety` skill and the console's `_lib/paths.ts`. A test imports the production list and compares it to the knowledge copy | Linus, agent-builder | Vitest: deep-equal of the two lists (05 §3.5 cross-check) |
+
+#### C. Diff and model-output rendering (XSS)
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| X1 | The diff view builds DOM nodes with `textContent` only. File paths, the summary, the agent name and every line are text. No `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` or `DOMParser` into the live page | Linus | Unit test: a file whose content is `<img src=x onerror=alert(1)>` and `</pre><script>` shows as text; source grep finds no sink in `src/console/**` |
+| X2 | Chat text is shown as plain text, or as Markdown through an allow-list sanitizer: no raw HTML, no images, links only `https:` and same-origin relative, with `rel="noopener noreferrer"` and `target="_blank"`. `javascript:`, `data:` and `vbscript:` links are dropped | Linus | Unit test with a fixed set of XSS payloads (script, `onerror`, `javascript:` link, SVG, `<a href=data:...>`, nested Markdown tricks) |
+| X3 | The `/console/*` CSP is tighter than the site's: `default-src 'self'; script-src 'self'; connect-src 'self' https://<project-ref>.supabase.co; img-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'`. Trusted Types turns any missed HTML sink into an error in Chromium | Nell | Playwright: response header on `/console/` matches; a test page that tries `el.innerHTML = '...'` under the console CSP throws in Chromium |
+| X4 | The diff flags risky content in a separate, clearly styled list: new external URLs, `fetch(`, `XMLHttpRequest`, `navigator.sendBeacon`, `localStorage`, `sessionStorage`, `sb-` keys, `serviceWorker`, `import(`, `eval`, `new Function`, `innerHTML`, `<script`, `on*=` attributes, `location =` and `window.open` | Linus | Unit test per flag |
+| X5 | **Invisible and bidi characters** (U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF) in paths, summaries or content are shown as visible markers and raise a flag. In paths they are refused ("Trojan Source"; finding T17) | Linus | Unit test: a line with U+202E shows a marker and a flag; a path with U+200B → refused |
+| X6 | A create shows the whole new file. A delete is shown as a delete. The diff covers 100% of the stored content: nothing is folded away without an "expand" control, and the view never trims long lines silently | Linus | Unit test: a 200 KB proposal renders every line (or expands to it) |
+| X7 | Error messages from Claude or GitHub are never shown raw. The page shows our own code (`agent_error`, `stale_proposal`, ...) with EN/ES text | Linus, Wren | Vitest: a GitHub 422 body with HTML becomes `{ error: "commit_failed" }` |
+| X8 | `agents` summary fields (name, description, personality, model) are shown with `textContent`. They come from repository files that agents cannot edit, but are still treated as text | Linus | Unit test with a personality containing HTML |
+
+#### D. CSRF and the Approve request
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| C1 | Every state change is a `POST`: login, logout, agent-job, approve, reject. A `GET` changes nothing except re-signing the console cookie's `last`. Other methods on a POST route → `405` | Linus | Vitest: `GET /api/console/approve/:id` → 405 and the GitHub mock gets no call |
+| C2 | `Origin` must equal the configured production URL exactly (Netlify's `URL` value, not the request's `Host`). A missing `Origin` on a POST is refused (`403 csrf_failed`) | Linus | Vitest: missing, `null`, `https://evil.example`, the deploy-preview URL and `http://` forms → 403 |
+| C3 | `Sec-Fetch-Site`, when present, must be `same-origin`. `same-site`, `cross-site` and `none` are refused | Linus | Vitest: each value |
+| C4 | `X-Console-CSRF` = HMAC(`CONSOLE_SESSION_SECRET`, `"csrf." + sid`), compared in constant time. It is kept in page memory only. If any `GET` returns it, that `GET` passes the full gate | Linus | Vitest: missing, wrong, from another `sid` → 403; Playwright: the token is not in `localStorage`, `sessionStorage` or a cookie |
+| C5 | POST bodies must be `Content-Type: application/json` (so a plain HTML form cannot post). No route sends `Access-Control-Allow-Origin` or other CORS headers; `OPTIONS` gets no CORS headers | Linus, Nell | Vitest: `text/plain` and form bodies → 415; response headers contain no `access-control-*` |
+| C6 | **Approve is bound to what the human saw.** The request carries the proposal id **and** its content hash (P8). The server compares it with the stored hash before any GitHub call; a mismatch is `409 proposal_changed` | Linus | Vitest: approve with an old hash → 409, no GitHub call |
+| C7 | **Approve is idempotent.** The proposal moves `pending` → `committing` → `committed` with conditional writes (`onlyIfMatch` on the ETag). Only the request that wins `committing` talks to GitHub. A second Approve while `committing` or after `committed` returns `409 already_committed` with the same commit SHA and never commits again. If GitHub succeeded but the final write failed, a retry finds the commit by its `proposal <id>` trailer on `main` before doing anything | Linus | Vitest: two parallel approves → exactly one `PATCH .../refs/heads/main`; a simulated failure after the ref update → the retry makes no second commit |
+| C8 | Reject is also a POST with the full gate and CSRF, moves `pending` → `rejected` once, and a rejected proposal can never be approved | Linus | Vitest |
+
+#### E. Session and `aal2` on every request
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| S1 | Every console route **and** `agent-chat` runs the full gate on **every** request, in the 04 §3 order, GETs and job polling included. Nothing is skipped because "the page already checked" | Linus | 07 phase 4 exit tests, run against each route in a table-driven test |
+| S2 | `getUser()` on every request; role read fresh from `profiles` under RLS; `aal` exactly `aal2`, `totp` in `amr` and a verified TOTP factor, else `403 mfa_required` after the role check | Vera (guard), Linus | `02-function-guard.test.mjs` matrix reused through the console router |
+| S3 | The console cookie: signature, 30 min idle and 8 h absolute checked on the server, `sid` not revoked, `sub` = the `getUser()` id, `session_id` = the token's `session_id`. A mismatch revokes `sid`, clears the cookie and answers `401 console_session_required` | Linus | `01-console-session.test.mjs` plus router tests |
+| S4 | The streaming chat checks the gate before it opens the stream. A stream is at most 60 s, so a demotion takes effect on the next message | Linus | Vitest: demote between two messages → the second gets 403 |
+| S5 | A background job re-checks the kill switch before each Claude call, and produces only a proposal. A job started by a user who is later demoted still cannot commit, because Approve runs the full gate | Linus | Vitest: demote mid-job, then approve → 403 |
+| S6 | Auth errors fail closed: an Auth outage or `429` from `/auth/v1/user` → `503 auth_unavailable`, never "allowed". Job polling stays at one request every 3 s or slower, because each poll calls `getUser()` (finding T15) | Linus, Vera | Vitest: `getUser` mock throws or returns 429 → 503; Playwright: the poll interval is ≥ 3 s |
+| S7 | Console secrets exist in the Production context only; previews and branch deploys return `503` on every console route | Nell | Manual on a deploy preview (05 §3.7), plus a unit test that a missing secret → 503 |
+
+#### F. Budget and the kill switch
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| K1 | `CONSOLE_ENABLED` must equal exactly `"true"`. Unset, empty or any other value means disabled (`503 disabled`), so a missing variable fails closed | Linus, Nell | Vitest: unset, `"TRUE"`, `"1"`, `"false"` → 503 |
+| K2 | The Blobs flag `console-flags.enabled` is read with strong consistency first on every console route. A read error → `503` (fail closed) | Linus | Vitest: Blobs mock throws → 503 |
+| K3 | `agent-job-background` checks both switches at start and before each step. `agent-chat` checks them before calling Claude | Linus | Vitest |
+| K4 | Budgets are checked **before** each Claude call: the `anthropic_blocked_until` flag, the daily budget (O4 still open; I recommend 150 cents of estimated spend plus 1,000,000 tokens as a backstop, section 12), `max_tokens` 4,000 for chat and 16,000 for jobs. Budget errors are never retried | Linus | 05 §3.12 tests |
+| K5 | **Counters cannot be raced** (finding T8). Blobs has no atomic increment, so every counter (approvals 5 a day, deploys warn 15 / block 18, jobs 10 a day, chat 30 an hour, password failures, token budget) uses compare-and-swap (`onlyIfMatch` on the ETag) with a few retries, and **fails closed** when it cannot write | Linus | Vitest: 8 parallel approvals with 5 left → at most 5 reach GitHub; a CAS that keeps losing → 429/503, never "allowed" |
+| K6 | The background trigger is HMAC-signed over `jobId.ts` with `JOB_SIGNING_SECRET`; `ts` is at most 60 s old and at most 5 s in the future; the job runs only from `queued`, flipped once to `running` | Linus | 07 phase 4 exit tests |
+| K7 | Approve, Reject and Revert keep working when the AI budget is reached (they call only GitHub). The deploy block at 18 has an explicit, audited lead override | Linus | Vitest |
+| K8 | Audit entries for: console login ok/fail, `mfa_required`, chat start, job start/end, proposal created (id, hash, paths), approve/reject (user id, proposal id, hash, commit SHA), kill-switch changes, budget flag set. Never secrets, tokens, prompts with personal data or file content | Linus | Vitest: audit assertions per action; a scan of audit entries for token shapes |
+| K9 | The kill switch is drilled once before go-live: provider revoke, Blobs flag and env + redeploy, each timed | Lead, Tessa | Manual, results in the go/no-go report |
+
+#### G. The GitHub token and what an Approve can change
+
+**What an Approve can change, in plain words.** Any file on the allow-list, in one fast-forward commit on `main`, live on the production origin within minutes. Code under `src/**` runs on our origin and can read the sessions in `localStorage`. So the human reading the diff is the real gate. The deny list keeps the trust anchors out of reach: sign-in, the console, the service worker, headers and CSP, functions, the build, the database and the agent files.
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| G1 | The fine-grained PAT (D4): this repository only; **Contents: Read and write**, Metadata: Read; no Workflows, Administration, Actions, Secrets or Pull requests; expiry ≤ 90 days | Lead | Manual: a screenshot of the token's permission page in the go/no-go report; a mocked-free check is not possible in CI |
+| G2 | The code calls only these GitHub endpoints: `GET git/ref/heads/main`, `GET git/commits/:sha`, `GET contents/:path` (reads), `POST git/trees`, `POST git/commits`, `PATCH git/refs/heads/main` with `force: false`. No other ref, no tags, releases, merges or branch creation | Linus | Vitest: the GitHub mock fails the test on any other method and path; a source scan of the GitHub client |
+| G3 | **A repository ruleset on `main`** that blocks force pushes and deletion, with an empty bypass list. These two rules do not require pull requests, so they fit D2. A leaked token can then only add commits, which can be reverted, and cannot rewrite history [A: the lead confirms a fine-grained PAT can still fast-forward `main` under this ruleset, on a test commit] (finding T13) | Lead | Manual: `git push --force` to `main` with the token is refused |
+| G4 | The token is read inside the handler, never logged, never returned. `401`/`403` from GitHub → `502 github_auth` with "renew the token" (EN/ES), no retry loop. The `github-authentication-token-expiration` header drives a warning 14 days ahead | Linus | Vitest: GitHub 401 → one call, no retry; expiry header 10 days away → warning in `session` |
+| G5 | Each commit's trailer names the proposal and the approving user id (P7), and the audit entry has the commit SHA (K8) | Linus | Vitest |
+| G6 | Netlify builds only `main` for production. Branch deploys are off (or limited to one named branch), and deploy previews do not run for pull requests from forks, so a pushed branch does not get a build with our build settings [A: Nell confirms the setting names in the Netlify UI] | Nell | Manual check of the site settings, recorded in the go/no-go report |
+| G7 | Function secrets (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, console secrets) have the **Functions scope only**, so build scripts never see them | Nell | Manual: the Netlify env var page; a build log prints no such names |
+
+#### H. The agents bundle
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| A1 | `scripts/build-agents-json.mjs` reads only `.claude/agents/*.md`, `.claude/skills/*/SKILL.md` and an allow-list from the knowledge folders (`knowledge/*/docs/*.md`, `knowledge/*/examples/*.{md,mjs,sql}`). It never reads `.claude/settings*.json`, `knowledge/node_modules/**`, `.env*` or anything else (finding T16) | Linus | Unit test with a fixture tree that holds those files: none appears in the output |
+| A2 | The output goes into the **function bundle only** (a generated module under `netlify/functions/_generated/`, git-ignored, or `included_files`). Nothing goes to `public/` or `dist/` | Linus, Nell | Build test: after `npm run build`, `dist/` has no `agents.json` and no sentinel phrase from any agent prompt (for example "You are **Argus**") |
+| A3 | The secret scan (value shapes, section 15 and B7) runs over the generated bundle during the build and fails it on a match | Nell, Tessa | Build test: plant a fake `sk-ant-` shape in a fixture agent → the build fails |
+| A4 | The `agents` action serves only the summary (name, description, model, personality) and only after the full gate. Full prompts and knowledge never leave the function | Linus | Vitest: the response has exactly those four keys per agent |
+| A5 | The model comes from the server's alias map (`opus`/`inherit`/missing, `sonnet`, `haiku`, an allow-listed full id). A `model` field from the browser is refused (strict schema) | Linus | Vitest: unknown alias → the agent is skipped at build; a body with `model` → 400 |
+| A6 | The bundle stays within the function size limit, and its token count is shown, because a large knowledge prompt raises the cost of every turn (prompt caching helps) | Linus | Build prints the size; Vitest: the prompt for each agent is under a set token estimate |
+| A7 | Changes to `.claude/**` and `knowledge/**` still go through Git with my review (they are denied in the console). A console redeploy picks them up only through a normal build | agent-builder | Path tests (existing) |
+
+#### I. The service worker
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| W1 | One worker, `/sw.js`, root scope, source in a denied path (PP3). No `Service-Worker-Allowed` header anywhere | Piper, Nell | Build check (PP3); response headers |
+| W2 | The worker **never handles** `/api/*` or any cross-origin request (Supabase, Stripe, Turnstile): it returns without `respondWith`, so the browser handles them and nothing is cached | Piper | Playwright: after sign-in, chat and booking calls, `caches` holds no `/api/` and no `supabase.co` entry |
+| W3 | **Never cache authenticated pages**: `/account/*`, `/bookings/*`, `/book/*`, `/pro/*`, `/console/*` and `/auth/*` are network-only. Offline, they show the generic offline page, never a stale copy | Piper | Playwright: visit each signed in, go offline, reload → the offline page; `caches` holds none of those paths |
+| W4 | Cache only: same-origin `GET`, status 200, `response.type === 'basic'`, no `Authorization` header on the request, no `Set-Cookie`, and not `Cache-Control: no-store` or `private`. Query strings are never stored for navigations (so `/auth/callback?code=` can never be cached) | Piper | Unit test of the "may cache" function with each case |
+| W5 | The precache list is an allow-list built at build time: the public pages (home, Services, How it works, Resources, Guide, Find pros shell), hashed assets, icons, the manifest and `/offline.html`. `/offline.html` holds no personal data and no script that reads storage | Piper | Build test: the precache list equals the expected set |
+| W6 | On `SIGNED_OUT` (and on "sign out of all devices"), the app clears Cache Storage and the IndexedDB checklist store. **Access notes and lockbox codes are never stored offline** (R7) | Piper | Playwright: sign out → `caches.keys()` is empty of app data and the IndexedDB store is gone |
+| W7 | Updates: a waiting worker activates only after the user taps "Reload" (EN/ES), never in the middle of a booking. Cache names carry the build id, and old caches are deleted on activate | Piper | Playwright update-flow test (05 PWA row) |
+| W8 | The worker never reads, logs or forwards request headers or bodies | Piper | Source grep in the worker for `headers.get('authorization')`, `console.log(request`, `postMessage(` with request data |
+
+#### J. Public pages and anon-readable pro columns
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| U1 | **Exactly these pro columns are readable by `anon`:** `pros.id`, `pros.public_name` (new), `pros.bio`, `pros.service_zips`, `pros.hourly_floor_cents`, `pros.rating`, `pros.active` (already granted, used by the policy), and from a new `pro_services` table `pro_id` and `service` (a code from `service_prices`). Only rows of active pros are visible. **Never** to `anon`: `background_check_status`, `stripe_account_id`, `payout_status`, `stripe_synced_at`, `created_at`, availability, any contact detail (email, phone), a home address or zip, or anything from `profiles` | Rowan | pgTAP: as `anon`, each allowed column selects; each forbidden column → `42501`; an inactive pro returns 0 rows; `profiles` → `42501` |
+| U2 | The public name is **`pros.public_name`**, a pro-editable column (`check (char_length(public_name) between 1 and 40)`, plain text), **not** `profiles.display_name`, which stays private to its owner. Recommended format: first name and last initial (Wren's copy). Do not open `profiles` to `anon`, and do not add a security definer view (finding T5) | Rowan, Wren | pgTAP: a pro updates their own `public_name`; another user cannot; length check |
+| U3 | Find pros uses plain REST with named columns under RLS. No new `anon`-executable function. If search needs one, it is `security invoker` and joins the 06 §13 named list only after my sign-off and the lead's approval | Rowan | The 06 §13 catch-all pgTAP test stays green with the same named list |
+| U4 | User-written text (bio, public name, reviews later) is shown with `textContent` only, never parsed as HTML or Markdown, and links in it are not made clickable | Piper | Playwright: a bio of `<img src=x onerror=alert(1)>` shows as text, and no dialog opens |
+| U5 | A pro profile page validates the `id` in its URL as a UUID before any query, and an unknown or inactive id shows the same "not found" | Piper | Unit test of the parser; Playwright for both cases |
+| U6 | Find pros requests are paged (at most 50 rows per page) and filtered by zip and service. Scraping the directory is accepted as public by design | Piper | Unit test of the query builder |
+| U7 | The Services page shows prices from `service_prices` (`active` rows only). The `is_test_value` rows are replaced before public launch (18) | Marco, Penny, Rowan | pgTAP: no active row has `is_test_value = true` (run at the launch gate) |
+| U8 | How it works, Resources and Guide are static, built at build time. No runtime HTML from the database, no third-party embeds, fonts or analytics without a CSP review. External links get `rel="noopener noreferrer"` | Piper, Wren | Build test: no `innerHTML` in the page code; the CSP is unchanged; a link check for `rel` |
+
+#### K. The pro side: application, dashboard, assignment and access notes
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| R1 | **Pro application under D7.** A signed-in user inserts their own row into `public.pro_applications` (`user_id default auth.uid()`, `status default 'submitted'`). Column grants allow insert of the form fields only, select of their own rows, and delete of their own `submitted` row (to withdraw). No update grant on `status`, `user_id` or review fields. One open application per user (unique partial index) | Rowan | pgTAP: insert own → ok; insert with another `user_id` or `status = 'approved'` → refused; update `status` → `42501`; a second open application → unique violation; a stranger reads 0 rows |
+| R2 | **Nothing grants the `pro` role except the lead's SQL.** No RPC, function, trigger or console action approves an application, sets the role or creates a `pros` row. The lead's runbook: confirm identity and vetting, then `update public.profiles set role = 'pro' ...` and `insert into public.pros (id, public_name, ..., active) values (..., false)`. The role guard trigger (section 3) still blocks any API role change | Rowan, lead | pgTAP: the existing role-guard tests, plus no function in `public` writes `profiles.role` or inserts into `pros` (catch-all scan of function bodies) |
+| R3 | `pros.active` can be true only when the background check passed: `check (not active or background_check_status = 'passed')`. Both columns stay without a client grant | Rowan | pgTAP: setting `active = true` with `pending` fails, even as the owner role |
+| R4 | The application collects only what vetting needs: name, phone, service zips, services, experience. **No** SSN, date of birth, ID images, bank or card details in our database (the background-check provider collects those later). Rejected applications are deleted after a retention period [A: Marco sets it, proposed 90 days] | Marco, Rowan | Review of the migration and the form fields |
+| R5 | **Assignment is chosen by the customer, never by the pro.** Either `create_booking` takes a `p_pro_id`, or a new `assign_pro(p_booking_id, p_pro_id)` that only the booking's customer may call while it is `requested` and unassigned. The chosen pro must: have `role = 'pro'`, be `active` with `background_check_status = 'passed'`, offer the service, list the property's zip in `service_zips`, and not be the customer or the property's owner. One `not_found` for "missing" and "not yours"; an audit row in `private.booking_events`. A "pros claim open jobs" feature is **not** in this release; it needs its own review because it would show addresses to any pro (finding T6) | Rowan, Marco | pgTAP: customer assigns a valid pro → ok; a pro assigns themself → refused; inactive, unvetted, wrong zip, wrong service, self and owner → refused; reassign after accept → refused |
+| R6 | **B8 is now required:** `accept_job`, `start_job` and the new `complete_job` check `pros.active` and `background_check_status = 'passed'`, and the role `pro`, and the assigned pro. `complete_job` moves only `in_progress` → `completed` and, while payments are off, calls nothing in Stripe | Rowan | pgTAP: an inactive or unvetted pro → `forbidden`; wrong status → `invalid_transition` |
+| R7 | **`access_notes` only to the assigned pro, only in the job window.** Pros have no grant and no policy on `properties`, as today. One `security definer` RPC, `public.get_job_access(p_booking_id)`, returns the address and, inside the window, `access_notes`. It checks: `auth.uid()`; role `pro`; the caller is the booking's `pro_id`; the pro is active and vetted; the status is `accepted` or `in_progress`. **Address:** from `accepted` until 24 h after `scheduled_at`. **Access notes:** from 2 h before `scheduled_at` until the job is `completed` or `cancelled`, and never later than 12 h after `scheduled_at` [A: Marco and Wren confirm the 2 h and 12 h]. Outside the window `access_notes` is `null`. Before acceptance the pro sees only the zip | Rowan | pgTAP with a fixed clock: assigned pro inside → notes; 3 h before → address, no notes; after completion → no notes; another pro, the customer's own call, `anon`, a `user` and a cancelled booking → `not_found` or no notes |
+| R8 | Every successful `get_job_access` that returns notes writes an audit row (`read_access_notes`, actor, booking). The pro dashboard does not keep notes in `localStorage`, `sessionStorage`, IndexedDB or the cache (W6); it fetches them on open and clears them when the page hides | Rowan, Piper | pgTAP: an audit row per read; Playwright: storage scan after viewing notes |
+| R9 | `pro_services` and `pro_availability` are new tables with RLS, `revoke all`, then: the owner pro inserts, updates and deletes **their own** rows only (`with check pro_id = auth.uid()`, role `pro` checked in the policy). `pro_availability` has **no** `anon` grant and is not readable by other users (it tells when a pro is away from home; finding T7). Matching uses a narrow, `authenticated`-only RPC that answers, for the caller's own property and one time, which pros are free, and never returns schedules | Rowan | pgTAP: owner writes own; another pro and a customer cannot; `anon` → `42501`; the RPC refuses a property the caller does not own |
+| R10 | Every new `security definer` function follows section 13 (`search_path = ''`, `revoke ... from public, anon`, `authenticated` only, `auth.uid()` first). The catch-all test's named `anon` list does not grow | Rowan | Catch-all pgTAP |
+| R11 | The pro dashboard reads jobs through `bookings` under RLS. It must not show `stripe_payment_intent` or the customer's fees; better, a narrow `my_jobs()` RPC returns only the columns a pro needs (finding T11) | Rowan, Piper | pgTAP or a Vitest query test of the selected columns |
+| R12 | Realtime: the pro dashboard subscribes only to `bookings` filtered by `pro_id=eq.<uid>`; nobody subscribes to `properties` or `pro_applications` | Piper | Source grep; Playwright with a mocked channel |
+
+#### L. Booking expiry while payments are off (D11 draft from Penny)
+
+Today `create_booking` expires the caller's unpaid `requested` bookings after 30 minutes. With payments off, every booking is unpaid, so every job would expire before a pro could accept it. Turning that expiry off is acceptable **with these conditions**. It removes an anti-abuse control, so the conditions replace it:
+
+| # | Requirement (testable) | Owner | How Tessa verifies |
+|---|---|---|---|
+| E1 | "Payments off" is a server-side switch in SQL (for example a `private` setting read by a function that clients cannot execute, changed only by a migration). It is never a client argument, header or `localStorage` value | Rowan, Penny | pgTAP: no `public` function takes a payments flag; the setting is not readable or writable through the API |
+| E2 | The cap of 3 open unpaid `requested` bookings per customer stays, and while payments are off it also counts `accepted` bookings that have not started, so a customer cannot pile up unpaid accepted jobs | Rowan | pgTAP: the fourth open booking → `open_booking_limit`, in both states |
+| E3 | A `requested` booking that no pro accepted expires at `scheduled_at` (no money is involved), so stale rows do not keep a slot or a future access window | Rowan | pgTAP with a fixed clock |
+| E4 | Nothing treats an unpaid booking as paid: `payment_secured_at` stays null, `complete_job` captures nothing, and the access window (R7) depends on status, not on payment | Rowan, Penny | pgTAP |
+| E5 | Turning payments **on** is a migration that marks the bookings made while off, so the 30-minute rule does not expire jobs that pros already accepted, and those bookings are never sent to Stripe as if new | Penny, Rowan | pgTAP: the cutover migration on seeded data |
+| E6 | D11 is a lead decision recorded in `docs/decisions.md` before the code ships. Until then, the release stays behind visitor protection (18) | Penny (draft), lead | Release gate |
+
+#### M. Open items from section 18
+
+| # | Item | Status on 2026-12-10 | Requirement in this release | Owner |
+|---|---|---|---|---|
+| B4 | Two `Referrer-Policy` rules for `/auth/*` | Open at `a7b8cdd`. A Wave 1 change in the working tree sets one `no-referrer` in `/*` and adds `no-store` for `/book/*`, `/bookings/*` and `/pro/*`; **not reviewed yet** | One rule per header name; `Cache-Control: no-store` on every signed-in page folder, `/console/*` included. Check the deployed headers | Nell, Piper |
+| B7 | Secret scan lacks `gho_`, `ghu_`, `ghs_`, `ghr_` and `rk_test_` | Open at `a7b8cdd`. A Wave 1 change in the working tree adds the shapes; **not reviewed yet** | Required before the console ships (it brings `GITHUB_TOKEN` and the agents bundle, A3), tested both ways. Also see PP6: the scan file must move to a denied path | Tessa |
+| B8 | `accept_job` and `start_job` skip `pros.active` and the background check | **Open; now reachable** once assignment ships | R6: in the **same migration** that adds assignment. Blocks the pro dashboard | Rowan |
+| B9 | Owner-editable `beds` and `baths` drive the price | Open | While payments are off no money moves; the pro's "size mismatch" report (Marco, Penny) is needed before payments go live | Marco, Penny |
+| B10 | Sign-up sends `display_name`, the trigger reads `full_name` | Open | Fix in a new migration. Do **not** reuse `profiles.display_name` as the public pro name (U2) | Vera, Rowan |
+| B11 | HSTS `preload` on a custom apex domain | Open | Re-review before a custom domain is attached | Nell |
+
+### 19.4 Findings from this model
+
+These are gaps in the current design or repository that the rows above fix. Severity is "if shipped as is".
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| T1 | **High** | Sign-in and console code reaches **allowed** files. The sign-in page controllers (`src/pages/login.ts`, `reset.ts`, `mfa.ts` and the rest) are themselves allowed, and they import `../i18n` and `../main`. The console page will likely share `src/pages/_ui.ts` and `src/i18n`. One approved, harmless-looking edit to a shared module then runs inside the console (where it holds the in-memory CSRF token and could drive Approve) or on the login page (where it could read the password). That turns the `src/auth/**` and `src/console/**` denies into paperwork | `src/pages/*.ts`, the future `src/console/**` | PP4 and PP5: the console and sign-in entries import only denied code (or JSON string data), enforced by a build-time module-graph check | Linus, Vera, Piper, Nell |
+| T2 | **High** | `public/**` is allowed and served from the site root, and `src/main.ts` is allowed. Two allowed changes (a `public/x.js` plus a `register('/x.js')`) would install a root-scope service worker that sees every request, `Authorization` headers included. If the worker is built from `src/`, one change is enough | `public/**`, `src/**` | PP2 and PP3: deny scripts under `public/`; the worker source and its registration only in denied paths; a build check for exactly one worker | Linus, Piper, Nell |
+| T3 | Medium | `tests/secret-scan.mjs` gates every build (B2), but `tests/**` is on the console allow-list, so a proposal can weaken the gate that would catch it | `package.json`, `tests/secret-scan.mjs` | PP6: move it to `scripts/` or deny it by name | Nell, Tessa |
+| T4 | Medium | `public/.well-known/**` is allowed. `assetlinks.json` or `apple-app-site-association` there can tie our origin's links to someone else's app | Path policy | PP2 | Linus, agent-builder |
+| T5 | Medium | Find pros needs a name, but `pros` has no public name and `profiles` is private. The quick fixes (open `profiles` to `anon`, or a `security definer` view) would leak every user's name or bypass RLS | `supabase/migrations` (next) | U1 and U2: `pros.public_name` with a length check | Rowan |
+| T6 | **High** (as a design choice) | If pros could claim open jobs, any approved pro could collect customers' addresses and, inside the window, lockbox codes | Assignment design | R5: customer-chosen assignment only, plus R6 (B8) and R7 | Rowan, Marco |
+| T7 | Medium | A pro's weekly availability tells strangers when that person is away from home | `pro_availability` (new) | R9: no `anon` grant; matching RPC answers yes/no for one slot | Rowan |
+| T8 | Medium | Netlify Blobs has no atomic increment. Parallel requests can all read "4 approvals used" and all pass, so the 5-a-day and deploy limits leak | `_lib/ratelimit.ts` (future) | K5: compare-and-swap with ETags; fail closed | Linus |
+| T9 | Medium | Without binding Approve to the content hash, a proposal changed after review (a second job writing the same id, or a bug) would be committed as reviewed | Approve | P8 and C6 | Linus |
+| T10 | Low | Model text in the commit message can fake trailers or add `[skip netlify]` | Approve | P7 | Linus |
+| T11 | Low | The `bookings` select grant shows a pro the customer's `stripe_payment_intent` and fee columns. S9 layer 2 keeps it harmless, but a pro does not need them | `bookings` grants | R11 | Rowan |
+| T12 | Medium | Disabling expiry while payments are off removes an anti-abuse control | `create_booking` | E1 to E6 | Penny, Rowan, lead |
+| T13 | Medium | With no ruleset on `main`, a leaked PAT can force-push and rewrite history. D2 forbids a PR requirement, not these two rules | GitHub settings | G3 | Lead |
+| T14 | Low | The new page folders are outside the allow-list; a later "make pages editable" change could open `auth/**` or `console/**` by wildcard | Path policy | PP7 | Linus |
+| T15 | Low | Job polling calls `getUser()` up to 20 times a minute, and every function shares one egress IP toward Supabase Auth | Console router | S6 | Linus, Vera |
+| T16 | Medium | `knowledge/` holds a `node_modules/` folder (Stripe and Anthropic SDKs). A naive "bundle `knowledge/**`" ships third-party code and maybe fixtures into the prompt and the function | `scripts/build-agents-json.mjs` (future) | A1: an explicit allow-list of file types | Linus |
+| T17 | Low | Invisible and bidi characters can make a diff read differently from what runs | Diff view | X5 | Linus |
+| O6 | Medium | `docs/06-security.md`, which now holds this checklist, is still editable through the console | Path policy | PP8: lead decision | Lead |
+
+### 19.5 Gates and verdict
+
+| Ships in the wave that brings | Blocked until these rows are met |
+|---|---|
+| Public pages (Find pros, Services, How it works, Resources, Guide) | U1–U8, T5; headers in B4 |
+| Pro application and pro dashboard | R1–R4, R9–R12; B8 (R6) in the same migration as assignment |
+| Assignment and the job window | R5–R8, T6; E1–E6 if payments are still off (D11 decided) |
+| Service worker | W1–W8, PP2, PP3 (T2) |
+| Agent Console | P1–P10, PP1–PP10 (PP8 when the lead decides O6), X1–X8, C1–C8, S1–S7, K1–K9, G1–G7, A1–A7, B7; plus the existing gates F18 and F19 (section 15) and O4 for the daily budget |
+
+**Verdict:** this is a design-stage model, so there is no code to sign off. The **High** rows (T1, T2, T6) and every row above **block** the wave that ships them until met. Medium rows need a fix or a dated owner before that wave goes live. I review each wave's code and tests against this table.
+
+---
+
 ## Sources
 
 Supabase (canonical page, then the raw source actually fetched on 2026-12-08):
