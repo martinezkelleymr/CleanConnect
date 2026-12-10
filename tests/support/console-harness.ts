@@ -48,10 +48,10 @@ export function memoryCounters(): CounterStore {
 }
 
 /** The guard's answer for each persona (the real guard is tested in Vera's suite). */
-export function fakeGuard(who: () => Who): (req: Request) => Promise<RoleResult> {
+export function fakeGuard(who: () => Who, requireBearer = true): (req: Request) => Promise<RoleResult> {
   return async (req) => {
     const w = who();
-    if (w === 'anon' || !req.headers.get('authorization')) return { ok: false, status: 401, code: 'no_token' };
+    if (w === 'anon' || (requireBearer && !req.headers.get('authorization'))) return { ok: false, status: 401, code: 'no_token' };
     if (w === 'customer') return { ok: false, status: 403, code: 'forbidden' };
     if (w === 'admin_aal1') return { ok: false, status: 403, code: 'mfa_required' };
     return { ok: true, caller: { userId: ADMIN_ID, sessionId: SESSION_ID, aal: 'aal2', role: 'super_admin' } as never };
@@ -66,6 +66,10 @@ export interface HarnessOptions {
   anthropicKey?: string;
   env?: Env;
   now?: () => number;
+  /** The site origin (URL env). */
+  site?: string;
+  /** E2E builds have no Supabase project, so the browser sends no Bearer token; the fake guard then trusts `who`. */
+  requireBearer?: boolean;
 }
 
 export interface Harness {
@@ -90,7 +94,7 @@ export async function createHarness(o: HarnessOptions = {}): Promise<Harness> {
   const counters = memoryCounters();
   const registry = createAgentRegistry(AGENTS_BUNDLE);
   const env: Env = {
-    URL: SITE,
+    URL: o.site ?? SITE,
     CONSOLE_ENABLED: 'true',
     CONSOLE_COOKIE_SECRET: COOKIE_SECRET,
     CONSOLE_PASSWORD_HASH: await hashPassword(CONSOLE_PASSWORD, undefined, FAST),
@@ -106,7 +110,7 @@ export async function createHarness(o: HarnessOptions = {}): Promise<Harness> {
   const background = makeBackgroundHandler({ env, store, registry: () => registry, fetch: (...a) => fetch(...a), now });
   const deps: ConsoleDeps = {
     env,
-    guard: fakeGuard(() => h.who),
+    guard: fakeGuard(() => h.who, o.requireBearer ?? true),
     store,
     counters: () => counters,
     registry: () => registry,
@@ -130,8 +134,7 @@ export class ConsoleClient {
   constructor(private readonly h: Harness) {}
 
   request(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Request {
-    const headers: Record<string, string> = { authorization: 'Bearer test-token', 'sec-fetch-site': 'same-origin', ...extra };
-    if (method !== 'GET') headers.origin = SITE;
+    const headers: Record<string, string> = { authorization: 'Bearer test-token', 'sec-fetch-site': 'same-origin', ...(method !== 'GET' ? { origin: SITE } : {}), ...extra };
     if (this.cookie) headers.cookie = this.cookie;
     if (this.csrf) headers['x-console-csrf'] = this.csrf;
     if (body !== undefined) headers['content-type'] = 'application/json';

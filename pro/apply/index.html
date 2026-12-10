@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="apply.meta.title">Apply to be a pro: CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/pro-apply.ts"></script>
+</head>
+<body data-page="pro-apply" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <a class="brand" href="/"><span class="brand__mark" aria-hidden="true">C</span><span data-i18n="common.appName">CleanConnect</span></a>
+    <button type="button" class="nav-toggle" hidden data-i18n="nav.menu.open">Menu</button>
+    <div class="nav-panel" id="nav-panel">
+      <nav class="site-nav" aria-label="Main navigation" data-i18n-attr="aria-label:nav.primary.label">
+        <ul role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+        </ul>
+      </nav>
+      <div class="header-auth"><a class="btn btn--ghost" href="/auth/login/" data-i18n="nav.login">Log in</a></div>
+      <div class="nav-panel__lang"><div data-lang-toggle></div></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <p class="banner" id="offline-banner" role="status" hidden></p>
+    <h1 data-i18n="apply.title">Apply to be a pro</h1>
+    <p role="status" aria-live="polite" id="status" class="visually-hidden"></p>
+    <div id="view" class="stack"><p><span class="spinner" aria-hidden="true"></span> <span data-i18n="apply.loading">Checking your account...</span></p></div>
+  </main>
+  <footer class="site-footer">
+    <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>
+    <div class="footer-grid">
+      <div class="stack">
+        <p data-i18n="home.footer.tagline">Vetted cleaning pros in South Florida.</p>
+        <p data-i18n="footer.areas">Serving Miami-Dade, Broward and Palm Beach.</p>
+      </div>
+      <nav aria-labelledby="footer-explore">
+        <p class="footer-col__title" id="footer-explore" data-i18n="footer.explore.title">Explore</p>
+        <ul class="footer-links" role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+          <li><a href="/guide/" data-i18n="nav.guide">Guide</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-project">
+        <p class="footer-col__title" id="footer-project" data-i18n="res.group.project.title">This project</p>
+        <ul class="footer-links" role="list">
+          <li><a href="https://github.com/martinezkelleymr/CleanConnect" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.repo.label">CleanConnect on GitHub</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+          <li><a href="https://mcp-api.netlify.app/" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.mcp.label">MCP API</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="footer-legal" data-i18n="home.footer.copyright">&copy; CleanConnect. All rights reserved.</p>
+  </footer>
+</body>
+</html>

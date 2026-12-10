@@ -1,0 +1,222 @@
+// @vitest-environment node
+// Function tests for console.ts, agent-chat.ts and agent-job-background.ts (Wave 2): injected deps, memory Blobs,
+// a fake guard per persona, Tessa's GitHub and Anthropic loopback mocks. No real Supabase, Claude or GitHub call.
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { start as startGithub, type GithubMock } from '../mocks/github-api';
+import { start as startAnthropic, budget400, proposeChange, text, type AnthropicMock } from '../mocks/anthropic-sse';
+import { ConsoleClient, createHarness, SITE, type Harness } from '../support/console-harness';
+import { prepareProposal, saveProposal } from '../../netlify/functions/_lib/console/proposals';
+import { GitHubClient, readGitHubConfig } from '../../netlify/functions/_lib/console/github';
+import { signTrigger } from '../../netlify/functions/_lib/console/jobs';
+import { envWithDeployContext } from '../../netlify/functions/_lib/console/runtime';
+import { testOverridesAllowed } from '../../netlify/functions/_lib/console/common';
+
+const SEED = { 'src/pages/home.ts': 'export const home = 1;\n', 'docs/notes.md': '# Notes\n' };
+let gh: GithubMock;
+let ai: AnthropicMock;
+beforeAll(async () => { gh = await startGithub(0, { files: SEED }); ai = await startAnthropic(0); });
+afterAll(async () => { await gh.close(); await ai.close(); });
+beforeEach(() => { gh.reset(); ai.reset(); });
+
+const full = () => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url });
+const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
+
+async function seedProposal(h: Harness, files = [{ path: 'src/pages/home.ts', action: 'update' as const, content: 'export const home = 2;\n' }]) {
+  const cfg = readGitHubConfig(h.deps.env);
+  if (!cfg.ok) throw new Error('github config');
+  const prepared = await prepareProposal({ summary: 'Change home', files, agent: 'pwa-mobile-expert', modelId: 'claude-sonnet-5-5',
+    source: { kind: 'job', id: '00000000-0000-4000-8000-00000000b001' }, userId: '00000000-0000-4000-8000-0000000000f1' }, new GitHubClient(cfg.config));
+  if (!prepared.ok) throw new Error(prepared.errors.join());
+  return saveProposal(h.stores.get('proposals') ?? h.deps.store('proposals'), prepared, null);
+}
+
+describe('gate order (kill switch, guard, cookie, CSRF)', () => {
+  it('503 disabled when CONSOLE_ENABLED is not "true", before the guard', async () => {
+    const h = await createHarness({ env: { CONSOLE_ENABLED: 'false' } });
+    h.who = 'anon';
+    const r = await new ConsoleClient(h).send('GET', '/api/console/session');
+    expect(r.status).toBe(503);
+    expect((await json(r)).error).toBe('disabled');
+  });
+  it('401 without a token, 403 forbidden for a non-admin, 403 mfa_required at aal1', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    for (const [who, status, code] of [['anon', 401, 'no_token'], ['customer', 403, 'forbidden'], ['admin_aal1', 403, 'mfa_required']] as const) {
+      h.who = who;
+      const r = await c.send('GET', '/api/console/agents');
+      expect([r.status, (await json(r)).error]).toEqual([status, code]);
+    }
+  });
+  it('401 console_session_required without the console cookie; login sets it and returns the CSRF token only there', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    const before = await c.send('GET', '/api/console/session');
+    expect([before.status, (await json(before)).error]).toEqual([401, 'console_session_required']);
+    const login = await c.login();
+    expect(login.status).toBe(200);
+    expect(login.headers.get('set-cookie')).toMatch(/^__Host-cc_console=.+; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+    const s = await c.send('GET', '/api/console/session');
+    expect(s.status).toBe(200);
+    expect(await json(s)).not.toHaveProperty('csrf');
+  });
+  it('CL-5 / W2-2(c): a GET without X-Console-CSRF is 403 csrf_failed even with a valid cookie', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const token = c.csrf;
+    c.csrf = null;
+    const r = await c.send('GET', '/api/console/agents');
+    expect([r.status, (await json(r)).error]).toEqual([403, 'csrf_failed']);
+    c.csrf = token;
+    expect((await c.send('GET', '/api/console/agents')).status).toBe(200);
+  });
+  it('a wrong console password is 403 invalid_password, and the sixth failure is 429 rate_limited', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    const codes: Array<[number, unknown]> = [];
+    for (let i = 0; i < 6; i++) { const r = await c.login('wrong-password'); codes.push([r.status, (await json(r)).error]); }
+    expect(codes[0]).toEqual([403, 'invalid_password']);
+    expect(codes[5]).toEqual([429, 'rate_limited']);
+  });
+  it('login refuses a foreign Origin', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    const r = await h.console(c.request('POST', '/api/console/login', { password: 'x' }, { origin: 'https://evil.example' }));
+    expect([r.status, (await json(r)).error]).toEqual([403, 'csrf_failed']);
+  });
+});
+
+describe('read-only mode ($0 when keys are unset)', () => {
+  it('lists agents, chat is chat_not_configured, Approve is github_not_configured, no upstream call', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const s = await json(await c.send('GET', '/api/console/session'));
+    expect(s).toMatchObject({ read_only: true, chat_configured: false, github_configured: false, approvals_left_today: 5, deploy_limit: 18, deploy_warn_at: 15 });
+    const agents = await json(await c.send('GET', '/api/console/agents'));
+    expect((agents.agents as unknown[]).length).toBe(2);
+    const chat = await c.send('POST', '/api/agent-chat', { agent: 'pwa-mobile-expert', messages: [{ role: 'user', content: 'hi' }] });
+    expect([chat.status, (await json(chat)).error]).toEqual([503, 'chat_not_configured']);
+    const approve = await c.send('POST', '/api/console/approve/00000000-0000-4000-8000-000000000001', { content_hash: 'a'.repeat(64) });
+    expect([approve.status, (await json(approve)).error]).toEqual([503, 'github_not_configured']);
+    expect(ai.calls.length).toBe(0);
+    expect(gh.calls.length).toBe(0);
+  });
+});
+
+describe('Approve', () => {
+  it('commits once to main; a repeated Approve is 409 already_committed with the same commit; counters move', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const saved = await seedProposal(h);
+    const view = await json(await c.send('GET', `/api/console/proposal/${saved.id}`));
+    expect(view.status).toBe('pending');
+    const r = await c.send('POST', `/api/console/approve/${saved.id}`, { content_hash: view.content_hash });
+    expect(r.status).toBe(200);
+    const out = await json(r);
+    expect(out).toMatchObject({ already_committed: false, approvals_left_today: 4, deploys_this_month: 1 });
+    expect(String(out.commit_url)).toMatch(/^https:\/\/github\.com\//);
+    expect(gh.commitsCreated()).toBe(1);
+    const again = await c.send('POST', `/api/console/approve/${saved.id}`, { content_hash: view.content_hash });
+    const body = await json(again);
+    expect([again.status, body.error, body.commit_sha]).toEqual([409, 'already_committed', out.commit_sha]);
+    expect(gh.commitsCreated()).toBe(1);
+  });
+  it('a wrong content hash is 409 proposal_changed and uses no approval', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const saved = await seedProposal(h);
+    const r = await c.send('POST', `/api/console/approve/${saved.id}`, { content_hash: 'b'.repeat(64) });
+    expect([r.status, (await json(r)).error]).toEqual([409, 'proposal_changed']);
+    expect((await json(await c.send('GET', '/api/console/session'))).approvals_left_today).toBe(5);
+  });
+  it('a stale base is 409 stale_proposal and nothing is committed', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const saved = await seedProposal(h);
+    gh.pushExternal({ 'src/pages/home.ts': 'export const home = 9;\n' });
+    const r = await c.send('POST', `/api/console/approve/${saved.id}`, { content_hash: saved.content_hash });
+    expect([r.status, (await json(r)).error]).toEqual([409, 'stale_proposal']);
+  });
+  it('blocks at 18 deploys a month (429 deploy_budget_blocked) but a docs-only change still commits', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const month = new Date().toISOString().slice(0, 7);
+    await h.deps.store('budgets').setJSON(`deploys/${month}`, { count: 18 });
+    const code = await seedProposal(h);
+    const r = await c.send('POST', `/api/console/approve/${code.id}`, { content_hash: code.content_hash });
+    expect([r.status, (await json(r)).error]).toEqual([429, 'deploy_budget_blocked']);
+    expect(r.headers.get('retry-after')).toMatch(/^\d+$/);
+    const docs = await seedProposal(h, [{ path: 'docs/notes.md', action: 'update', content: '# Notes 2\n' }]);
+    expect((await c.send('POST', `/api/console/approve/${docs.id}`, { content_hash: docs.content_hash })).status).toBe(200);
+  });
+  it('reject is final: a rejected proposal cannot be approved', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const saved = await seedProposal(h);
+    expect((await c.send('POST', `/api/console/reject/${saved.id}`, {})).status).toBe(200);
+    const r = await c.send('POST', `/api/console/approve/${saved.id}`, { content_hash: saved.content_hash });
+    expect([r.status, (await json(r)).error]).toEqual([409, 'invalid_transition']);
+    expect(gh.commitsCreated()).toBe(0);
+  });
+});
+
+describe('chat and jobs', () => {
+  it('streams SSE text and a done event; the budget 400 sets the monthly flag and later turns are 429 before Claude', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    ai.enqueue(text('Hello there'));
+    const r = await c.send('POST', '/api/agent-chat', { agent: 'pwa-mobile-expert', messages: [{ role: 'user', content: 'hi' }] });
+    expect(r.headers.get('content-type')).toMatch(/text\/event-stream/);
+    const body = await r.text();
+    expect(body).toContain('"text"');
+    expect(body).toContain('"done":true');
+    ai.enqueue(budget400());
+    const b = await (await c.send('POST', '/api/agent-chat', { agent: 'pwa-mobile-expert', messages: [{ role: 'user', content: 'hi' }] })).text();
+    expect(b).toContain('"error":"budget_reached"');
+    const calls = ai.calls.length;
+    const third = await c.send('POST', '/api/agent-chat', { agent: 'pwa-mobile-expert', messages: [{ role: 'user', content: 'hi' }] });
+    expect([third.status, (await json(third)).error]).toEqual([429, 'budget_reached']);
+    expect(ai.calls.length).toBe(calls);
+  });
+  it('a job runs in the background and ends with a proposal the lead can open', async () => {
+    const h = await full();
+    const c = new ConsoleClient(h);
+    await c.login();
+    ai.enqueue(proposeChange({ summary: 'Docs tweak', files: [{ path: 'docs/notes.md', action: 'update', content: '# Notes (edited)\n' }] }));
+    ai.enqueue(text('Done.'));
+    const r = await c.send('POST', '/api/console/agent-job', { agent: 'pwa-mobile-expert', task: 'Edit the notes' });
+    expect(r.status).toBe(202);
+    const { job_id } = await json(r) as { job_id: string };
+    await Promise.all(h.jobRuns);
+    const job = await json(await c.send('GET', `/api/console/job/${job_id}`));
+    expect(job.status).toBe('proposal_ready');
+    const p = await json(await c.send('GET', `/api/console/proposal/${job.proposal_id}`));
+    expect(p.files).toHaveLength(1);
+  });
+  it('the background function refuses an unsigned or replayed trigger', async () => {
+    const h = await full();
+    const id = '00000000-0000-4000-8000-00000000c001';
+    const post = (headers: Record<string, string>) => h.background(new Request(`${SITE}/.netlify/functions/agent-job-background`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ jobId: id }) }));
+    expect((await post({})).status).toBe(401);
+    const old = Math.floor(Date.now() / 1000) - 120;
+    expect((await post({ 'x-job-ts': String(old), 'x-job-sig': signTrigger('j'.repeat(48), id, old) })).status).toBe(401);
+  });
+});
+
+describe('CL-9: test overrides follow context.deploy.context, not a CONTEXT env var', () => {
+  it('drops an env CONTEXT and uses the deploy context', () => {
+    expect(envWithDeployContext({ CONTEXT: 'dev', A: '1' }, undefined)).toEqual({ A: '1' });
+    expect(envWithDeployContext({ CONTEXT: 'dev' }, { deploy: { context: 'production' } })).toEqual({ CONTEXT: 'production' });
+    expect(testOverridesAllowed(envWithDeployContext({ CC_TEST_MODE: '1', CONTEXT: 'dev' }, {}))).toBe(false);
+    expect(testOverridesAllowed(envWithDeployContext({ CC_TEST_MODE: '1' }, { deploy: { context: 'production' } }))).toBe(false);
+    expect(testOverridesAllowed(envWithDeployContext({ CC_TEST_MODE: '1' }, { deploy: { context: 'deploy-preview' } }))).toBe(true);
+  });
+});
