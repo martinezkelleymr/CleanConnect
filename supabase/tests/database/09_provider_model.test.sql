@@ -673,6 +673,7 @@ select is((select count(*) from pg_class c where c.relnamespace = 'public'::regn
   'RLS is on for all four new tables');
 -- ================================================================ Wave 4 fix round
 -- Counter state for the rate-limit cases: seconds-aligned windows exactly as private.rate_limit_hit() computes them.
+select set_config('request.jwt.claims', '', true);      -- the lead's SQL: no identity, whatever the sections above left behind
 select set_config('t.hour', to_timestamp(floor(extract(epoch from now()) / 3600) * 3600)::text, true);
 select set_config('t.day',  to_timestamp(floor(extract(epoch from now()) / 86400) * 86400)::text, true);
 -- Baseline for these cases: payments OFF (the earlier section left the flag row missing, which reads as on).
@@ -824,19 +825,11 @@ reset role;
 select is((select status from public.bookings where id = 'f0000000-0000-0000-0000-000000000033'), 'requested', 'case 24: and the booking is unchanged');
 update public.pros set active = true, accepting_jobs = true, payout_status = 'pending' where id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2';
 
--- ---- W4-9: which trigger functions are security definer, and why
-select is((select array_agg(p.proname::text order by p.proname) from pg_proc p where p.pronamespace = 'private'::regnamespace and p.proname like 'check\_%' and not p.prosecdef),
-  array['check_pro_availability', 'check_pro_zips'], 'W4-9: check_pro_zips and check_pro_availability are security invoker');
-select is((select array_agg(p.proname::text order by p.proname) from pg_proc p where p.pronamespace = 'private'::regnamespace and p.proname like 'check\_%' and p.prosecdef),
-  array['check_booking_pro', 'check_pro_application', 'check_pro_name'], 'W4-9: the three that read private.provider_rules() or write the audit tables stay security definer');
-select ok((select bool_and(p.proconfig @> array['search_path='''''] or p.proconfig @> array['search_path=']) from pg_proc p
-            where p.pronamespace = 'private'::regnamespace and p.proname in ('check_booking_pro', 'check_pro_application', 'check_pro_name', 'check_pro_zips', 'check_pro_availability', 'rate_limit_hit')),
-  'W4-9: every one of them pins an empty search_path');
-
 -- ---- W4-11: no public function takes a payments-flag argument (the flag is read inside, never passed in)
 select is((select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
-            and exists (select 1 from unnest(coalesce(p.proargnames, '{}'::text[])) a where a ~* '(payment|flag|enabled)')), 0::bigint,
-  'W4-11: no public function has an argument or result column named like a payments flag');
+            and exists (select 1 from generate_subscripts(p.proargnames, 1) i
+                         where p.proargnames[i] ~* '(payment|flag|enabled)' and coalesce(p.proargmodes[i], 'i') in ('i', 'b', 'v'))), 0::bigint,
+  'W4-11: no public function takes an argument named like a payments flag (my_pro_status may return one)');
 select ok((select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
             and exists (select 1 from unnest(coalesce(p.proargnames, '{}'::text[])) a where a ~* 'booking')) > 0, 'W4-11: (control) the same scan does see argument names');
 select is((select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace

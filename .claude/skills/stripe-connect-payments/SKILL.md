@@ -8,6 +8,7 @@ description: "Implement CleanConnect marketplace payments with Stripe Connect fr
 - Pros: Connect **Express** accounts. Onboard with an Account Link. Store `stripe_account_id` (written by a function only).
 - Money in cents. Fees come from `docs/01-business-model.md`: **booking fee 7% (min $5)** paid by the customer; **pro commission 13%** (10% for top-rated pros); Plus members pay a 3% booking fee.
 - Flow:
+  **Superseded for CleanConnect by ADR 0003 §8 (separate charges and transfers, `docs/specs/booking-expiry.md`):** the PaymentIntent below has **no** `transfer_data`, `on_behalf_of` or `application_fee_amount` (`transfer_group: booking-<id>` instead), `checkStoredIntent` rejects an intent that carries any of them, and after capture `transferToPro` (`_lib/stripe-writes.ts`, destination from `checkTransferDestination`) pays the job's pro `pro_cents` with `source_transaction`; the platform keeps the fee and commission. Refunds after the transfer use `transfers.createReversal`, not `reverse_transfer`. The destination-charge text in step 1 is the pre-ADR design: read it as that.
   1. `/api/bookings-create` computes the price on the server and creates a PaymentIntent for job + booking fee, with `capture_method: "manual"` (a hold), `transfer_data.destination` = the pro's account, and `application_fee_amount` = booking fee + commission. Set an idempotency key per booking.
   2. On completion (photos uploaded, or 24 h with no dispute), capture the payment.
   3. Cancellation rules: free until 24 h before; after that, a partial charge as per the policy.

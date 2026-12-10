@@ -17,9 +17,12 @@ const forge = (payload, secret = SECRET) => {                     // a validly s
 
 test('scrypt hash verifies the right password only', () => {
   const stored = hashPassword('correct horse battery staple');
-  assert.ok(stored.startsWith('scrypt$'));
+  assert.ok(stored.startsWith('scrypt$131072$8$1$'));
+  assert.equal(stored.split('$').length, 6);
   assert.ok(verifyPassword('correct horse battery staple', stored));
   assert.ok(!verifyPassword('wrong', stored));
+  assert.ok(!verifyPassword('correct horse battery staple', 'scrypt$salt$hash'), 'old three-part format is rejected');
+  assert.ok(!verifyPassword('x', 'scrypt$1048576$16$4$AAAAAAAAAAAAAAAAAAAAAA==$AA=='), 'out-of-range parameters fail closed');
 });
 
 test('the cookie has the OWASP attributes and a payload of { sid, sub, session_id, aal, iat, last, exp }', () => {

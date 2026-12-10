@@ -1,5 +1,7 @@
 # Stripe Connect: accounts, destination charges, application fees
 
+> **CleanConnect note (ADR 0003 §8, `docs/specs/booking-expiry.md`): this page's destination-charge example is Stripe reference, not our design.** The pro can change after the PaymentIntent exists, and an "any pro" booking has no pro at payment time, so CleanConnect uses **separate charges and transfers**: the PaymentIntent (`capture_method: manual`, `metadata.booking_id`, `transfer_group: booking-<id>`) carries **no `transfer_data`, no `on_behalf_of` and no `application_fee_amount`**; after capture, `transferToPro` creates a transfer with `source_transaction` to the pro who completed the job, for `pro_cents` (the platform keeps the booking fee and commission). The Stripe facts below stay correct; where they conflict with ADR 0003 §8, the ADR wins.
+
 Sources:
 - https://docs.stripe.com/connect
 - https://docs.stripe.com/connect/charges

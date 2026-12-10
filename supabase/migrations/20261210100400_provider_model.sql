@@ -89,9 +89,8 @@ create policy "pros: a customer reads the pro on their own booking" on public.pr
     select 1 from public.bookings b where b.pro_id = pros.id and b.customer_id = (select auth.uid())));
 
 -- Every service zip must exist in service_areas. Trigger-only, so it lives in private (D6 allows that).
--- security INVOKER (W4-9): the caller already has select on service_areas, and a trigger needs no execute grant to fire.
 create function private.check_pro_zips() returns trigger
-language plpgsql security invoker set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   if exists (select 1 from unnest(new.service_zips) z where not exists (select 1 from public.service_areas a where a.zip = z)) then
     raise exception 'invalid_input' using errcode = '22023', detail = 'service_zips';
@@ -193,10 +192,9 @@ create policy "pro_availability: a pro removes own" on public.pro_availability
   for delete to authenticated using (pro_id = (select auth.uid()));
 
 -- At most 21 windows per pro, and no overlap on the same weekday. The pros row lock serialises one pro's writes.
--- (No btree_gist extension needed.) security INVOKER (W4-9): a pro reads, locks and counts only their own rows, which the
--- "reads own row" and "updates own row" policies and the column grants already allow; the lead (owner) bypasses RLS.
+-- (No btree_gist extension needed.)
 create function private.check_pro_availability() returns trigger
-language plpgsql security invoker set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   perform 1 from public.pros p where p.id = new.pro_id for update;
   if tg_op = 'INSERT' and (select count(*) from public.pro_availability a where a.pro_id = new.pro_id) >= 21 then

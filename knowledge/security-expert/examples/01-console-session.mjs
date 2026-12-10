@@ -13,20 +13,33 @@
 // 401 console_session_required. Neither the cookie alone nor the Supabase session alone reaches Approve.
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
 
-const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
+const SCRYPT = { N: 2 ** 17, r: 8, p: 1 };
 export const IDLE_MS = 30 * 60_000, ABSOLUTE_MS = 8 * 60 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COOKIE = '__Host-cc_console';
 
 // Run once offline; store the result in CONSOLE_PASSWORD_HASH (Netlify env var, secret).
-export function hashPassword(password, salt = randomBytes(16)) {
-  return `scrypt$${salt.toString('base64')}$${scryptSync(password, salt, 32, SCRYPT).toString('base64')}`;
+// Format (same as netlify/functions/_lib/console/cookie.ts): scrypt$N$r$p$salt$hash (salt and hash in base64).
+const MAX_SCRYPT_MEM = 256 * 1024 * 1024; // CL-17: never give scrypt more than 256 MiB, whatever the env hash says
+export function hashPassword(password, salt = randomBytes(16), params = SCRYPT) {
+  const key = scryptSync(password, salt, 32, { N: params.N, r: params.r, p: params.p, maxmem: MAX_SCRYPT_MEM });
+  return `scrypt$${params.N}$${params.r}$${params.p}$${salt.toString('base64')}$${key.toString('base64')}`;
 }
+// Fails closed: a malformed hash or out-of-range parameters return false, so a bad env value cannot exhaust memory.
 export function verifyPassword(password, stored) {
-  const [alg, salt, hash] = stored.split('$');
-  if (alg !== 'scrypt') return false;
-  const actual = scryptSync(password, Buffer.from(salt, 'base64'), 32, SCRYPT);
-  return timingSafeEqual(actual, Buffer.from(hash, 'base64'));
+  if (typeof password !== 'string' || password.length === 0 || password.length > 1024 || typeof stored !== 'string') return false;
+  const parts = stored.split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const [N, r, p] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
+  const isPow2 = Number.isSafeInteger(N) && N > 1 && (N & (N - 1)) === 0;
+  if (!isPow2 || N < 2 ** 14 || N > 2 ** 20 || !Number.isSafeInteger(r) || r < 8 || r > 16
+      || !Number.isSafeInteger(p) || p < 1 || p > 4) return false;
+  if (128 * N * r >= MAX_SCRYPT_MEM) return false;
+  const salt = Buffer.from(parts[4] ?? '', 'base64');
+  const expected = Buffer.from(parts[5] ?? '', 'base64');
+  if (salt.length < 16 || expected.length !== 32) return false;
+  const actual = scryptSync(password, salt, 32, { N, r, p, maxmem: MAX_SCRYPT_MEM });
+  return timingSafeEqual(actual, expected);
 }
 
 const sign = (data, secret) => createHmac('sha256', secret).update(data).digest('base64url');
