@@ -2,7 +2,7 @@
 
 > Research date: 2026-12-08. Sources are at the bottom. This is a **design**; no code exists yet.
 > **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4), no Supabase secret key (D6), Supabase Auth with `profiles.role` (D7), the console password as a second factor on top of a `super_admin` session (D8, provisional).
-> **Lead decisions, 2026-12-08:** every `super_admin` must verify with an authenticator app (TOTP), so the console requires a session at `aal2` (closes O1; §3, §3.1). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4; §3.4).
+> **Lead decisions, 2026-12-08:** every `super_admin` must verify with an authenticator app (TOTP), so the console requires a session at `aal2` (closes O1; §3, §3.1). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4, part 1; §3.4). **Lead decisions, 2026-12-10 ([D13](decisions.md)):** the daily Claude budget is 150 cents of estimated spend plus 1,000,000 tokens as a backstop (closes O4, D13.1), the console opens read-only with no `ANTHROPIC_API_KEY` (D13.2), and `docs/06-security.md` is always denied to the console (closes O6, D13.3).
 > Security rules this doc follows: [06-security.md](06-security.md) §§9, 11, 12, 16. Function routes and error codes: [03-architecture.md](03-architecture.md) §4. Build order and checklist: [07-build-plan.md](07-build-plan.md) phase 4.
 
 ## 1. What it does
@@ -18,7 +18,7 @@ Two functions serve the console, so the two Netlify Free rate-limit rules cover 
 ```
 Browser /console ── Authorization: Bearer <Supabase access token>  (every request)
                  ── Cookie: __Host-cc_console=…                     (every request after console login)
-                 ── X-Console-CSRF: …                                (every POST after console login)
+                 ── X-Console-CSRF: …                                (every request after console login, GET included)
    │
    ├─ POST /api/agent-chat                       agent-chat.ts (streaming, ≤ 60 s)   Netlify rule 1: 10 / 60 s
    └─ /api/console/:action[/:id]                 console.ts (router)                 Netlify rule 2: 30 / 60 s
@@ -68,7 +68,7 @@ The gate covers **the Agents page data, chat, jobs, proposals and Approve**. Eve
 3. **Role read fresh:** `select role from public.profiles where id = <user id>` with the caller's client, under RLS, on **this** request. Anything but `super_admin` → `403 forbidden`. No role from the request body, `user_metadata`, a JWT claim or a cache. Demoting the role in the SQL editor stops console access on the next request (06 §3).
 4. **`aal2` (TOTP verified in this session).** Read the `aal` claim from the access token. `getUser()` has just verified that token, so its claims can be trusted. The value must be `aal2`; a missing `aal` means `aal1`. The `getUser()` response must also list at least one **verified TOTP factor** (§3.1). Otherwise → `403 mfa_required`. Checked again on every request; never cached.
 5. **Console cookie** (D8, every action except `login`): valid signature, not past `exp`, not idle too long, `sid` not revoked, **`cookie.sub` equals the user id from `getUser()`**, and **`cookie.session_id` equals the token's `session_id` claim** (§3.2). Missing, expired or bound to another session → `401 console_session_required`.
-6. **CSRF** on every POST (§3.2). Failure → `403 csrf_failed`.
+6. **CSRF** on every route after login, GET included (§3.2). Failure → `403 csrf_failed`.
 7. **Rate limits and budgets** (Blobs counters keyed by the verified user id, §3.4).
 8. **Input validation**, then the work.
 
@@ -118,14 +118,14 @@ TOTP is something you have; the console password is something you know. With bot
 | Item | Setting |
 |---|---|
 | Name and flags | `__Host-cc_console`; `Secure; HttpOnly; SameSite=Strict; Path=/`; **no `Domain`** (the `__Host-` prefix requires `Path=/` and no domain) |
-| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_SESSION_SECRET, payload)>`; payload `{ sid, sub, session_id, aal, iat, last, exp }` |
+| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_COOKIE_SECRET, payload)>`; payload `{ sid, sub, session_id, aal, iat, last, exp }` |
 | Session binding | `session_id` and `aal` (`aal2`) come from the access token at login. Each request needs the token's `session_id` to match and the token to be at `aal2` (gate step 4 runs first). A mismatch revokes `sid`, clears the cookie and returns `401 console_session_required` |
 | Idle limit | **30 minutes**: `now - last > 30 min` → `401 console_session_required`. Each accepted request re-signs the cookie with a new `last` |
 | Absolute limit | **8 hours** from `iat` (`exp`), never extended |
 | Logout | `POST /api/console/logout` adds `sid` to the revoked list (Blobs `console-sessions`, strong consistency) and clears the cookie. The UI then signs out of Supabase with an explicit scope |
-| CSRF on POST | All three: **`Origin`** must equal the site URL (reject if missing); **`Sec-Fetch-Site`** must be `same-origin` when present; header **`X-Console-CSRF`** = HMAC(`CONSOLE_SESSION_SECRET`, `"csrf." + sid`), returned by `login` and kept in page memory only (never in storage) |
+| CSRF (every console route after login, GET included: CL-5, W2-2c) | **`X-Console-CSRF`** = HMAC(`CONSOLE_COOKIE_SECRET`, `"csrf." + sid`), returned by `login` and kept in page memory only (never in storage), is required on **every** request that carries a console session, whatever the method. Also **`Sec-Fetch-Site`** must be `same-origin` when present, and on `POST` **`Origin`** must equal the site URL (reject if missing). Only `login`, which has no session yet, skips the token (it still needs `Origin` and `Sec-Fetch-Site`) |
 
-Bearer-token routes are not CSRF-prone on their own (a browser never adds the `Authorization` header by itself), and every console request also needs the Bearer token, so a forged cross-site request already fails at step 2. The cookie defences are there because the cookie is the one ambient credential.
+`CONSOLE_COOKIE_SECRET` is the name in `.env.example` (earlier drafts called it `CONSOLE_SESSION_SECRET`). Bearer-token routes are not CSRF-prone on their own (a browser never adds the `Authorization` header by itself), and every console request also needs the Bearer token, so a forged cross-site request already fails at step 2. The cookie defences are there because the cookie is the one ambient credential.
 
 ### 3.3 Other controls
 
@@ -151,7 +151,7 @@ Bearer-token routes are not CSRF-prone on their own (a browser never adds the `A
 | Background agent jobs | Blobs | 10 per day |
 | **Approvals** | Blobs | **At most 5 per day** (America/New_York day) → `429 approvals_exhausted` |
 | Deploys | Blobs | Warn at 15, block at 18 per month (`429 deploy_budget_blocked` unless the lead overrides) |
-| Anthropic tokens, daily | Blobs (`budgets`) | Daily token budget, proposed **1,000,000** (America/New_York day) → `429 token_budget_exhausted`. `max_tokens` 4,000 for chat, 16,000 for proposals |
+| Anthropic tokens, daily | Blobs (`budgets`) | Daily budget (D13.1): **150 cents of estimated spend** per America/New_York day, with **1,000,000 tokens** as a backstop → `429 token_budget_exhausted`. `max_tokens` 4,000 for chat, 16,000 for proposals |
 | **Anthropic spend, monthly** | Anthropic Console | **$50 a month, a hard limit, approved and set by the lead** (2026-12-08) → `429 budget_reached` |
 
 The two Netlify rules run before the function, so floods cost no function time. Blobs counters run after auth, so they count verified users and an attacker cannot burn someone else's budget. All return `429` with `Retry-After`.
@@ -161,7 +161,7 @@ The two Netlify rules run before the function, so floods cost no function time. 
 The $50 limit is enforced by Anthropic, not by our code. Our counters only make it less likely that we reach it.
 
 1. **The API refuses.** At a spend limit we set, Anthropic returns **HTTP 400 `invalid_request_error`**, and the message starts with "You have reached your specified API usage limits" [A1]. (The tier's own cap returns 429 with `error.details.error_code: "enforced_spend_limit_reached"`, SDK class `Anthropic.EnforcedSpendLimitReachedError` [A1][A2]. Our $50 is far below that cap, but handle it the same way.)
-2. **The function detects it in one place** (`isBudgetError()` in `_lib/anthropic.ts`): either of the two cases above. No error code exists yet for our own limit, so the 400 case matches the start of the message. It is covered by a unit test. Any other error stays `agent_error`, which is still safe.
+2. **The function detects it in one place** (`isBudgetError()` in `_lib/console/claude.ts`): either of the two cases above. No error code exists yet for our own limit, so the 400 case matches the start of the message. It is covered by a unit test. Any other error stays `agent_error`, which is still safe.
 3. **Nothing is retried in a loop.** The SDK does not retry a 400, and its retries for a 429 are capped at 2. On a budget error our code does not retry at all: chat ends the stream with `{"error":"budget_reached"}`. A background job stops, saves its checkpoint and ends with `status:"error"` and code `budget_reached`. The job loop never tries the next step.
 4. **The function sets a flag** in Blobs `budgets` (`anthropic_blocked_until` = 00:00 UTC on the 1st of next month, when access normally resumes) and writes one audit entry. While the flag is set, chat and job starts return `429 budget_reached` with `Retry-After` **before** calling Claude. If the lead raises the limit early, they clear the flag with the Netlify CLI.
 5. **The console shows it** and disables Send and Start job. It does not retry by itself:
@@ -171,7 +171,7 @@ The $50 limit is enforced by Anthropic, not by our code. Our counters only make 
 
 Approve, Reject and Revert call only GitHub, so they keep working at the limit.
 
-**Numbers to watch.** At Opus 5.5 prices ($4 in / $20 out per million tokens), 1,000,000 tokens a day costs about $4–$20. So $50 can be used up in 3 to 13 busy days, and the monthly limit will usually bind before the daily budget. The `session` action shows tokens used today and an **estimated** spend this month in integer cents (from `usage` × a price table). The Anthropic Console stays the source of truth. Open for the lead: lower the daily budget (e.g. 250,000) if the console should last the whole month.
+**Numbers to watch.** At Opus 5.5 prices ($4 in / $20 out per million tokens), 1,000,000 tokens a day costs about $4–$20. So $50 can be used up in 3 to 13 busy days, and the monthly limit will usually bind before the daily budget. The `session` action shows tokens used today and an **estimated** spend this month in integer cents (from `usage` × a price table). The Anthropic Console stays the source of truth. The lead closed this with D13.1: the daily budget is 150 cents of estimated spend (31 × $1.50 stays under the $50), with 1,000,000 tokens a day as a backstop.
 
 ```ts
 // rate-limit rule in code (one per function; the Free plan allows two in total)
@@ -191,30 +191,34 @@ A fourth lever is always available: demote the lead's role or delete their sessi
 
 ### 3.6 Canonical path policy
 
-Deny always wins. Checked when a proposal is saved **and** again at commit. Normalize each path first and reject `..`, absolute paths, backslashes, NUL bytes, `%2e`/`%2f` encodings, symlinks, paths over 300 characters and non-UTF-8 content. Limits: **≤ 20 files and ≤ 200 KB per proposal**.
+**The code is the source of truth:** `netlify/functions/_lib/console/paths.ts` (its twin, `knowledge/agent-console-engineer/examples/02-path-policy.mjs`, holds the same lists; `tests/unit/console-paths.test.ts` row PP10 compares them). This section summarizes it; if they differ, `paths.ts` wins and this section is the bug.
+
+Deny always wins. Checked when a proposal is saved **and** again at commit, case-insensitively for the deny list. Normalize each path first and reject `..`, absolute paths, backslashes, NUL bytes, invisible and bidi characters, `%2e`/`%2f` encodings, symlinks, paths over 300 characters and non-UTF-8 content. Limits: **≤ 20 files and ≤ 200 KB per proposal**.
 
 **Allow:**
 - `src/**`
-- `public/**`
+- under `public/`, only static file types (CL-3): `png jpg jpeg gif webp avif ico woff woff2 ttf otf webmanifest txt`. No `.html`, `.htm`, `.xhtml`, `.svg` or `.xml`: each can carry script when served from our origin.
 - top-level `*.html`
 - `styles/**`
 - `docs/**`
 - `tests/**`
 
 **Deny:**
-- Repo and agent files: `.github/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, `docs/decisions.md`, `docs/adr/**`, `.env*`.
+- Repo and agent files: `.github/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, `docs/decisions.md`, `docs/adr/**`, `.env*`. CL-2: a `.claude` segment and `CLAUDE*.md` (such as `CLAUDE.local.md`) at **any depth**, because Claude Code loads nested ones. **`docs/06-security.md`** (D13.3, closes O6): the security doc that defines this policy.
 - Netlify and server code: `netlify.toml`, `netlify/**`, `**/_headers`, `**/_redirects`, `public/sw.js`.
-- Console and shared code: `console.html`, `src/console/**`, `shared/**`.
+- Console and shared code: `console.html`, `console/**`, `src/console/**`, `shared/**`.
+- PWA and `public/`: `public/**/*.{js,mjs,cjs}` (a script there is served from the root and could become a root-scope service worker), `src/pwa/**`, `offline/**`, `public/.well-known/**` (app-association files), and CL-3: `public/{auth,console,offline,account,pro}/**` (folders that would shadow those pages).
 - Build and dependencies:
   - `vite.config.*` and every `*.config.{js,mjs,cjs,ts}`, `tsconfig*.json`;
   - `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`;
-  - `scripts/**`.
+  - `scripts/**`;
+  - `tests/secret-scan.mjs` (the secret scan the build relies on, T3).
 - Database: `supabase/**`.
-- Sign-in code: **`src/auth/**`** (decided by Argus, 06 §16).
+- Sign-in code: **`src/auth/**`** (decided by Argus, 06 §16) and everything the sign-in pages load (06 §19, T1): `auth/**`, `src/main.ts`, `src/i18n/*.ts`, `src/pages/_ui.ts`, `src/pages/shell.ts`, `src/pages/account.ts` (W2-3) and `src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts`. JSON string catalogs (`src/i18n/*.json`) stay allowed: they are data shown with `textContent`. The console has its own strings in `src/console/strings/` (denied with the rest of `src/console/**`), so its import graph stays inside the deny list.
 
 **The Supabase client setup lives in `src/auth/`** (the client factory with `flowType: 'pkce'`, storage and redirect URLs, plus the callback and reset logic). That is what gives the `src/auth/**` deny rule its meaning: an agent cannot switch the flow to implicit, change a `redirectTo`, or send a password somewhere new. Other `src/**` code imports the client from there and never calls `createClient` itself.
 
-Open: Argus recommends also denying `docs/06-security.md`, because it defines this policy. That needs the lead's approval; until then it is allowed like the rest of `docs/**`.
+The read tools use a wider policy (`checkReadPath` in `paths.ts`): the write allow-list plus `supabase/migrations/**` and `.env.example`, never other `.env*` files, `node_modules`, `dist` or `.git`.
 
 ## 4. Calling Claude (Messages API)
 
@@ -231,11 +235,12 @@ Open: Argus recommends also denying `docs/06-security.md`, because it defines th
 // netlify/functions/agent-chat.ts  (sketch)
 import Anthropic from "@anthropic-ai/sdk";
 import type { Config, Context } from "@netlify/functions";
-import { consoleGuard } from "./_lib/console-session"; // kill switch → getUser → role → aal2 → cookie → CSRF
+import { consoleGuard } from "./_lib/console/runtime"; // kill switch → getUser → role → aal2 → cookie → CSRF
 import { take, spendCheck } from "./_lib/ratelimit";
 import { getAgent } from "./_lib/agents";
 import { http, toResponse } from "./_lib/http";
-import { isBudgetError, blockUntilNextMonth } from "./_lib/anthropic";
+import { isBudgetError } from "./_lib/console/claude";
+import { blockUntilNextMonth } from "./_lib/console/budget";
 
 const client = new Anthropic(); // reads ANTHROPIC_API_KEY; holds no per-user state
 

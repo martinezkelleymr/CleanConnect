@@ -31,7 +31,7 @@
 | `/pros/` | Find pros | Everyone | public `pros` columns, `pro_services`, `service_areas` | none |
 | `/pros/?id=<uuid>` | Pro profile | Everyone | one `pros` row, its `pro_services` | none |
 | `/book/` | Book, now two steps | Signed in | `service_areas`, `list_available_pros` | `create_booking`, then `assign_pro` |
-| `/bookings/` | My bookings | Customer | own `bookings`, pro card | `assign_pro`, `cancel_booking` |
+| `/bookings/` | My bookings | Customer | own `bookings`, pro card, `list_available_pros` (choose-a-pro sheet) | `assign_pro` (a pro in the sheet), `unassign_pro` ("Any available pro" in the sheet), `cancel_booking` |
 | `/pro/apply/` | Apply | Signed-in `user` | own `pro_applications`, `my_pro_status` | insert, delete own `submitted` row |
 | `/pro/` | Pro area (Jobs, Hours, Profile) | `pro` | `my_jobs`, `get_job_access`, own `pros`, `pro_availability`, `my_pro_status` | `accept_job`, `release_job`, `start_job`, `complete_job`, own `pros`, `pro_services`, `pro_availability` |
 
@@ -44,20 +44,21 @@ Header: the existing 4-item header keeps "Find pros" and "Services". A signed-in
 - Error: inline `role="alert"` message in the region that failed, one **Try again** button (`auth.common.tryAgain`). Nothing else on the page disappears.
 - Offline: a banner `role="status"` at the top of main with the page's offline string. The page keeps what it has already rendered **for public pages and the customer's own pages**; `/pro/*` clears job data (rule 0.1.5). Buttons that need the network stay focusable but use `aria-disabled="true"` and the banner is their `aria-describedby`. When the connection returns, announce `auth.common.backOnline` and reload the region once.
 - Server words to messages (use these, never show a raw code):
+- **`assign_pro` and `unassign_pro` answer with data (ADR 0003 §5.1, §12.3; W4-1).** Both return `text`. Success is exactly `'assigned'` or `'unassigned'`. A business refusal comes back as the **result**, with HTTP 200 and no error: `assign_pro` returns `invalid_input`, `not_found`, `invalid_transition`, `pro_unavailable` or `assignment_limit`; `unassign_pro` returns `invalid_input`, `not_found` or `invalid_transition`. Only `not_authenticated`, `rate_limited` and a grant refusal (`42501`) arrive as errors. So the page treats **any result other than the success word as a refusal** and maps it with the rows below (`src/booking/market.ts` does this); an unknown word is the generic error, never success. Every other RPC in this spec still raises its words.
 
 | Server word | Where | Message key |
 |---|---|---|
-| `pro_unavailable` (any reason, one answer) | `assign_pro` | `bookings.error.proUnavailable`; in `/book/` `book.sent.unavailable` |
-| `invalid_transition` | any job or booking action | `bookings.error.changed` (customer), `pro.err.changed` (pro); refresh the row |
-| `not_found` | job actions | `pro.err.gone` |
+| `pro_unavailable` (any reason, one answer) | `assign_pro` (returned) | `bookings.error.proUnavailable`; in `/book/` `book.sent.unavailable` |
+| `invalid_transition` | any job or booking action; returned by `assign_pro` and `unassign_pro` (`unassign_pro`: the booking is no longer `requested`, e.g. the pro accepted) | `bookings.error.changed` (customer), `pro.err.changed` (pro); refresh the row. In the choose-a-pro sheet: close the sheet and reload the list |
+| `not_found` | job actions; returned by `assign_pro` and `unassign_pro` (missing or not the caller's booking) | `pro.err.gone` (pro); customer sheet: the generic changed message, close the sheet and reload |
 | `forbidden` | pro actions | `pro.err.forbidden` |
 | `payment_required` | `accept_job` (payments on) | `pro.err.payment` |
 | `pro_unavailable` | `accept_job` (payments on only; the pro no longer passes the trust rules, payout status included) | `pro.error.acceptUnavailable` as a polite status next to the card, then reload `my_pro_status` and show its banner (for example "Finish payout setup"). The booking is unchanged. **Unused while payments are off** (phase 5): wire it with `payment_required` and do not show it earlier |
-| `assignment_limit` | `assign_pro` (the 5th customer assignment on one booking is the last; `provider_rules().max_assignments`) | `bookings.error.assignmentLimit` in the `/bookings/` flash. The booking stays unassigned. The card hides **Choose another pro** and shows **Finding a pro** (`bookings.badge.unassigned`); the lead's assignment fills it. The text points to **Any available pro**, the same words as `book.pro.any.title` |
+| `assignment_limit` | `assign_pro`, returned (the 5th customer assignment on one booking is the last; `provider_rules().max_assignments`; `unassign_pro` does not count toward it) | `bookings.error.assignmentLimit` in the `/bookings/` flash. The sheet narrows to **Any available pro** (`unassign_pro` is still allowed). The booking stays as it is. The card hides **Choose another pro** and shows **Finding a pro** (`bookings.badge.unassigned`); the lead's assignment fills it. The text points to **Any available pro**, the same words as `book.pro.any.title` |
 | `outside_job_window` | `start_job` | `pro.err.window` |
 | `open_booking_limit` | `create_booking` | `book.error.openLimitMax` |
 | `rate_limited` | `list_available_pros` on `/pros/` | `pros.error.rateLimited` (inline `role="alert"` in the results region; the filters keep their values; no **Try again** button, the text says to wait) |
-| `rate_limited` | `list_available_pros` on `/book/` step 2, and `assign_pro` (`/book/` and the choose-a-pro sheet) | `book.error.rateLimited`. On step 2 only **Any available pro** stays, so the customer can still send the request. After `assign_pro`, the booking exists: the message goes in the `/bookings/` flash with the card's **Choose a pro** action beside it |
+| `rate_limited` | `list_available_pros` on `/book/` step 2, and `assign_pro` and `unassign_pro` (`/book/` and the choose-a-pro sheet; one shared budget of 60 calls an hour and 300 a day; raised, not returned) | `book.error.rateLimited`. On step 2 only **Any available pro** stays, so the customer can still send the request. After `assign_pro`, the booking exists: the message goes in the `/bookings/` flash with the card's **Choose a pro** action beside it |
 | `availability_overlap`, `availability_limit` | hours save | `avail.error.overlap`, `avail.error.limit` |
 | `not_authenticated`, 401 | anywhere | `auth.error.sessionEnded`, then the Log in screen |
 | network failure | anywhere | the page's offline string, nothing lost |
@@ -242,6 +243,7 @@ stateDiagram-v2
   PendingPro --> Accepted: pro accepts
   PendingPro --> Unassigned: pro declines (notice shown)
   PendingPro --> PendingPro: customer picks another pro
+  PendingPro --> Unassigned: customer chooses Any available pro (unassign_pro)
   Accepted --> Unassigned: pro hands the job back (notice shown)
   Accepted --> InProgress: pro starts
   InProgress --> Completed: pro completes
@@ -273,9 +275,9 @@ Order of the list: upcoming first (soonest first), then past ones. Past cards ar
 **Live updates.** Realtime on the customer's own bookings, plus a refresh every 30 seconds while the page is visible and on focus. When a card changes, the card re-renders in place and **one** polite message is announced, using `bookings.live.*` (accepted, started, completed, assigned) or `booking.pro.declined`. Focus is never moved. If the focused element is inside the card that changed, it stays on the same control when that control still exists, otherwise on the card heading.
 
 ### 6.3 Sheet: Choose a pro
-Opens from **Choose a pro** or **Pick another pro**. `<dialog>` (a bottom sheet on a phone, centred on desktop). Heading `bookings.choose.title`, lead `bookings.choose.lead` (the booking's date and time). It calls `list_available_pros` for that booking's property, service and time. Content: the radio list from 5.3 **without** "Any available pro" (the booking is already waiting for the lead), nothing preselected, primary **Choose this pro** (`bookings.choose.confirm`, disabled until one is selected: `aria-disabled` with the hint "Choose a pro first" is not needed because the radio is the hint; use native `disabled`), and **Cancel** (`auth.common.cancel`).
+Opens from **Choose a pro** or **Pick another pro**. `<dialog>` (a bottom sheet on a phone, centred on desktop). Heading `bookings.choose.title`, lead `bookings.choose.lead` (the booking's date and time). It calls `list_available_pros` for that booking's property, service and time. Content: the radio list from 5.3, **including** "Any available pro" as the first row (choosing it calls `unassign_pro`: a pending pro is released and the booking goes back to the lead's queue; on an already unassigned booking it is a no-op that answers `unassigned`), nothing preselected, primary **Choose this pro** (`bookings.choose.confirm`, disabled until one is selected: `aria-disabled` with the hint "Choose a pro first" is not needed because the radio is the hint; use native `disabled`), and **Cancel** (`auth.common.cancel`).
 
-States: loading skeleton; empty `bookings.choose.empty` (only Cancel); error `book.pro.error.load` with Try again; `pro_unavailable` on confirm: `bookings.error.proUnavailable` inside the sheet, the list reloads, the sheet stays open; success: the sheet closes, the card updates, status `bookings.choose.done`, focus returns to the card heading. A pro who already declined this booking never appears and, if the customer somehow picks them, gets `pro_unavailable` like any other reason.
+States: loading skeleton; empty `bookings.choose.empty` ("Any available pro" and Cancel); "Any available pro" confirmed: the sheet closes, the card shows **Finding a pro**, status `bookings.state.unassigned.body`; after `assignment_limit` only "Any available pro" stays in the list; error `book.pro.error.load` with Try again; `pro_unavailable` on confirm: `bookings.error.proUnavailable` inside the sheet, the list reloads, the sheet stays open; success: the sheet closes, the card updates, status `bookings.choose.done`, focus returns to the card heading. A pro who already declined this booking never appears and, if the customer somehow picks them, gets `pro_unavailable` like any other reason.
 
 ### 6.4 Pro card on a booking
 `bookings.pro.title` as a small heading ("Your pro"), then the public name, rating or New, jobs, languages. No phone, no email, ever. A link to their public profile only while they are active (otherwise just the card).

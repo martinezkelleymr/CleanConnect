@@ -32,7 +32,7 @@ Phases 2 and 3 can run in parallel once phase 1 passes: they touch different fil
 | 1. Schema and RLS | Rowan (schema), Vera (`profiles`, trigger, role guard) | 0 | Roles (spec Q1–Q3); price table values (Marco, Penny) |
 | 2. Auth UI | Piper (pages), with Wren (flows, EN/ES), Sable (visual), Vera (`src/auth/`) | 1–2 | Terms consent (spec Q6); OTP wording (spec Q5). Gate: Maria approves the Spanish (D10.7) |
 | 3. Function guard, quote, booking create | Vera (`_lib/guard.ts`), with Nell (`_lib/http.ts`, `_lib/ratelimit.ts`, function config) | 1 | None (payment part is phase 5) |
-| 4. Console gate | Linus, with Nell (rules, env vars) | 1–2 | O4 daily token budget; O6 |
+| 4. Console gate | Linus, with Nell (rules, env vars) | 1–2 | None: O4 and O6 closed by D13 (2026-12-10) |
 | 5. Payments | Penny, with Rowan (webhook RPC, Vault, pgcrypto) | 2–3 | O7 scheduled data jobs; Supabase Pro; legal and tax advice. Webhook design: D9, ADR 0002 |
 
 Total: about 6–9 production deploys across the phases. Batch each phase into as few approvals as possible.
@@ -159,9 +159,9 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Checklist** (moved here from the old 04 §7, updated for D6–D8)
 - [ ] `scripts/build-agents-json.mjs` + `personality` frontmatter on every agent; the summary is served only to a verified `super_admin`.
-- [ ] `_lib/console-session.ts`: the gate in 04 §3 (kill switch → `getUser` → role → **`aal2`** (D10.3, else `403 mfa_required`) → `__Host-cc_console` cookie bound to `sub` with 30 min idle / 8 h absolute → CSRF with Origin, `Sec-Fetch-Site` and `X-Console-CSRF`).
+- [ ] `_lib/console/runtime.ts` and `_lib/console/cookie.ts`: the gate in 04 §3 (kill switch → `getUser` → role → **`aal2`** (D10.3, else `403 mfa_required`) → `__Host-cc_console` cookie bound to `sub` with 30 min idle / 8 h absolute → CSRF: `Sec-Fetch-Site`, `Origin` on POST, and `X-Console-CSRF` on every route after login, GET included).
 - [ ] Console login: requires a `super_admin` session at `aal2` first; scrypt (`N=2^17, r=8, p=1`) verify in constant time; 5 failures per 15 min per user and per IP; audit.
-- [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily token budget (proposed 1,000,000, O4).
+- [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily budget of 150 cents of estimated spend with 1,000,000 tokens as a backstop (D13.1, closes O4).
 - [ ] Netlify **rule 1** on `agent-chat` (10 per 60 s) and **rule 2** on the `console` router (30 per 60 s).
 - [ ] `_lib/paths.ts`: the canonical allow/deny lists from 04 §3.6 (with `src/auth/**` denied) + unit tests (traversal, `%2e`, backslashes, NUL, length, deny wins, ≤ 20 files, ≤ 200 KB).
 - [ ] `agent-chat.ts` (streaming, `max_tokens` 4,000), the `agent-job` action + `agent-job-background.ts` (trigger signed with HMAC over `jobId.ts`, `ts` at most 60 s old, runs only a `queued` job flipped once to `running` with a strongly consistent `onlyIfMatch` write; 13-minute checkpoint; `max_tokens` 16,000), `job/:id`, `proposal/:id`.
@@ -180,7 +180,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - Background trigger: a bad signature, a `ts` older than 60 s, or a replay of a valid trigger for a job that is no longer `queued` → refused, and the job runs at most once.
 - Deploy previews: the console returns 503 (no console secrets there).
 
-**Blocked by:** O4 (the daily token budget only; the $50 limit is decided). O6 (deny `docs/06-security.md`). TOTP is decided (D10.3) and built here.
+**Blocked by:** nothing open. O4 (daily budget) and O6 (deny `docs/06-security.md`) were closed by D13 on 2026-12-10; the $50 limit is D10.4; TOTP is decided (D10.3) and built here.
 
 ---
 
@@ -242,8 +242,8 @@ Gates for N2 and N3 come from the re-review. The gates for the L items are **pro
 | Roles: `host` reserved, `pro` by hand, host who is also a pro (spec Q1–Q3) | 1 | Lead |
 | Price table values and fee rounding | 1 (seed), 5 | Marco, Penny, lead |
 | Terms and privacy consent, minimum age (spec Q6) | 2 | Lead (legal) |
-| O4 Daily token budget (the $50 limit is decided, D10.4) | 4 | Lead |
-| O6 Deny `docs/06-security.md` to the console | 4 | Lead |
+| ~~O4 Daily token budget~~ (closed by D13.1; the $50 limit is D10.4) | 4 | Decided |
+| ~~O6 Deny `docs/06-security.md` to the console~~ (closed by D13.3) | 4 | Decided |
 | Event allow-list, transitions and the `needs_cancel` path (ADR 0002) | 5 | Penny; Argus signs off |
 | O7 Scheduled data jobs | 5 | Lead, per job |
 | O5 Leaked-password protection (Pro only; mitigation decided, D10.5) | Pro upgrade | Lead |

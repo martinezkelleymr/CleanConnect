@@ -177,7 +177,7 @@ A small Vitest or node script (`tests/docs-sync/`) that fails on drift:
 
 - Real pgTAP is not installed in this sandbox; the plain-SQL harness stands in until `supabase test db` runs in CI.
 - Google's consent screen and Auth's real rate limits can only be checked by hand.
-- Decided since the last version (D10): password minimum is 12 (3.11), TOTP for every `super_admin` is required (3.9, 3.10), custom SMTP, support address and Maria's Spanish sign-off are launch gates (3.14). Still open and changing tests: roles `host`/`pro` rules (spec Q1–Q3), whether Argus also denies `docs/06-security.md` (O6), the exact name and value format of several Auth settings (3.11, Vera), whether `logout` is exempt from `aal2` (A13), and whether `maxRetries` is 0 for budget errors (B4).
+- Decided since the last version (D10): password minimum is 12 (3.11), TOTP for every `super_admin` is required (3.9, 3.10), custom SMTP, support address and Maria's Spanish sign-off are launch gates (3.14). `docs/06-security.md` is always denied to the console (D13.3, closes O6) and the daily Claude budget is 150 cents of estimated spend with 1,000,000 tokens as a backstop (D13.1, closes O4). Still open and changing tests: roles `host`/`pro` rules (spec Q1–Q3), the exact name and value format of several Auth settings (3.11, Vera), whether `logout` is exempt from `aal2` (A13), and whether `maxRetries` is 0 for budget errors (B4).
 - **ADR 0002 is accepted only for the verification location.** The write design (the HMAC RPC, the ledger, the allow-list) awaits Argus, Penny and Rowan, so 3.13 will change with it. One contradiction is already known: a non-`usd` currency is `CS422` in §3 step 1 but `rejected_mismatch` in step 7 and in the ADR's own Verification list (X5).
 - The read-back of Auth settings needs the lead's Management API token, which must never be in CI. It stays a manual, recorded check; nothing in CI proves the live project's settings.
 - The real shape of `getUser()` (the `factors` list) and of an `aal2` token is taken from the docs; until someone records it from the preview project, the A-tests rest on an assumption (3.9, contract check).
@@ -281,7 +281,7 @@ Manual, with a real authenticator app (3.7): scan the QR, type the key by hand, 
 
 ### 3.12 Anthropic budget errors (04 §3.4)
 
-Vitest with a stubbed `fetch` or SDK client that returns Anthropic error shapes; no real calls. Subjects: `isBudgetError()` in `_lib/anthropic.ts`, the chat function, the background job loop, the Blobs `budgets` store (fake in memory, strong consistency), and the console UI (Playwright with mocked `/api/console/*`).
+Vitest with a stubbed `fetch` or SDK client that returns Anthropic error shapes; no real calls. Subjects: `isBudgetError()` in `_lib/console/claude.ts`, the chat function, the background job loop, the Blobs `budgets` store (fake in memory, strong consistency), and the console UI (Playwright with mocked `/api/console/*`).
 
 | # | Case | Expected |
 |---|---|---|

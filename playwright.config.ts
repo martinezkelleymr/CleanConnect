@@ -31,7 +31,7 @@ export default defineConfig({
   webServer: [{
     command: `npm run build && npx vite preview --port ${PORT} --strictPort --bypass-lock`,
     url: `http://localhost:${PORT}/`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 180_000,
     env: {
       SUPABASE_URL: '',
@@ -42,7 +42,7 @@ export default defineConfig({
   }, {
     command: `npx vite build --outDir .netlify/sb-dist --emptyOutDir && npx vite preview --outDir .netlify/sb-dist --port ${SB_PORT} --strictPort --bypass-lock`,
     url: `http://localhost:${SB_PORT}/`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 180_000,
     env: {
       SUPABASE_URL: 'https://cctestref.supabase.co',

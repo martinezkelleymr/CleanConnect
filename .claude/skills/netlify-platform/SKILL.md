@@ -7,8 +7,9 @@ description: "Configure the Netlify platform for CleanConnect on the Free plan: 
 
 ## netlify.toml essentials
 - `[build] command = "npm run build"`, `publish = "dist"`.
-- **Ignore builds** when only docs, agent definitions or CLAUDE.md changed (saves credits):
-  `ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)docs' ':(exclude).claude' ':(exclude)CLAUDE.md'"`
+- **Ignore builds** when only files that never reach the site changed (saves credits). Exclusion form, so anything new builds by default; keep it identical to `netlify.toml`:
+  `ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)docs' ':(exclude)knowledge' ':(exclude).claude' ':(exclude)CLAUDE.md' ':(exclude)README.md' ':(exclude).env.example' ':(exclude)tests' ':(exclude)supabase'"`
+  The agent bundle (`_generated/agents.json`) is built from `knowledge/` and `.claude/agents/`, so a commit touching only those is skipped and the deployed bundle stays old until the next build.
 - `[functions] directory = "netlify/functions"`, `node_bundler = "esbuild"`.
 - Headers: a CSP that allows only `self`, `*.supabase.co`/`wss://*.supabase.co` and Stripe; `nosniff`; `Referrer-Policy`; `frame-ancestors 'none'`; `/console/*` → `X-Robots-Tag: noindex` and `Cache-Control: no-store`; `manifest.webmanifest` → `application/manifest+json`.
 

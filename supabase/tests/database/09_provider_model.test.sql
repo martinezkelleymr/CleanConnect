@@ -2,7 +2,7 @@
 -- Roles: anon, customer (owner of the property), stranger, assigned pro, other pros, a plain user, the lead (owner role,
 -- no JWT claims). Times: a Monday is computed from now() so the file never goes stale; DST cases use fixed dates.
 begin;
-select plan(343);
+select plan(347);
 
 -- ---------------------------------------------------------------- fixtures (database owner, no service_role: D6)
 -- Fixed times as session settings, so a client-role statement can read them: next Monday 10:00 / 15:00 and Tuesday 10:00
@@ -706,6 +706,26 @@ select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a7a7a7a7-a7
 reset role;
 update public.bookings set pro_id = 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7' where id = 'f0000000-0000-0000-0000-000000000004';
 select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-000000000004'), 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'::uuid, 'W4-4: the cap binds the customer, not the lead');
+
+-- ---- W4-4 and unassign_pro: unassign_pro events do not count toward max_assignments (only assign_pro and reassign_pro do).
+-- Booking a7 (property e1, Monday 12:00; P7 is free then) starts with 4 assign_pro and 3 unassign_pro rows.
+-- If the unassigns counted, 4 + 3 = 7 >= 5 and the next assign would be assignment_limit.
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, pro_assigned_at)
+values ('f0000000-0000-0000-0000-0000000000a7', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz + interval '2 hours', 'requested', 14500, 1015, 1885, null);
+insert into private.booking_events (booking_id, actor, action, from_status, to_status)
+select 'f0000000-0000-0000-0000-0000000000a7', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', a, 'requested', 'requested'
+  from unnest(array['assign_pro', 'unassign_pro', 'assign_pro', 'unassign_pro', 'assign_pro', 'unassign_pro', 'assign_pro']) a;
+delete from private.rate_counters;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-0000000000a7', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 'assigned', 'unassign_pro vs cap: the 5th assignment is allowed after 4 assigns and 3 unassigns (unassigns do not count)');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a7'), 'unassigned', 'unassign_pro vs cap: the customer unassigns again');
+select is(public.assign_pro('f0000000-0000-0000-0000-0000000000a7', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 'assignment_limit', 'unassign_pro vs cap: a 6th assignment is assignment_limit (the cap counts assign_pro rows only)');
+reset role;
+select is((select count(*) filter (where action in ('assign_pro', 'reassign_pro')) * 100 + count(*) filter (where action = 'unassign_pro')
+             from private.booking_events where booking_id = 'f0000000-0000-0000-0000-0000000000a7'), 504::bigint,
+  'unassign_pro vs cap: 5 assign rows and 4 unassign rows, the refused 6th wrote none');
+delete from private.rate_counters;
 
 -- ---- W4-1: rate limit, 60 per hour and 300 per day per user, one shared budget
 delete from private.rate_counters;
