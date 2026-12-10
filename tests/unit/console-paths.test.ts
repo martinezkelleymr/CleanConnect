@@ -14,11 +14,14 @@ const OUTSIDE = 'path is outside the allow-list';
 const ROOT = resolve(__dirname, '..', '..');
 
 // The lists written out again, so a change to the policy must be a change here too (row PP10).
-const PUBLIC_STATIC = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,svg,ico,woff,woff2,ttf,otf,webmanifest,txt,xml}';
+// CL-3 (Argus): no .html, .htm, .xhtml, .svg or .xml under public/.
+const PUBLIC_STATIC = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,ttf,otf,webmanifest,txt}';
+const PUBLIC_STATIC_W2_5 = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,svg,ico,woff,woff2,ttf,otf,webmanifest,txt,xml}';
 const CANONICAL_ALLOW = ['src/**', PUBLIC_STATIC, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
 // W2-3 / W2-5 (Argus, 2026-12-10): not yet in the knowledge copy; agent-builder syncs it, then this drift goes away.
 const KNOWLEDGE_ALLOW_BEFORE_W2 = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
-const PENDING_KNOWLEDGE_DENY = ['src/pages/account.ts'];
+const PENDING_KNOWLEDGE_DENY = ['src/pages/account.ts', '.claude', 'CLAUDE*.md', 'public/auth/**', 'public/console/**',
+  'public/offline/**', 'public/account/**', 'public/pro/**'];
 const CANONICAL_DENY: Record<string, string[]> = {
   '.github/**': ['.github/workflows/ci.yml', '.github/CODEOWNERS'],
   '.claude/**': ['.claude/agents/orchestrator.md', '.claude/skills/x/SKILL.md', '.claude/settings.json'],
@@ -64,6 +67,15 @@ const CANONICAL_DENY: Record<string, string[]> = {
   'offline/**': ['offline/index.html'],
   'public/.well-known/**': ['public/.well-known/assetlinks.json', 'public/.well-known/apple-app-site-association'],
   'tests/secret-scan.mjs': ['tests/secret-scan.mjs'],
+  // CL-2: a bare .claude segment and CLAUDE*.md at any depth.
+  '.claude': ['.claude', 'src/.claude/x.md', 'docs/a/.Claude/settings.json'],
+  'CLAUDE*.md': ['CLAUDE.local.md', 'src/CLAUDE.local.md', 'docs/deep/Claude.md', 'tests/CLAUDE-notes.md'],
+  // CL-3: public/ folders that shadow pages.
+  'public/auth/**': ['public/auth/login/x.png'],
+  'public/console/**': ['public/console/a.txt'],
+  'public/offline/**': ['public/offline/x.png'],
+  'public/account/**': ['public/account/a.png'],
+  'public/pro/**': ['public/pro/a.webp'],
 };
 
 describe('console path policy: lists', () => {
@@ -74,7 +86,8 @@ describe('console path policy: lists', () => {
 
   it('PP10: the knowledge copy is a subset; the only additions are the W2-3/W2-5 decisions (agent-builder syncs it)', () => {
     const kAllow = [...knowledge.ALLOW_GLOBS];
-    expect([CANONICAL_ALLOW, KNOWLEDGE_ALLOW_BEFORE_W2]).toContainEqual(kAllow);
+    const before = (pub: string) => ['src/**', pub, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
+    expect([CANONICAL_ALLOW, KNOWLEDGE_ALLOW_BEFORE_W2, before(PUBLIC_STATIC_W2_5)]).toContainEqual(kAllow);
     for (const g of knowledge.DENY_GLOBS as string[]) expect(DENY_GLOBS).toContain(g);
     const added = DENY_GLOBS.filter((g) => !(knowledge.DENY_GLOBS as string[]).includes(g));
     for (const g of added) expect(PENDING_KNOWLEDGE_DENY).toContain(g);
@@ -82,8 +95,8 @@ describe('console path policy: lists', () => {
 
   it('W2-5: public/ accepts only static file types', () => {
     for (const p of ['public/icons/icon-192.png', 'public/a.jpg', 'public/f/x.woff2', 'public/manifest.webmanifest', 'public/robots.txt',
-      'public/sitemap.xml', 'public/favicon.ico', 'public/icons/icon.svg']) expect(checkPath(p), p).toBeNull();
-    for (const p of ['public/page.html', 'public/data.json', 'public/a.wasm', 'public/x.css', 'public/noext', 'public/a.PNG', 'public/x.map'])
+      'public/favicon.ico']) expect(checkPath(p), p).toBeNull();
+    for (const p of ['public/sitemap.xml', 'public/icons/icon.svg', 'public/a.htm', 'public/a.xhtml', 'public/page.html', 'public/data.json', 'public/a.wasm', 'public/x.css', 'public/noext', 'public/a.PNG', 'public/x.map'])
       expect(checkPath(p), p).toBe(OUTSIDE);
     expect(checkPath('public/js/app.js')).toBe(PROTECTED);
   });
@@ -119,7 +132,7 @@ describe('console path policy: checkPath', () => {
 
   it('public/ scripts are denied at any depth, other public assets are not', () => {
     expect(checkPath('public/js/app.js')).toBe(PROTECTED);
-    expect(checkPath('public/icons/a.svg')).toBeNull();
+    expect(checkPath('public/icons/a.png')).toBeNull();
     expect(checkPath('public/jsx.txt')).toBeNull();
   });
 

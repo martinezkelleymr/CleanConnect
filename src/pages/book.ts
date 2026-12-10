@@ -6,8 +6,13 @@ import {
   addProperty, createBooking, getPrices, getQuote, listProperties,
   type NewProperty, type Property, type ServicePrice,
 } from '../booking/api';
-import { isServiceZip, localDate, money, wallClockToInstant } from '../booking/format';
-import { $, FLASH, go, isBusy, setBusy, setFieldError, setFormError, showPanel, t } from './_ui';
+import { isServiceZip, localDate, money, when, wallClockToInstant } from '../booking/format';
+import { $, go, isBusy, setBusy, setFieldError, setFormError, showPanel, t } from './_ui';
+import { assignPro, getPublicPro, isZipServed, listAvailablePros, paymentsEnabled, type AvailablePro } from '../booking/market';
+import { openRequestCap } from '../booking/errors';
+import { hhmmToMinutes, isMorning, minuteLabel, startTimes } from '../booking/time';
+import { isUuid } from '../booking/text';
+import { clear, h, proFactLines, ratingEl, serviceName, setFlash } from './_mk';
 
 const NEW = '__new__';
 const form = $<HTMLFormElement>('#book-form');
@@ -24,6 +29,11 @@ const addonsBox = $('#addons');
 const date = $<HTMLInputElement>('#date');
 const time = $<HTMLSelectElement>('#time');
 const submit = $<HTMLButtonElement>('#submit');
+const proForm = $<HTMLFormElement>('#pro-form');
+const stepDetails = $('#step-details');
+const sendBtn = $<HTMLButtonElement>('#send');
+const params = new URLSearchParams(location.search);
+const wantedPro = isUuid(params.get('pro')) ? params.get('pro')! : null;
 const priceStatus = $('#price-status');
 
 let properties: Property[] = [];
@@ -37,19 +47,26 @@ function option(value: string, text: string, i18n?: string): HTMLOptionElement {
   return o;
 }
 
+/** 15-minute starts, 8:00 AM to 4:00 PM, grouped Morning / Afternoon, labelled in the page language. */
+function fillTimes(): void {
+  const keep = time.value || '09:00';
+  time.replaceChildren();
+  const morning = h('optgroup', { label: t('avail.block.morning') });
+  const afternoon = h('optgroup', { label: t('avail.block.afternoon') });
+  for (const v of startTimes()) {
+    const m = hhmmToMinutes(v);
+    (isMorning(m) ? morning : afternoon).append(option(v, minuteLabel(m)));
+  }
+  time.append(morning, afternoon);
+  time.value = keep;
+}
+
 function fillStatic(): void {
   for (let i = 0; i <= 8; i++) beds.append(option(String(i), i === 0 ? t('book.place.studio') : String(i), i === 0 ? 'book.place.studio' : undefined));
   for (const b of ['1', '1.5', '2', '2.5', '3', '3.5', '4', '5', '6']) baths.append(option(b, b));
   beds.value = '2';
   baths.value = '2';
-  for (let h = 8; h <= 16; h++) {
-    for (const m of ['00', '30']) {
-      if (h === 16 && m === '30') continue;
-      const v = `${String(h).padStart(2, '0')}:${m}`;
-      const label = new Date(Date.UTC(2000, 0, 1, h, +m)).toLocaleTimeString('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' });
-      time.append(option(v, label));
-    }
-  }
+  fillTimes();
   time.value = '09:00';
   date.min = localDate(1);
   date.max = localDate(365);
@@ -152,6 +169,7 @@ async function refreshQuote(): Promise<void> {
   $('#p-price').textContent = money(res.data.price_cents);
   $('#p-fee').textContent = money(res.data.booking_fee_cents);
   $('#p-total').textContent = money(res.data.total_cents);
+  total = res.data.total_cents;
   priceStatus.textContent = t('book.price.updated', { total: money(res.data.total_cents) });
 }
 
@@ -183,14 +201,36 @@ form.addEventListener('change', (e) => {
   void refreshQuote();
 });
 
+// ---------- step 1: save the place (after the ZIP check), then fetch the free pros ----------
+interface Draft { propertyId: string; service: string; addons: string[]; at: Date; zip: string; label: string; totalCents: number | null }
+let draft: Draft | null = null;
+let total: number | null = null;
+let pros: AvailablePro[] = [];
+const progress = (n: number): string => t('book.step.progress', { current: n, total: 2 });
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (isBusy(submit)) return;
   setFormError(null);
   const v = validate();
   if (!v) return;
-  setBusy(submit, true, 'book.submitting', 'book.submit');
+  setBusy(submit, true, 'book.step1.checking', 'book.step1.next');
   try {
+    const zipToCheck = v.place?.zip ?? selectedProperty()?.zip ?? '';
+    // F13: the ZIP must be in service_areas BEFORE anything is saved.
+    if (zipToCheck) {
+      const served = await isZipServed(zipToCheck);
+      if (!served.ok) { setFormError(served.word === 'network' ? 'book.error.network' : 'book.error.generic'); return; }
+      if (!served.data) {
+        const err = $('#zip-error');
+        err.dataset.i18n = '';
+        err.textContent = t('book.error.zipNotServed', { zip: zipToCheck });
+        err.hidden = false;
+        zip.setAttribute('aria-invalid', 'true');
+        zip.focus();
+        return;
+      }
+    }
     let propertyId = selectedProperty()?.id;
     if (!propertyId && v.place) {
       const added = await addProperty(v.place);
@@ -200,28 +240,158 @@ form.addEventListener('submit', async (e) => {
       propertyId = added.data.id;
     }
     if (!propertyId) return setFormError('book.error.generic');
-    const res = await createBooking(propertyId, selectedService(), v.at, selectedAddons());
+    const label = propertyLabel(properties.find((p) => p.id === propertyId) ?? { id: '', kind: null, address_line: v.place?.address_line ?? null, zip: zipToCheck, beds: null, baths: null });
+    draft = { propertyId, service: selectedService(), addons: selectedAddons(), at: v.at, zip: zipToCheck, label, totalCents: total };
+    await openStep2();
+  } finally {
+    setBusy(submit, false, 'book.step1.checking', 'book.step1.next');
+  }
+});
+
+function showStep(n: 1 | 2): void {
+  stepDetails.hidden = n !== 1;
+  proForm.hidden = n !== 2;
+  $('#progress1').textContent = progress(1);
+  $('#progress2').textContent = progress(2);
+}
+
+function proRadio(value: string, title: string, body: Node[], checked: boolean): HTMLLabelElement {
+  const id = `pro-${value || 'any'}`;
+  const input = h('input', { type: 'radio', name: 'pro', value, id, 'aria-describedby': `${id}-d` });
+  input.checked = checked;
+  const label = h('label', { class: 'choice', for: id });
+  label.append(input, h('span', { class: 'choice__text' }, h('span', { class: 'choice__title', text: title }), h('span', { class: 'field__hint', id: `${id}-d` }, ...body)));
+  return label;
+}
+
+function renderPros(): void {
+  const box = $('#pro-list');
+  const chosen = proForm.querySelector<HTMLInputElement>('input[name="pro"]:checked')?.value ?? (wantedPro && pros.some((p) => p.pro_id === wantedPro) ? wantedPro : '');
+  clear(box);
+  box.append(h('legend', { text: t('book.pro.title') }));
+  box.append(proRadio('', t('book.pro.any.title'), [document.createTextNode(t('book.pro.any.body'))], chosen === ''));
+  for (const p of pros) {
+    const body: Node[] = [ratingEl(p.rating, p.reviews_count), ...proFactLines(p).map((l) => h('span', { text: ` ${l}.` }))];
+    box.append(proRadio(p.pro_id, p.public_name, body, chosen === p.pro_id));
+  }
+}
+
+function renderSummary(): void {
+  if (!draft) return;
+  const box = $('#summary');
+  clear(box);
+  box.append(
+    h('p', { text: draft.label }),
+    h('p', { text: `${serviceName(draft.service)} · ${when(draft.at.toISOString())}` }),
+    h('p', { text: draft.totalCents !== null ? `${t('book.price.total')}: ${money(draft.totalCents)}` : '' }),
+  );
+}
+
+async function loadPros(): Promise<void> {
+  if (!draft) return;
+  const status = $('#pro-status');
+  const errBox = $('#pro-error');
+  errBox.hidden = true;
+  $('#pro-retry').hidden = true;
+  status.textContent = t('book.pro.loading');
+  const res = await listAvailablePros(draft.propertyId, draft.service, draft.at);
+  if (!res.ok) {
+    pros = [];
+    renderPros();
+    status.textContent = '';
+    if (res.word === 'invalid_input') {
+      errBox.textContent = t('book.pro.error.past');
+      errBox.hidden = false;
+      $<HTMLButtonElement>('#back').focus();
+    } else {
+      errBox.textContent = t(res.word === 'rate_limited' ? 'book.error.rateLimited' : 'book.pro.error.load');
+      errBox.hidden = false;
+      $('#pro-retry').hidden = false;
+    }
+    return;
+  }
+  pros = res.data;
+  renderPros();
+  const pre = wantedPro && pros.find((p) => p.pro_id === wantedPro);
+  if (pros.length === 0) status.textContent = t('book.pro.empty');
+  else if (pre) status.textContent = t('book.pro.preselected', { name: pre.public_name });
+  else if (wantedPro) {
+    const known = await getPublicPro(wantedPro);
+    status.textContent = known.ok && known.data ? t('book.pro.preselectGone', { name: known.data.public_name }) : t(pros.length === 1 ? 'book.pro.count.one' : 'book.pro.count.many', { count: pros.length });
+  }
+  else status.textContent = t(pros.length === 1 ? 'book.pro.count.one' : 'book.pro.count.many', { count: pros.length });
+}
+
+async function openStep2(): Promise<void> {
+  if (!draft) return;
+  showStep(2);
+  renderSummary();
+  pros = [];
+  renderPros();
+  const heading = $('#pro-title');
+  heading.focus();
+  await loadPros();
+}
+
+$('#back').addEventListener('click', () => { showStep(1); time.focus(); });
+$('#pro-retry').addEventListener('click', () => void loadPros());
+proForm.addEventListener('change', () => { /* radios only */ });
+
+proForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!draft || isBusy(sendBtn)) return;
+  const errBox = $('#pro-error');
+  errBox.hidden = true;
+  const picked = proForm.querySelector<HTMLInputElement>('input[name="pro"]:checked')?.value ?? '';
+  setBusy(sendBtn, true, 'book.submitting', 'book.submit');
+  try {
+    const res = await createBooking(draft.propertyId, draft.service, draft.at, draft.addons);
     if (!res.ok) {
-      setFormError(res.messageKey);
-      $('#form-error').focus();
+      if (res.word === 'open_booking_limit') {
+        const on = await paymentsEnabled();
+        errBox.replaceChildren(document.createTextNode(on === null ? t('bookings.cap.title') : t('book.error.openLimitMax', { max: openRequestCap(on) })), ' ', h('a', { href: '/bookings/', text: t('nav.bookings') }));
+      } else if (res.word === 'slot_unavailable') {
+        showStep(1);
+        setFormError('book.error.slot');
+        time.focus();
+        return;
+      } else if (res.word === 'invalid_input') {
+        errBox.textContent = t('book.pro.error.past');
+        $<HTMLButtonElement>('#back').focus();
+      } else {
+        errBox.textContent = t(res.messageKey);
+      }
+      errBox.hidden = false;
+      if (res.word !== 'invalid_input') errBox.focus();
       return;
     }
-    try { sessionStorage.setItem(FLASH, 'bookings.created'); } catch { /* ignore */ }
+    const bookingId = res.data.booking_id;
+    if (!picked) { setFlash({ key: 'bookings.created' }); return go('/bookings/'); }
+    const name = pros.find((p) => p.pro_id === picked)?.public_name ?? '';
+    // A failure here never loses the booking: it is already created.
+    const a = await assignPro(bookingId, picked);
+    if (a.ok) setFlash({ key: 'book.sent.pro', vars: { name } });
+    else if (a.word === 'pro_unavailable') setFlash({ key: 'book.sent.unavailable', vars: { name } });
+    else setFlash({ key: 'book.sent.assignFailed' });
     go('/bookings/');
   } finally {
-    setBusy(submit, false, 'book.submitting', 'book.submit');
+    setBusy(sendBtn, false, 'book.submitting', 'book.submit');
   }
 });
 
 async function load(): Promise<void> {
   const user = await getSessionUser();
-  if (!user) { saveNext('/book/'); return showPanel('signedout'); }
+  if (!user) { saveNext(`/book/${location.search}`); return showPanel('signedout'); }
   const [p, pr] = await Promise.all([getPrices(), listProperties()]);
   if (!p.ok || !pr.ok) return showPanel('error');
   prices = p.data;
   properties = pr.data;
   renderServices();
+  const wantSvc = params.get('service');
+  const radio = wantSvc ? form.querySelector<HTMLInputElement>(`input[name="service"][value="${CSS.escape(wantSvc)}"]`) : null;
+  if (radio) radio.checked = true;
   renderProperties();
+  showStep(1);
   showPanel('main');
   void refreshQuote();
 }
@@ -229,5 +399,5 @@ async function load(): Promise<void> {
 fillStatic();
 $('#form-error').tabIndex = -1;
 $('#reload').addEventListener('click', () => { showPanel('loading'); void load(); });
-onLocaleChange(() => { renderPriceHints(); void refreshQuote(); });
+onLocaleChange(() => { fillTimes(); renderPriceHints(); void refreshQuote(); if (draft) { renderSummary(); renderPros(); } $('#progress1').textContent = progress(1); $('#progress2').textContent = progress(2); });
 load().catch(() => showPanel('error'));

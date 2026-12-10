@@ -50,6 +50,9 @@
     </section>
     <section data-panel="main" class="stack" hidden>
       <h1 data-i18n="book.title">Book a cleaning</h1>
+      <div id="step-details" class="stack">
+      <p class="field__hint" id="progress1"></p>
+      <h2 data-i18n="book.step.details">Details</h2>
       <p data-i18n="book.lead">Tell us about the place and pick a time. You'll see the full price before you send the request.</p>
       <form id="book-form" class="stack" method="post" novalidate>
         <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
@@ -131,7 +134,21 @@
           <p class="field__hint" data-i18n="book.price.noCharge">You won't be charged now. We'll confirm your request first.</p>
         </section>
 
-        <button class="btn btn--primary btn--block" type="submit" id="submit" data-requires-auth data-i18n="book.submit">Send booking request</button>
+        <button class="btn btn--primary btn--block" type="submit" id="submit" data-requires-auth data-i18n="book.step1.next">See available pros</button>
+      </form>
+      </div>
+      <form id="pro-form" class="stack" method="post" hidden novalidate>
+        <p class="field__hint" id="progress2"></p>
+        <h2 id="pro-title" tabindex="-1" data-i18n="book.pro.title">Choose your pro</h2>
+        <div class="card stack" id="summary"></div>
+        <button class="btn btn--ghost" type="button" id="back" data-i18n="book.pro.back">Change details</button>
+        <p role="status" aria-live="polite" id="pro-status"></p>
+        <p class="alert alert--error" role="alert" id="pro-error" tabindex="-1" hidden></p>
+        <p>
+          <button class="btn btn--secondary" type="button" id="pro-retry" hidden data-i18n="auth.common.tryAgain">Try again</button>
+        </p>
+        <fieldset class="stack" id="pro-list"><legend data-i18n="book.pro.title">Choose your pro</legend></fieldset>
+        <button class="btn btn--primary btn--block" type="submit" id="send" data-requires-auth data-i18n="book.submit">Send booking request</button>
       </form>
     </section>
   </main>
