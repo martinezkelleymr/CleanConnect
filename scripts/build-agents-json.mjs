@@ -7,8 +7,9 @@
 // summary (name, description, model, personality) to a verified super_admin. The file is generated, git-ignored and
 // deterministic (no timestamps), so the prompt bytes stay stable for prompt caching.
 //
-// Usage: node scripts/build-agents-json.mjs [--root <repo>] [--out <file>]
-// Fails (exit 1) on a malformed agent file, an unknown model, a missing skill or a symlink in knowledge/.
+// Usage: node scripts/build-agents-json.mjs [--root <repo>] [--out <file>] [--strict]
+// Fails (exit 1) on a malformed agent file, a missing skill or a symlink. An agent with an unknown model is skipped
+// with a warning (docs/06 row A5); --strict makes that fail too.
 // Reads no environment variable and no secret.
 
 import { createHash } from 'node:crypto';
@@ -105,17 +106,26 @@ export function resolveModel(model, where) {
 
 // ---------------------------------------------------------------- knowledge files
 
-const SKIP_DIRS = new Set(['node_modules', 'test-results', '.git']);
+// docs/06 section 19, rows A1 and T16: an explicit allow-list. Only files directly in knowledge/<agent>/docs (Markdown)
+// and knowledge/<agent>/examples (these text types). No recursion, so knowledge/node_modules, test output, fixtures
+// and dotfiles are never read. Anything else is ignored, never embedded.
+export const KNOWLEDGE_TYPES = {
+  docs: ['.md'],
+  examples: ['.md', '.mjs', '.ts', '.sql', '.json', '.txt'],
+};
 
-function walk(dir, root, out) {
-  if (!existsSync(dir)) return out;
+function listKnowledgeDir(dir, root, kind) {
+  if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
+  const out = [];
   for (const name of readdirSync(dir).sort()) {
     if (name.startsWith('.')) continue;
+    const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : '';
+    if (!KNOWLEDGE_TYPES[kind].includes(ext)) continue;
     const full = join(dir, name);
     const st = lstatSync(full);
     if (st.isSymbolicLink()) throw new Error(`${relative(root, full)}: symlinks are not allowed in knowledge/`);
-    if (st.isDirectory()) { if (!SKIP_DIRS.has(name)) walk(full, root, out); continue; }
-    if (st.isFile()) out.push({ full, path: relative(root, full).split(sep).join('/'), size: st.size });
+    if (!st.isFile()) continue;
+    out.push({ full, path: relative(root, full).split(sep).join('/'), size: st.size });
   }
   return out;
 }
@@ -126,9 +136,9 @@ function knowledgeFor(root, agentName) {
   const docs = [];
   let embedded = 0;
   for (const kind of ['docs', 'examples']) {
-    for (const f of walk(join(base, kind), root, [])) {
+    for (const f of listKnowledgeDir(join(base, kind), root, kind)) {
       files.push({ path: f.path, kind, size: f.size });
-      if (kind !== 'docs' || !/\.md$/i.test(f.path)) continue;
+      if (kind !== 'docs') continue; // examples are listed (name, size), never embedded
       if (f.size > LIMITS.maxKnowledgeDocBytes || embedded + f.size > LIMITS.maxKnowledgeDocsPerAgent) continue;
       const text = readFileSync(f.full, 'utf8');
       if (text.includes('\0')) continue;
@@ -141,7 +151,7 @@ function knowledgeFor(root, agentName) {
 
 // ---------------------------------------------------------------- bundle
 
-export function buildAgentsBundle(root) {
+export function buildAgentsBundle(root, { strict = false, warn = (m) => console.warn(m) } = {}) {
   const agentsDir = join(root, '.claude', 'agents');
   const names = readdirSync(agentsDir).filter((f) => f.endsWith('.md')).sort();
   if (names.length === 0) throw new Error('.claude/agents has no agent files');
@@ -170,13 +180,22 @@ export function buildAgentsBundle(root) {
       if (lstatSync(skillFile).isSymbolicLink()) throw new Error(`.claude/skills/${s}/SKILL.md: symlinks are not allowed`);
       skills[s] = parseFrontmatter(readFileSync(skillFile, 'utf8'), `.claude/skills/${s}/SKILL.md`).body.trim();
     }
+    let modelId;
+    try {
+      modelId = resolveModel(data.model, where);
+    } catch (err) {
+      // docs/06 row A5: an agent with an unknown model is skipped (not served), unless --strict.
+      if (strict) throw err;
+      warn(`build-agents-json: skipped ${where}: ${err.message}`);
+      continue;
+    }
     const prompt = body.trim();
     if (prompt === '') throw new Error(`${where}: the body (system prompt) is empty`);
     agents.push({
       name,
       description: data.description.trim(),
       model: typeof data.model === 'string' ? data.model : 'inherit',
-      model_id: resolveModel(data.model, where),
+      model_id: modelId,
       personality: typeof data.personality === 'string' ? data.personality.trim() : '',
       skills: skillNames,
       prompt,
@@ -194,11 +213,17 @@ function main(argv) {
   const arg = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? argv[i + 1] : undefined; };
   const root = resolve(arg('--root') ?? join(here, '..'));
   const out = resolve(arg('--out') ?? join(root, 'netlify', 'functions', '_generated', 'agents.json'));
-  const bundle = buildAgentsBundle(root);
+  const bundle = buildAgentsBundle(root, { strict: argv.includes('--strict') });
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(bundle, null, 2) + '\n');
   const kb = Math.round(Buffer.byteLength(JSON.stringify(bundle)) / 1024);
   console.log(`build-agents-json: ${bundle.agents.length} agents, ${Object.keys(bundle.skills).length} skills, ${kb} KB → ${relative(root, out)}`);
+  // docs/06 row A6: show what each agent's system prompt costs (about 4 characters per token; skills + knowledge docs).
+  for (const a of bundle.agents) {
+    const chars = a.prompt.length + a.skills.reduce((n, s) => n + (bundle.skills[s]?.length ?? 0), 0)
+      + a.knowledge.docs.reduce((n, d) => n + d.text.length, 0);
+    console.log(`  ${a.name.padEnd(32)} ${a.model_id.padEnd(18)} ~${Math.round(chars / 4)} tokens max`);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
