@@ -77,28 +77,84 @@ export interface GuardOptions {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_TOKEN_LENGTH = 16 * 1024;
+/** The only signing algorithm we accept: the project's current key is ECC P-256 (docs/runbooks/jwt-signing-keys.md). */
+const ALLOWED_ALG = 'ES256';
+const KID_SHAPE = /^[A-Za-z0-9_-]{1,128}$/;
 
 const fail = (status: GuardFailure['status'], code: GuardCode): GuardFailure => ({ ok: false, status, code });
 const isRecord = (v: unknown): v is Claims => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 // ---------------------------------------------------------------- config (D6 as code)
 
+/** A configuration failure. `variable` is a variable NAME (never a value) so the log line can point at it. */
+export class ConfigError extends Error {
+  constructor(
+    message: string,
+    readonly variable?: string,
+  ) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+/** Decodes one base64url JWT segment to a plain object, or null (bad base64url, not JSON, not an object). */
+function decodeSegment(segment: string | undefined): Claims | null {
+  if (!segment) return null;
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True for a value that is a Supabase secret key, or a JWT whose payload role is service_role. */
+function isPrivilegedKey(value: string): boolean {
+  const v = value.trim();
+  if (v.startsWith('sb_secret_')) return true;
+  if (!JWT_SHAPE.test(v)) return false;
+  return decodeSegment(v.split('.')[1])?.role === 'service_role';
+}
+
 /**
  * Reads SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY. Refuses to run with a secret or service-role key present in the
  * environment, or with a key that is not a publishable one (D6: no secret key anywhere).
+ * Two checks: by variable NAME (SUPABASE_SECRET*, SUPABASE_SERVICE_ROLE*), and by VALUE across the whole environment
+ * (starts with "sb_secret_", or a JWT whose payload role is service_role), whatever the variable is called.
+ * The errors carry at most a variable name, never a value.
  * The names are matched by pattern so this file never contains the forbidden bare names (CI scan, 03 section 4).
  */
 export function readConfig(env: Record<string, string | undefined> = process.env): { url: string; key: string } {
   const url = env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const key = env.SUPABASE_PUBLISHABLE_KEY?.trim();
-  if (!url || !key) throw new Error('SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required');
-  if (!key.startsWith('sb_publishable_')) throw new Error('SUPABASE_PUBLISHABLE_KEY must be a publishable key');
-  for (const name of Object.keys(env)) {
-    if (/^SUPABASE_(?:SECRET|SERVICE_ROLE)/.test(name) && env[name]) {
-      throw new Error(`${name} must not be set (D6: no secret key anywhere)`);
+  if (!url) throw new ConfigError('SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required', 'SUPABASE_URL');
+  if (!key) throw new ConfigError('SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are required', 'SUPABASE_PUBLISHABLE_KEY');
+  if (!key.startsWith('sb_publishable_')) {
+    throw new ConfigError('SUPABASE_PUBLISHABLE_KEY must be a publishable key', 'SUPABASE_PUBLISHABLE_KEY');
+  }
+  for (const [name, value] of Object.entries(env)) {
+    if (!value) continue;
+    if (/^SUPABASE_(?:SECRET|SERVICE_ROLE)/.test(name)) {
+      throw new ConfigError(`${name} must not be set (D6: no secret key anywhere)`, name);
+    }
+    if (isPrivilegedKey(value)) {
+      throw new ConfigError(`${name} must not hold a secret or service-role key (D6: no secret key anywhere)`, name);
     }
   }
   return { url, key };
+}
+
+/** A request id for log lines: Netlify's header, shape-checked so a caller cannot inject text into the log. */
+function requestIdOf(req: Request): string {
+  const id = req.headers.get('x-nf-request-id') ?? req.headers.get('x-request-id') ?? '';
+  return /^[A-Za-z0-9-]{1,64}$/.test(id) ? id : 'none';
+}
+
+/** One fixed line: the event name, the request id and, when known, the variable NAME. Never a value. */
+function logConfigInvalid(req: Request, error: unknown): void {
+  const name = error instanceof ConfigError ? error.variable : undefined;
+  const variable = name && /^[A-Za-z0-9_]{1,64}$/.test(name) ? ` variable=${name}` : '';
+  console.error(`guard_config_invalid request_id=${requestIdOf(req)}${variable}`);
 }
 
 // ---------------------------------------------------------------- small pure helpers
@@ -163,6 +219,33 @@ function claimsAreValid(claims: Claims, url: string): boolean {
   );
 }
 
+/**
+ * Looks at the token's header and payload ourselves, BEFORE supabase-js sees it, and returns false for anything that
+ * is not an ES256 token with a plausible kid. Why: auth-js 2.120.0 getClaims() quietly falls back to a network call
+ * (GET /auth/v1/user) when alg is missing, "none", HS*, or anything it cannot pick a key for, or when kid is missing.
+ * A forged token must never make this function call Supabase Auth, and RS256/EdDSA tokens must be 401, not 503.
+ * The project's current signing key is ECC P-256 (ES256); if it ever rotates to RS256, change ALLOWED_ALG together
+ * with the runbook (docs/runbooks/jwt-signing-keys.md).
+ *
+ * Accepted for now: a well-shaped ES256 token with a kid the project does not have (a forger can pick any kid).
+ * auth-js then makes one JWKS fetch (cached for a short time) and, finding no key, one GET /auth/v1/user, which
+ * answers 401. So a forger costs at most one JWKS fetch plus one /user call per request. Expired tokens never get that
+ * far: getClaims checks exp first. Mitigations: the per-IP rate limits on the routes and Auth's own limit on /user.
+ * We could also pin the kid list, but that breaks on rotation; revisit if abuse shows up in the logs.
+ */
+function hasAcceptableHeader(token: string): boolean {
+  const [h, p] = token.split('.');
+  const header = decodeSegment(h);
+  const payload = decodeSegment(p);
+  return (
+    header !== null &&
+    payload !== null &&
+    header.alg === ALLOWED_ALG &&
+    typeof header.kid === 'string' &&
+    KID_SHAPE.test(header.kid)
+  );
+}
+
 // ---------------------------------------------------------------- step 1: who is calling
 
 export async function requireUser(req: Request, opts: GuardOptions): Promise<UserResult> {
@@ -170,13 +253,17 @@ export async function requireUser(req: Request, opts: GuardOptions): Promise<Use
   let key: string;
   try {
     ({ url, key } = readConfig(opts.env ?? process.env));
-  } catch {
+  } catch (error) {
+    logConfigInvalid(req, error); // the name of the variable at most, never a value
     return fail(500, 'internal'); // misconfigured (or a forbidden key is present): never run, never explain to the caller
   }
 
   const bearer = bearerToken(req);
   if ('ok' in bearer) return bearer;
   const { token } = bearer;
+
+  // Forged or odd tokens stop here, with no Supabase call at all (see hasAcceptableHeader).
+  if (!hasAcceptableHeader(token)) return fail(401, 'invalid_token');
 
   let sb: SupabaseClient;
   try {

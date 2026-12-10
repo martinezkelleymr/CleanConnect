@@ -137,8 +137,8 @@ export async function readSession(cookieHeader: string | null | undefined, secre
   if (!sameString(s.sub, token.sub ?? '')) return { ok: false, reason: 'user_mismatch', revoke: s.sid };
   if (!sameString(s.session_id, token.session_id ?? '')) return { ok: false, reason: 'session_mismatch', revoke: s.sid };
   if (opts.revoked && (await isRevoked(opts.revoked, s.sid))) return { ok: false, reason: 'revoked' };
-  const session = s as ConsoleSession;
-  return { ok: true, session, setCookie: serialize({ ...session, last: now }, secret, now) };
+  const session: ConsoleSession = { ...(s as ConsoleSession), last: now };
+  return { ok: true, session, setCookie: serialize(session, secret, now) };
 }
 
 // ---------------------------------------------------------------- revocation (Blobs `console-sessions`)

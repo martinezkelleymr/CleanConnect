@@ -91,7 +91,10 @@ const claimsFor = (who: Who | string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 // `aal: undefined` in `extra` drops the claim (JSON omits undefined): a token with no aal claim.
-const mint = (who: Who | string, extra: Record<string, unknown> = {}) => `h.${b64(claimsFor(who, extra))}.s`;
+// The header is what a real project token has: ES256 and a kid. The guard refuses anything else before calling Supabase.
+const KID = '8ef9ceab-a688-4f92-b370-835145c1ba30';
+const header = (extra: Record<string, unknown> = {}) => b64({ alg: 'ES256', typ: 'JWT', kid: KID, ...extra });
+const mint = (who: Who | string, extra: Record<string, unknown> = {}) => `${header()}.${b64(claimsFor(who, extra))}.s`;
 const payloadOf = (token: string) => JSON.parse(Buffer.from(token.split('.')[1] as string, 'base64url').toString('utf8'));
 
 // getUser: the Auth server's GET /auth/v1/user.
@@ -191,6 +194,42 @@ describe('requireUser: the token', () => {
       expectFail(await requireUser(reqWith(t), { mode: 'claims', env }), 401, 'invalid_token');
     }
     expect(world.calls).toHaveLength(0);
+  });
+
+  it('a token header that is not ES256 with a plausible kid: 401 invalid_token, no client built, no Supabase call', async () => {
+    const payload = b64(claimsFor('admin'));
+    const kid = KID;
+    const headers = [
+      b64({ alg: 'none', kid }),
+      b64({ alg: 'HS256', kid }),
+      b64({ alg: 'RS256', kid }),
+      b64({ alg: 'EdDSA', kid }),
+      b64({ alg: 'es256', kid }),
+      b64({ alg: 'ES256' }), // no kid
+      b64({ alg: 'ES256', kid: '' }),
+      b64({ alg: 'ES256', kid: 7 }),
+      b64({ alg: 'ES256', kid: 'has space' }),
+      b64({ alg: 'ES256', kid: '../etc' }),
+      b64({ alg: 'ES256', kid: 'k'.repeat(129) }),
+      b64([]), // not a plain object
+      b64('ES256'),
+      Buffer.from('not json').toString('base64url'),
+      'h', // valid base64url, decodes to garbage
+    ];
+    for (const h of headers) {
+      expectFail(await requireUser(reqWith(`${h}.${payload}.s`), { mode: 'claims', env }), 401, 'invalid_token');
+    }
+    // A payload that is not a plain object.
+    for (const p of [b64([1]), b64('x'), b64(null), Buffer.from('nope').toString('base64url')]) {
+      expectFail(await requireUser(reqWith(`${header()}.${p}.s`), { mode: 'claims', env }), 401, 'invalid_token');
+    }
+    expect(world.clients).toHaveLength(0);
+    expect(world.calls).toHaveLength(0);
+  });
+
+  it('a kid of 128 characters from the allowed set is accepted', async () => {
+    const t = `${header({ kid: 'aZ09_-'.repeat(21).slice(0, 128) })}.${b64(claimsFor('admin'))}.s`;
+    expect((await requireUser(reqWith(t), { mode: 'claims', env })).ok).toBe(true);
   });
 
   it('expired and tampered tokens: 401 invalid_token', async () => {
@@ -346,6 +385,72 @@ describe('configuration (D6 as code)', () => {
     expect(() => readConfig({ ...env, [forbidden]: 'x' })).toThrow(/must not be set/);
     expect(() => readConfig({ ...env, SUPABASE_PUBLISHABLE_KEY: ['sb', 'secret', 'x'].join('_') })).toThrow(/publishable/);
     expect(() => readConfig({ SUPABASE_URL: URL_ })).toThrow(/required/);
+  });
+
+  it('any variable holding an sb_secret_ value or a service_role JWT refuses to run, whatever its name; no value in the error', async () => {
+    const secretValue = ['sb', 'secret', 'AbC123'].join('_');
+    const serviceJwt = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ iss: 'supabase', role: 'service_role' })}.sig`;
+    const cases: Array<[string, string]> = [
+      ['SOME_RANDOM_NAME', secretValue],
+      ['ANOTHER_ONE', `  ${secretValue}  `], // trimmed before the check
+      ['LEGACY_KEY', serviceJwt],
+    ];
+    for (const [name, value] of cases) {
+      const bad = { ...env, [name]: value };
+      expectFail(await requireUser(reqWith(mint('admin')), { mode: 'claims', env: bad }), 500, 'internal');
+      let thrown: Error | undefined;
+      try {
+        readConfig(bad);
+      } catch (e) {
+        thrown = e as Error;
+      }
+      expect(thrown?.message).toContain(name);
+      expect(thrown?.message).not.toContain(value.trim());
+      expect(thrown?.message).not.toContain(serviceJwt);
+      expect(thrown?.message).not.toContain('AbC123');
+    }
+    expect(world.clients).toHaveLength(0);
+    expect(world.calls).toHaveLength(0);
+  });
+
+  it('a JWT-shaped value that is NOT service_role (anon, garbage payload) does not block', () => {
+    const anonJwt = `${b64({ alg: 'HS256' })}.${b64({ role: 'anon' })}.sig`;
+    const garbage = `${b64({ alg: 'HS256' })}.!!!notjson.sig`;
+    const notAnObject = `${b64({ alg: 'HS256' })}.${b64(['service_role'])}.sig`;
+    expect(readConfig({ ...env, A: anonJwt, B: garbage, C: notAnObject, D: 'sb_secret', E: 'x sb_secret_y' })).toEqual({ url: URL_, key: KEY });
+  });
+
+  it('a config failure logs one fixed line with the request id and the variable name, never a value', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const secretValue = ['sb', 'secret', 'TopSecret99'].join('_');
+      const req = new Request('https://site.test/api/x', {
+        headers: { authorization: `Bearer ${mint('admin')}`, 'x-nf-request-id': '01ABC-def-123' },
+      });
+      expectFail(await requireUser(req, { mode: 'claims', env: { ...env, SOME_VAR: secretValue } }), 500, 'internal');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith('guard_config_invalid request_id=01ABC-def-123 variable=SOME_VAR');
+      expect(JSON.stringify(spy.mock.calls)).not.toContain('TopSecret99');
+
+      spy.mockClear();
+      // A missing url: names the variable. A hostile request id is not echoed.
+      const hostile = new Request('https://site.test/api/x', { headers: { authorization: `Bearer ${mint('admin')}`, 'x-nf-request-id': 'a b\nINJECTED' } });
+      expectFail(await requireUser(hostile, { mode: 'claims', env: { SUPABASE_PUBLISHABLE_KEY: KEY } }), 500, 'internal');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith('guard_config_invalid request_id=none variable=SUPABASE_URL');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a healthy config logs nothing', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect((await requireUser(reqWith(mint('admin')), { mode: 'claims', env })).ok).toBe(true);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('an empty secret-key variable is not "set"; a trailing slash on the URL still matches iss', async () => {
