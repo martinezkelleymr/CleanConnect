@@ -502,11 +502,13 @@ Names come from [`.env.example`](../.env.example), which lists names only. Value
 │   └── ...              # page modules
 ├── styles/, public/ (manifest.webmanifest, sw.js, icons/, offline.html)
 ├── netlify/functions/
-│   ├── _lib/            # guard.ts, http.ts, ratelimit.ts, console-session.ts, paths.ts, agents.ts
+│   ├── _lib/            # guard.ts, http.ts, ratelimit.ts
+│   │   └── console/     # agents, audit, budget, claude, common, cookie, diff, github, models, paths, proposals (.ts)
 │   ├── quote.ts                     # public, Blobs-throttled
 │   ├── bookings-create.ts           # requireUser → create_booking RPC → Stripe
 │   ├── bookings-cancel.ts           # requireUser → cancel RPC → Stripe (Penny)
 │   ├── stripe-webhook.ts            # exception: Stripe signature
+│   ├── stripe-webhook-connect.ts    # exception: Stripe signature (Connect, account.updated only)
 │   ├── keepalive.ts                 # scheduled; exception: no user
 │   ├── agent-chat.ts                # streaming; super_admin + console cookie; Netlify rule 1
 │   ├── console.ts                   # router /api/console/:action; super_admin + cookie; Netlify rule 2
@@ -548,6 +550,8 @@ Application code and tests under `src/`, `netlify/`, `tests/` or `scripts/` are 
 
 ### Function inventory
 
+The top-level files in `netlify/functions/` are exactly the files named in this table: `quote.ts`, `bookings-create.ts`, `bookings-cancel.ts`, `stripe-webhook.ts`, `stripe-webhook-connect.ts`, `agent-chat.ts`, `console.ts`, `agent-job-background.ts` and `keepalive.ts`. `tests/unit/function-inventory.ts` mirrors it; adding a function means adding a row in both places.
+
 Every route runs the guard in §5.2 unless the **Auth** column says otherwise. Bodies are JSON and validated with a schema before use. Money is integer cents.
 
 | Route | File (type) | Auth | Rate limit | Request | Success response |
@@ -558,7 +562,7 @@ Every route runs the guard in §5.2 unless the **Auth** column says otherwise. B
 | `POST /api/stripe-webhook` | `stripe-webhook.ts` (sync) | **Exception:** Stripe signature verified in the function (`constructEvent`, 300 s), then the HMAC-checked RPC (§5.5, ADR 0002). Uses `STRIPE_WEBHOOK_SECRET`, `STRIPE_RESTRICTED_KEY`, `STRIPE_DB_SECRET` | None (Stripe is the caller) | Raw body, **at most 64 KB** (bytes counted from the stream, before any HMAC work; larger → `413 payload_too_large`), + `Stripe-Signature` | `200 { received: true }` only after the RPC commits (or for an ignored type). Errors: `400 invalid_signature`; `500 internal` and `503 retry_later` make Stripe retry |
 | `POST /api/stripe-webhook-connect` | `stripe-webhook-connect.ts` (sync) | **Exception:** same as `stripe-webhook`, for the Connected-accounts endpoint; accepts only `account.updated`. Uses `STRIPE_CONNECT_WEBHOOK_SECRET`, `STRIPE_RESTRICTED_KEY`, `STRIPE_DB_SECRET` (ADR 0002 §8) | None (Stripe is the caller) | Same as above | Same as above |
 | `POST /api/agent-chat` | `agent-chat.ts` (streaming) | `requireUser` (**getUser**) + `requireRole('super_admin')` (role **and** `aal2`) + console cookie + CSRF | **Netlify rule 1: 10 per 60 s** per IP+domain; Blobs: 30 per hour per user, daily token budget | `{ agent, messages[] }` | `200` `text/event-stream`: `data: {"text":...}` … `data: {"done":true,"stop_reason":...}` |
-| `/api/console/:action` and `/api/console/:action/:id` | `console.ts` (sync router) | `requireUser` (**getUser**) + `requireRole('super_admin')` (role **and** `aal2`, including `login`) + console cookie (except `login`) + CSRF on POST | **Netlify rule 2: 30 per 60 s** per IP+domain; Blobs counters per action (below) | See the console actions table | See below |
+| `/api/console/:action[/:id]` (`/api/console/:action` and `/api/console/:action/:id`) | `console.ts` (sync router) | `requireUser` (**getUser**) + `requireRole('super_admin')` (role **and** `aal2`, including `login`) + console cookie (except `login`) + CSRF on POST | **Netlify rule 2: 30 per 60 s** per IP+domain; Blobs counters per action (below) | See the console actions table | See below |
 | (internal) `agent-job-background` | `agent-job-background.ts` (background) | **Exception:** signed trigger that only `console.ts` can mint, after its own full guard: headers `x-job-ts` (Unix seconds) and `x-job-sig` = hex HMAC-SHA256(`JOB_SIGNING_SECRET`, `` `${jobId}.${ts}` ``). The background function: (1) recomputes the HMAC and compares in constant time (`timingSafeEqual`); (2) rejects a `ts` more than **60 s** old, or more than 5 s in the future; (3) reads the job from Blobs `agent-jobs` with `consistency: "strong"` and runs it **only if `status` is `queued`**; (4) flips it to `running` **once**, with a strongly consistent conditional write (`onlyIfMatch` with the ETag it just read). If the write loses the race, it stops. So a replayed or duplicated trigger never runs a job twice | n/a | `{ jobId }` | `202` (progress in Blobs `agent-jobs`) |
 | (scheduled `@daily`) | `keepalive.ts` (scheduled) | **Exception:** no user; calls `public.keepalive()` as `anon` (§5.5) | n/a | none | logs ok / fail only |
 
@@ -586,12 +590,38 @@ Planned for the payments phase (Penny designs): pro onboarding (Stripe Account L
 | 401 | `no_token`, `invalid_token`, `console_session_required` (+ `WWW-Authenticate: Bearer`) | Refresh the session once and retry once; then sign in (or console login) again |
 | 403 | `forbidden`, `csrf_failed`, `mfa_required` (super_admin at `aal1`, D10.3) | Do not retry. `forbidden`/`csrf_failed`: show "You don't have access" (EN/ES). `mfa_required`: send the user to `/auth/mfa` (or `/auth/mfa/enroll` with no verified factor), then retry once |
 | 404 | `not_found` (also returned when RLS hides the row: an RPC or `PATCH` touching 0 rows is not success) | Show not found |
-| 409 | `invalid_transition`, `slot_unavailable`, `open_booking_limit`, `stale_proposal`, `already_committed` | Reload state; for `open_booking_limit`, show "Finish or cancel a pending booking first" (EN/ES) |
+| 409 | `invalid_transition`, `slot_unavailable`, `open_booking_limit`; console: `stale_proposal`, `already_committed`, `proposal_changed`, `path_protected` | Reload state; for `open_booking_limit`, show "Finish or cancel a pending booking first" (EN/ES). Console codes: see the table below |
 | 413 | `payload_too_large` (Stripe webhook body over 64 KB) | n/a (Stripe is the caller; the function logs it) |
 | 422 | `zip_not_served`, `service_unavailable` | Explain (EN/ES) |
-| 429 | `rate_limited`, `approvals_exhausted`, `deploy_budget_blocked` (+ `Retry-After`) | Wait |
-| 503 | `disabled` (kill switch), `auth_unavailable` (Supabase Auth unreachable: fail closed), `retry_later` (Stripe webhook: Stripe or Postgres transient error) | Show "temporarily unavailable". Webhook: Stripe retries |
+| 429 | `rate_limited`, `approvals_exhausted`, `deploy_budget_blocked`; console: `budget_reached`, `token_budget_exhausted`, `github_rate_limited` (+ `Retry-After`) | Wait |
+| 502 | Console only: `github_auth`, `github_unavailable`, `github_not_found`, `commit_failed` (GitHub refused or failed; upstream text is never returned) | Show "GitHub is unavailable"; nothing was committed unless a later Approve returns `already_committed` |
+| 503 | `disabled` (kill switch), `auth_unavailable` (Supabase Auth unreachable: fail closed), `retry_later` (Stripe webhook: Stripe or Postgres transient error; any function: a Blobs counter or state write failed or lost its race, fail closed); console: `chat_not_configured`, `github_not_configured` | Show "temporarily unavailable". Webhook: Stripe retries |
 | 500 | `internal` | Show a generic error; the function logs a request id, never the body or token |
+
+**Console error codes** (Linus; raised as `ConsoleError(status, code)` in `netlify/functions/_lib/console/*.ts`; `_lib/ratelimit.ts` also raises `retry_later` as an `HttpError` from `_lib/http.ts`). Same envelope `{ "error": "<code>" }`; a 429 or 503 carries `Retry-After`. `already_committed` and `invalid_transition` may add our own safe fields (`commit_sha`, `commit_url`, or `status`); nothing from GitHub or Anthropic is ever forwarded.
+
+| Code | Status | Raised by | Meaning | Console does |
+|---|---|---|---|---|
+| `chat_not_configured` | 503 | `claude.ts` | `ANTHROPIC_API_KEY` is not set. No Claude call is made; the rest of the console keeps working | Show "Chat is not configured" (EN/ES); no retry |
+| `github_not_configured` | 503 | `github.ts` | `GITHUB_TOKEN` or `GITHUB_REPO` is missing or malformed. Approve and Revert are off; the rest keeps working | Show "GitHub is not configured"; no retry |
+| `github_auth` | 502 | `github.ts` | GitHub answered 401, or 403 without rate-limit headers: the PAT expired, was revoked or lacks a permission | Tell the lead to rotate the PAT (docs/04 §6); no retry |
+| `github_rate_limited` | 429 | `github.ts` | GitHub answered 429, or 403 with `x-ratelimit-remaining: 0` or `retry-after`. `Retry-After` is GitHub's, capped at 3600 s | Wait, then Approve again |
+| `github_unavailable` | 502 | `github.ts` | Network failure, a 5xx or any other unexpected GitHub answer, or a malformed ref or commit response | Retry later; the proposal stays `pending` |
+| `github_not_found` | 502 | `github.ts` | GitHub answered 404 on a call where it was not expected (wrong `GITHUB_REPO`, or a PAT that cannot see the repository) | Check the configuration; no retry |
+| `commit_failed` | 502 | `github.ts` | Creating the tree or commit failed (GitHub 409/422 outside the ref update, or no SHA returned). `main` was not moved | Retry later; the proposal stays `pending` |
+| `path_protected` | 409 | `github.ts`, `proposals.ts` | A file in the proposal (or in a revert) is on the deny list or outside the allow-list at commit time | Nothing is committed; the proposal becomes `stale` and cannot be approved |
+| `proposal_changed` | 409 | `proposals.ts` | The content hash sent with Approve does not match the stored proposal, or the stored record no longer matches its hash | Reload the proposal and review it again; no GitHub call was made |
+| `stale_proposal` | 409 | `github.ts`, `proposals.ts` | A target file changed on `main` since the proposal's base (stale-base check), a target is not a regular file, or `main` kept moving after one retry | The proposal becomes `stale`; regenerate it against the latest code |
+| `already_committed` | 409 | `proposals.ts` | The proposal is already committed (body has `commit_sha`, `commit_url`), or another request holds the `committing` claim (both `null`) | Reload; show the commit when present. Never approve twice |
+| `invalid_transition` | 409 | `proposals.ts`, `github.ts` | The proposal is not `pending` (rejected, stale, …; body may add `status`), the proposal id already exists, or a revert cannot be built (no parent, binary or too-large file) | Reload state |
+| `budget_reached` | 429 | `budget.ts` | The Anthropic monthly spend limit was hit (D10.4); the Blobs block flag is set until the next UTC month. Never retried | Show "Monthly AI budget reached"; `Retry-After` points to the month start |
+| `token_budget_exhausted` | 429 | `budget.ts` | Today's estimated spend or token backstop is used up | Wait; `Retry-After` points to the next midnight in `America/New_York` |
+| `retry_later` | 503 | `common.ts`, `proposals.ts`, `_lib/ratelimit.ts` | A strongly consistent Blobs write lost its race too often, or the store failed (fail closed) | Wait a few seconds (`Retry-After: 5` from the rate limiter) and retry once |
+| `agent_busy` | in-band (no HTTP status) | `claude.ts` | Anthropic is overloaded or rate-limited (429 that is not a budget error, 503, 529) | Chat: arrives as `data: {"error":"agent_busy"}` in a `200` stream. Job: `status: "error"` with this code. Try again later |
+| `agent_timeout` | in-band (no HTTP status) | `claude.ts` | The chat stream passed its 50 s deadline (inside Netlify's 60 s), or the SDK call timed out | Chat: SSE error event; shorten the request or start a job |
+| `agent_error` | in-band (no HTTP status) | `claude.ts` | Any other Claude failure; upstream text is not forwarded | Chat: SSE error event. Job: `status: "error"`. Retry once |
+
+`budget_reached` is also sent in-band (`data: {"error":"budget_reached"}`) when Anthropic refuses mid-stream; the flag is then set so the next request gets the `429` before calling Claude.
 
 ## 5. Data flows
 

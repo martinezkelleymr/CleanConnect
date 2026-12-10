@@ -1,0 +1,642 @@
+-- ADR 0003 (provider model): tables, grants, triggers, eligibility, matching, assignment and the pro RPCs.
+-- Roles: anon, customer (owner of the property), stranger, assigned pro, other pros, a plain user, the lead (owner role,
+-- no JWT claims). Times: a Monday is computed from now() so the file never goes stale; DST cases use fixed dates.
+begin;
+select plan(200);
+
+-- ---------------------------------------------------------------- fixtures (database owner, no service_role: D6)
+-- Fixed times as session settings, so a client-role statement can read them: next Monday 10:00 / 15:00 and Tuesday 10:00
+-- (America/New_York wall clock), always between 2 and 8 days ahead.
+select set_config('t.mon', (date_trunc('week', (now() at time zone 'America/New_York') + interval '8 days'))::text, true);
+select set_config('t.m10', ((current_setting('t.mon')::timestamp + interval '10 hours') at time zone 'America/New_York')::text, true);
+select set_config('t.m15', ((current_setting('t.mon')::timestamp + interval '15 hours') at time zone 'America/New_York')::text, true);
+select set_config('t.m0710', ((current_setting('t.mon')::timestamp + interval '7 hours 10 minutes') at time zone 'America/New_York')::text, true);
+select set_config('t.t10', ((current_setting('t.mon')::timestamp + interval '1 day 10 hours') at time zone 'America/New_York')::text, true);
+select set_config('t.w10', ((current_setting('t.mon')::timestamp + interval '2 days 10 hours') at time zone 'America/New_York')::text, true);
+select set_config('t.h10', ((current_setting('t.mon')::timestamp + interval '3 days 10 hours') at time zone 'America/New_York')::text, true);
+
+insert into auth.users (id, email) values
+  ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'c@example.test'), ('b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5', 's@example.test'), ('b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4', 's2@example.test'),
+  ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'p1@example.test'), ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'p1b@example.test'), ('a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'p2@example.test'), ('a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4', 'p3@example.test'),
+  ('a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5', 'p4@example.test'), ('a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6', 'p5@example.test'), ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 'p6@example.test'), ('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'p7@example.test'),
+  ('b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1', 'u@example.test'), ('b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2', 'u2@example.test'), ('b3b3b3b3-b3b3-b3b3-b3b3-b3b3b3b3b3b3', 'sa@example.test');
+update public.profiles set display_name = 'Cora' where id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1';
+update public.profiles set role = 'pro' where id in ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4', 'a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5', 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8');
+update public.profiles set role = 'super_admin' where id = 'b3b3b3b3-b3b3-b3b3-b3b3-b3b3b3b3b3b3';
+insert into public.pros (id, public_name, bio, service_zips, languages, years_experience, rating, reviews_count, jobs_completed,
+                         active, background_check_status, accepting_jobs, stripe_account_id, hourly_floor_cents) values
+  ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1',  'Ana R.',  'P1 bio',  '{33101}', '{en,es}', 5, 4.90, 5, 40, true,  'passed',  true,  'acct_p1', 2500),
+  ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'Beto S.', 'P1b bio', '{33101}', '{en}',    2, 4.50, 1, 3,  true,  'passed',  true,  'acct_p1b', 2000),
+  ('a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3',  'Cleo T.', 'P2 bio',  '{33101}', '{en}',    1, 0,    0, 0,  false, 'pending', true,  null, null),
+  ('a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4',  'Dina W.', 'P3 bio',  '{33301}', '{en}',    1, 4.00, 2, 2,  true,  'passed',  true,  null, null),
+  ('a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5',  'Eli V.',  'P4 bio',  '{33101}', '{en}',    1, 4.00, 2, 2,  true,  'passed',  true,  null, null),
+  ('a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6',  'Fay Q.',  'P5 bio',  '{33101}', '{en}',    1, 4.00, 2, 2,  true,  'passed',  false, null, null),
+  ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7',  'Gus N.',  'P6 bio',  '{33101}', '{en}',    1, 4.00, 2, 2,  true,  'passed',  true,  null, null),
+  ('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8',  'Hana K.', 'P7 bio',  '{33101}', '{en}',    1, 4.00, 2, 2,  true,  'passed',  true,  null, null);
+insert into public.pro_services (pro_id, service) values
+  ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'standard'), ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'standard'), ('a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'standard'), ('a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4', 'standard'),
+  ('a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5', 'deep'), ('a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6', 'standard'), ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 'standard'), ('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'standard');
+insert into public.pro_availability (pro_id, weekday, start_min, end_min)
+  select p, 1, 480, 1080 from unnest(array['a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4', 'a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5', 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7']::uuid[]) p;
+insert into public.pro_availability (pro_id, weekday, start_min, end_min) values ('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 1, 540, 1020);
+insert into public.properties (id, owner_id, kind, address_line, zip, beds, baths, access_notes) values
+  ('e1000000-0000-0000-0000-0000000000e1',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1',  'home', '1 Ocean Dr', '33101', 3, 2, 'lockbox 1234'),
+  ('e2000000-0000-0000-0000-0000000000e2', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1',  'home', '2 Ocean Dr', '33101', 2, 1, 'gate 5555'),
+  ('e3000000-0000-0000-0000-0000000000e3', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1',  'home', '3 Far Rd',   '99999', 2, 1, null),
+  ('e4000000-0000-0000-0000-0000000000e4',  'b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5',  'home', '4 Stranger St', '33101', 2, 1, 'secret'),
+  ('e5000000-0000-0000-0000-0000000000e5', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 'home', '5 Pro Pl',   '33101', 2, 1, null);
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, pro_assigned_at) values
+  ('f0000000-0000-0000-0000-000000000001',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1',  'standard', current_setting('t.m10')::timestamptz, 'requested', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000002',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1',  'standard', current_setting('t.m15')::timestamptz, 'requested', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000003',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1',  'standard', current_setting('t.t10')::timestamptz, 'requested', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000004',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e2000000-0000-0000-0000-0000000000e2', 'standard', current_setting('t.m10')::timestamptz, 'requested', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000005', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', null, 'e5000000-0000-0000-0000-0000000000e5', 'standard', current_setting('t.m15')::timestamp::timestamptz, 'requested', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000006',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1',  'standard', now() + interval '20 days', 'cancelled', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000007', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1',  'standard', now() + interval '21 days', 'expired',   14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000008',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1',  'standard', current_setting('t.w10')::timestamptz, 'requested', 14500, 1015, 1885, null),
+  ('f0000000-0000-0000-0000-000000000009', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.h10')::timestamptz, 'accepted', 14500, 1015, 1885, now());
+
+-- ================================================================ tables and grants
+-- 1. anon and the public columns of pros (U1)
+set local role anon;
+select lives_ok($$select id, public_name, bio, service_zips, rating, reviews_count, jobs_completed, languages, years_experience, active from public.pros$$,
+  'anon selects every public pros column');
+select throws_ok($$select hourly_floor_cents from public.pros$$, '42501', null, 'anon cannot read hourly_floor_cents any more');
+select throws_ok($$select accepting_jobs from public.pros$$, '42501', null, 'anon cannot read accepting_jobs');
+select throws_ok($$select background_check_status from public.pros$$, '42501', null, 'anon cannot read background_check_status');
+select throws_ok($$select payout_status from public.pros$$, '42501', null, 'anon cannot read payout_status');
+select throws_ok($$select stripe_account_id from public.pros$$, '42501', null, 'anon cannot read stripe_account_id');
+select throws_ok($$select created_at from public.pros$$, '42501', null, 'anon cannot read created_at');
+select throws_ok($$select * from public.pros$$, '42501', null, 'select * fails for anon');
+select is((select count(*) from public.pros), 7::bigint, 'anon sees active pros only (P2 is inactive)');
+reset role;
+-- 2. a stranger gets the same
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5","role":"authenticated"}';
+select throws_ok($$select hourly_floor_cents from public.pros$$, '42501', null, 'a signed-in non-party cannot read hourly_floor_cents');
+select throws_ok($$select accepting_jobs from public.pros$$, '42501', null, 'a signed-in non-party cannot read accepting_jobs');
+select is((select count(*) from public.pros where id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 0::bigint, 'a stranger cannot see an inactive pro');
+reset role;
+-- 3. a customer reads the pro on their own booking even when that pro became inactive
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents) values
+  ('f1000000-0000-0000-0000-000000000001', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '60 days', 'requested', 14500, 1015, 1885);
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is((select count(*) from public.pros where id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 1::bigint, 'a customer reads the (inactive) pro on their own booking');
+select is((select public_name from public.pros where id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 'Cleo T.', 'and sees the public name');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4","role":"authenticated"}';
+select is((select count(*) from public.pros where id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'), 0::bigint, 'another stranger does not');
+reset role;
+delete from public.bookings where id = 'f1000000-0000-0000-0000-000000000001';
+-- 4. a pro edits own public fields only (U2)
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select lives_ok($$update public.pros set public_name = 'Ana Ru.', accepting_jobs = true, languages = '{en,es,pt}', years_experience = 6, bio = 'new'$$,
+  'a pro updates public_name, accepting_jobs, languages, years_experience and bio');
+select throws_ok($$update public.pros set public_name = repeat('x', 41)$$, '23514', null, 'a 41-character public_name is refused');
+select throws_ok($$update public.pros set languages = '{xx}'$$, '23514', null, 'an unknown language is refused');
+select throws_ok($$update public.pros set rating = 5$$, '42501', null, 'a pro cannot write rating');
+select throws_ok($$update public.pros set reviews_count = 99$$, '42501', null, 'a pro cannot write reviews_count');
+select throws_ok($$update public.pros set jobs_completed = 99$$, '42501', null, 'a pro cannot write jobs_completed');
+select throws_ok($$update public.pros set active = false$$, '42501', null, 'a pro cannot write active');
+select throws_ok($$update public.pros set background_check_status = 'passed'$$, '42501', null, 'a pro cannot write background_check_status');
+select throws_ok($$update public.pros set hourly_floor_cents = 1$$, '42501', null, 'a pro cannot write hourly_floor_cents');
+select throws_ok($$select accepting_jobs from public.pros$$, '42501', null, 'a pro cannot select accepting_jobs even on their own row (my_pro_status serves it)');
+select lives_ok($$update public.pros set public_name = 'hijack' where id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'$$, 'updating another pro''s row is not an error (0 rows)');
+reset role;
+select is((select public_name from public.pros where id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'), 'Beto S.', 'the other pro''s name did not change');
+update public.pros set public_name = 'Ana R.', languages = '{en,es}', years_experience = 5, bio = 'P1 bio' where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1';
+-- 5. R3
+select throws_ok($$update public.pros set active = true where id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'$$, '23514', null, 'R3: a pro with a pending background check cannot be activated');
+-- 6. the zip trigger
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$update public.pros set service_zips = '{99999}'$$, '22023', 'invalid_input', 'a zip that is not in service_areas is refused');
+select lives_ok($$update public.pros set service_zips = '{33101,33139}'$$, 'seeded zips are accepted');
+reset role;
+update public.pros set service_zips = '{33101}' where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1';
+-- 7. service_areas
+set local role anon;
+select is((select count(*) from public.service_areas where zip = '33101'), 1::bigint, 'anon reads service_areas');
+select throws_ok($$insert into public.service_areas (zip, county, city) values ('33102', 'broward', 'X')$$, '42501', null, 'anon cannot insert service_areas');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$insert into public.service_areas (zip, county, city) values ('33102', 'broward', 'X')$$, '42501', null, 'a signed-in user cannot insert service_areas');
+select throws_ok($$delete from public.service_areas$$, '42501', null, 'a signed-in user cannot delete service_areas');
+reset role;
+
+-- 8. pro_services
+set local role anon;
+select is((select count(*) from public.pro_services), 6::bigint, 'anon sees only active pros'' services (P2''s row is hidden)');
+select throws_ok($$insert into public.pro_services (service) values ('standard')$$, '42501', null, 'anon cannot insert pro_services');
+reset role;
+update public.service_prices set active = false where code = 'move_out';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select lives_ok($$insert into public.pro_services (service) values ('deep')$$, 'a pro adds a service to their own list');
+select throws_ok($$insert into public.pro_services (pro_id, service) values ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'move_out')$$, '42501', null, 'a pro cannot name another pro_id (no column grant)');
+select throws_ok($$insert into public.pro_services (service) values ('inside_fridge')$$, '42501', null, 'an add-on code is refused');
+select throws_ok($$insert into public.pro_services (service) values ('move_out')$$, '42501', null, 'an inactive service is refused');
+select throws_ok($$update public.pro_services set service = 'deep'$$, '42501', null, 'there is no update grant');
+select is((select count(*) from public.pro_services), 2::bigint, 'a pro reads only their own rows');
+select lives_ok($$delete from public.pro_services where pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'$$, 'deleting another pro''s row is not an error (0 rows)');
+select lives_ok($$delete from public.pro_services where service = 'deep'$$, 'a pro removes their own row');
+reset role;
+select is((select count(*) from public.pro_services where pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'), 1::bigint, 'the other pro''s service row is still there');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select throws_ok($$insert into public.pro_services (service) values ('standard')$$, '42501', null, 'a plain user cannot add a service');
+reset role;
+-- 9. pro_availability
+set local role anon;
+select throws_ok($$select * from public.pro_availability$$, '42501', null, 'anon cannot read availability');
+select throws_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 480, 600)$$, '42501', null, 'anon cannot write availability');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select lives_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 480, 600)$$, 'a pro adds an own window');
+select lives_ok($$update public.pro_availability set end_min = 660 where weekday = 2$$, 'a pro edits an own window');
+select throws_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 600, 500)$$, '23514', null, 'end before start is refused');
+select throws_ok($$insert into public.pro_availability (pro_id, weekday, start_min, end_min) values ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 3, 480, 600)$$, '42501', null, 'a pro cannot write another pro_id');
+select lives_ok($$do $t$ declare d text; begin
+    begin insert into public.pro_availability (weekday, start_min, end_min) values (2, 600, 700);
+      raise exception 'no error';
+    exception when sqlstate '22023' then
+      get stacked diagnostics d = pg_exception_detail;
+      if d is distinct from 'availability_overlap' then raise exception 'wrong detail %', d; end if;
+    end; end $t$$, 'an overlapping window on the same weekday gives invalid_input / availability_overlap');
+select lives_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 660, 700)$$, 'a window that only touches the end is fine');
+select lives_ok($$delete from public.pro_availability where weekday = 2$$, 'a pro removes their own windows');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select is((select count(*) from public.pro_availability where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 0::bigint, 'another pro reads none of P1''s windows');
+select lives_ok($$update public.pro_availability set start_min = 0 where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'$$, 'editing another pro''s window is not an error (0 rows)');
+reset role;
+select is((select start_min from public.pro_availability where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and weekday = 1), 480::smallint, 'P1''s Monday window is unchanged');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is((select count(*) from public.pro_availability), 0::bigint, 'a customer reads no availability');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select throws_ok($$insert into public.pro_availability (weekday, start_min, end_min) values (2, 480, 600)$$, '42501', null, 'a plain user cannot add availability');
+reset role;
+-- 21 windows for P6, then the 22nd is refused
+insert into public.pro_availability (pro_id, weekday, start_min, end_min)
+  select 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', d, k * 400, k * 400 + 300 from generate_series(1, 7) d, generate_series(0, 2) k where not (d = 1 and k = 1);
+select is((select count(*) from public.pro_availability where pro_id = 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'), 20::bigint, 'P6 holds 20 windows (the fixture Monday window plus 19)');
+insert into public.pro_availability (pro_id, weekday, start_min, end_min) values ('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 1, 1300, 1400);
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7","role":"authenticated"}';
+select lives_ok($$do $t$ declare d text; begin
+    begin insert into public.pro_availability (weekday, start_min, end_min) values (2, 1350, 1400);
+      raise exception 'no error';
+    exception when sqlstate '22023' then
+      get stacked diagnostics d = pg_exception_detail;
+      if d is distinct from 'availability_limit' then raise exception 'wrong detail %', d; end if;
+    end; end $t$$, 'a 22nd window gives invalid_input / availability_limit');
+reset role;
+
+-- 10. pro_applications
+set local role anon;
+select throws_ok($$select * from public.pro_applications$$, '42501', null, 'anon cannot read applications');
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', null, 'anon cannot apply');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select lives_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, 'a plain user applies');
+select is((select status from public.pro_applications), 'submitted', 'the new application is submitted');
+select is((select applicant_id from public.pro_applications), 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1'::uuid, 'applicant_id defaulted to the caller');
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '23505', null, 'a second open application is refused');
+select throws_ok($$insert into public.pro_applications (applicant_id, legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack)
+  values ('b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2', 'Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', null, 'a client cannot set applicant_id');
+select throws_ok($$insert into public.pro_applications (status, legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack)
+  values ('approved', 'Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', null, 'a client cannot set status');
+select throws_ok($$update public.pro_applications set status = 'approved'$$, '42501', null, 'a client cannot update status');
+select throws_ok($$update public.pro_applications set legal_name = 'X Y'$$, '42501', null, 'there is no update grant at all');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5","role":"authenticated"}';
+select is((select count(*) from public.pro_applications), 0::bigint, 'a stranger reads no application');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select lives_ok($$delete from public.pro_applications where status = 'submitted'$$, 'a user withdraws their submitted application');
+reset role;
+select is((select count(*) from public.pro_applications), 0::bigint, 'the withdrawn row is gone');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select lives_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, 'the user applies again');
+reset role;
+update public.pro_applications set status = 'approved', reviewed_at = now() where applicant_id = 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select lives_ok($$delete from public.pro_applications$$, 'deleting an approved application is not an error');
+reset role;
+select is((select count(*) from public.pro_applications where applicant_id = 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1'), 1::bigint, 'but it affects 0 rows: an approved application cannot be withdrawn');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', null, 'a pro cannot apply (role must be user)');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b3b3b3b3-b3b3-b3b3-b3b3-b3b3b3b3b3b3","role":"authenticated"}';
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', null, 'a super_admin cannot apply');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack)
+  values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, false, true)$$, '23514', null, 'consents_to_check = false is refused');
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack)
+  values ('Una Persona', '3055550100', '{33101}', '{standard}', true, true, true)$$, '23514', null, 'a phone that is not E.164 US is refused');
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack, languages)
+  values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true, '{xx}')$$, '23514', null, 'an unknown language is refused');
+reset role;
+-- re-apply wait (30 days, from private.provider_rules())
+insert into public.pro_applications (applicant_id, legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack, status, reviewed_at)
+  values ('b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2', 'Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true, 'rejected', now() - interval '10 days');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
+select throws_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, '42501', 'reapply_too_soon', 'a rejected applicant cannot re-apply within 30 days');
+reset role;
+update public.pro_applications set reviewed_at = now() - interval '31 days' where applicant_id = 'b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
+select lives_ok($$insert into public.pro_applications (legal_name, phone, service_zips, services, has_own_supplies, consents_to_check, contractor_ack) values ('Una Persona', '+13055550100', '{33101}', '{standard}', true, true, true)$$, 'after 31 days the applicant can re-apply');
+select is((select count(*) from public.pro_applications), 2::bigint, 'the old rejected row and the new one are both visible to the applicant');
+reset role;
+
+-- 11. B10: the signup trigger reads display_name, then full_name, then name; never a role
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('d1000000-0000-0000-0000-000000000001', 'n1@example.test', '{"display_name":"Dee"}'),
+  ('d1000000-0000-0000-0000-000000000002', 'n2@example.test', '{"full_name":"Fiona"}'),
+  ('d1000000-0000-0000-0000-000000000003', 'n3@example.test', '{"name":"Nora"}'),
+  ('d1000000-0000-0000-0000-000000000004', 'n4@example.test', '{"display_name":"Dee","full_name":"Fiona","name":"Nora"}'),
+  ('d1000000-0000-0000-0000-000000000005', 'n5@example.test', '{}'),
+  ('d1000000-0000-0000-0000-000000000006', 'n6@example.test', '{"role":"super_admin","display_name":"Mallory"}');
+select is((select display_name from public.profiles where id = 'd1000000-0000-0000-0000-000000000001'), 'Dee', 'B10: display_name is stored');
+select is((select display_name from public.profiles where id = 'd1000000-0000-0000-0000-000000000002'), 'Fiona', 'B10: full_name alone is stored');
+select is((select display_name from public.profiles where id = 'd1000000-0000-0000-0000-000000000003'), 'Nora', 'B10: name alone is stored');
+select is((select display_name from public.profiles where id = 'd1000000-0000-0000-0000-000000000004'), 'Dee', 'B10: display_name wins over full_name and name');
+select is((select display_name from public.profiles where id = 'd1000000-0000-0000-0000-000000000005'), null, 'B10: no name gives null');
+select is((select role from public.profiles where id = 'd1000000-0000-0000-0000-000000000006'), 'user', 'B10: a role in the metadata is still ignored');
+
+-- ================================================================ eligibility: pro_block_reason (as the lead / the owner role)
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), null, 'eligible: P1 is free');
+select is(public.pro_block_reason('a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'inactive', 'P2 (inactive, check pending) is blocked: inactive');
+select is(public.pro_block_reason('a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'zip', 'P3 (other zip): zip');
+select is(public.pro_block_reason('a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'service', 'P4 (no standard): service');
+select is(public.pro_block_reason('a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'paused', 'P5 (paused): paused');
+select is(public.pro_block_reason('b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'not_pro', 'a plain user: not_pro');
+select is(public.pro_block_reason('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 'e5000000-0000-0000-0000-0000000000e5', 'standard', current_setting('t.m10')::timestamptz, null, true), 'own_property', 'the property owner: own_property');
+select is(public.pro_block_reason('a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m15')::timestamptz, 'f0000000-0000-0000-0000-000000000005', true), 'own_property', 'the booking''s own customer: own_property');
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.t10')::timestamptz, null, true), 'hours', 'Tuesday 10:00 (no window): hours');
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m0710')::timestamptz, null, true), 'hours', 'Monday 07:10 (before the window): hours');
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e3000000-0000-0000-0000-0000000000e3', 'standard', current_setting('t.m10')::timestamptz, null, true), 'zip', 'an unserved zip: zip');
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'deep', current_setting('t.m10')::timestamptz, null, true), 'service', 'a service the pro does not offer: service');
+select is(public.pro_block_reason('a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, false), null, 'trust-only: a paused pro passes');
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.t10')::timestamptz, null, false), null, 'trust-only: outside hours passes');
+select is(public.pro_block_reason('a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, false), 'inactive', 'trust-only still blocks an inactive pro');
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents) values
+  ('f1000000-0000-0000-0000-000000000002', 'b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e4000000-0000-0000-0000-0000000000e4', 'standard', current_setting('t.m10')::timestamptz + interval '90 minutes', 'requested', 14500, 1015, 1885);
+select is(public.pro_block_reason('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'overlap', 'a pending job 90 minutes later overlaps the 3-hour job');
+select is(public.pro_block_reason('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, false), null, 'trust-only: overlap passes');
+update public.bookings set status = 'cancelled' where id = 'f1000000-0000-0000-0000-000000000002';
+select is(public.pro_block_reason('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), null, 'a cancelled job no longer blocks');
+-- DST: window 09:00 to 17:00 (P7), the Monday after each change in 2027
+select is(public.pro_block_reason('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'e1000000-0000-0000-0000-0000000000e1', 'standard', (timestamp '2027-11-08 09:00') at time zone 'America/New_York', null, true), null, 'DST (November): 09:00 local is inside 09:00-17:00');
+select is(public.pro_block_reason('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'e1000000-0000-0000-0000-0000000000e1', 'standard', (timestamp '2027-11-08 08:00') at time zone 'America/New_York', null, true), 'hours', 'DST (November): 08:00 local is outside');
+select is(public.pro_block_reason('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'e1000000-0000-0000-0000-0000000000e1', 'standard', (timestamp '2027-03-15 09:00') at time zone 'America/New_York', null, true), null, 'DST (March): 09:00 local is inside');
+select is(public.pro_block_reason('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'e1000000-0000-0000-0000-0000000000e1', 'standard', (timestamp '2027-03-15 08:00') at time zone 'America/New_York', null, true), 'hours', 'DST (March): 08:00 local is outside');
+-- no client role runs it
+set local role anon;
+select throws_ok($$select public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now(), null, true)$$, '42501', null, 'anon cannot execute pro_block_reason');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now(), null, true)$$, '42501', null, 'authenticated cannot execute pro_block_reason');
+reset role;
+
+-- ================================================================ list_available_pros
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select results_eq($$select pro_id from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz) order by public_name$$,
+  $$values ('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid), ('a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'::uuid)$$, 'C gets P1 and P1b only (not P2 to P7 and not the owner-blocked)');
+select results_eq($$select public_name, rating, reviews_count, jobs_completed, languages, years_experience from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamp::timestamptz) order by public_name limit 1$$,
+  $$values ('Ana R.'::text, 4.90::numeric, 5, 40, '{en,es}'::text[], 5::smallint)$$, 'the listed fields are the public ones');
+select is((select array_agg(a order by o) from (select a, o from pg_proc p, unnest(p.proargnames, p.proargmodes) with ordinality as u(a, m, o)
+            where p.oid = 'public.list_available_pros(uuid, text, timestamptz)'::regprocedure and m = 't') s),
+  array['pro_id', 'public_name', 'rating', 'reviews_count', 'jobs_completed', 'languages', 'years_experience'],
+  'exactly the seven public columns: no hours, windows, other bookings or reason word');
+select is((select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.t10')::timestamptz)), 0::bigint, 'no pro is free outside every window');
+select is((select count(*) from public.list_available_pros('e3000000-0000-0000-0000-0000000000e3', 'standard', current_setting('t.m10')::timestamptz)), 0::bigint, 'no pro is returned for an unserved zip');
+select throws_ok($$select * from public.list_available_pros('e4000000-0000-0000-0000-0000000000e4', 'standard', current_setting('t.m10')::timestamptz)$$, 'P0002', 'not_found', 'a stranger''s property: not_found');
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz + interval '7 minutes')$$, '22023', 'invalid_input', 'a start that is not on a 15-minute step is refused');
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '1 hour')$$, '22023', 'invalid_input', 'a past time is refused');
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '2 years')$$, '22023', 'invalid_input', 'more than a year ahead is refused');
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'move_out', current_setting('t.m10')::timestamptz)$$, '22023', 'invalid_input', 'an inactive service is refused');
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'inside_fridge', current_setting('t.m10')::timestamptz)$$, '22023', 'invalid_input', 'an add-on code is refused');
+select throws_ok($$select * from public.list_available_pros(null, 'standard', current_setting('t.m10')::timestamptz)$$, '22023', 'invalid_input', 'a null argument is refused');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'P0002', 'not_found', 'a user who does not own the property: not_found');
+reset role;
+set local role anon;
+select throws_ok($$select * from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, '42501', null, 'anon cannot execute list_available_pros');
+reset role;
+
+-- ================================================================ assign_pro
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'assigned', 'C assigns P1');
+reset role;
+select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-000000000001'), 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid, 'the booking now carries the pro');
+select ok((select pro_assigned_at is not null from public.bookings where id = 'f0000000-0000-0000-0000-000000000001'), 'pro_assigned_at was set by the trigger');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000001' and action = 'assign_pro'), 1::bigint, 'one assign_pro audit row');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'assigned', 'the same call again is idempotent');
+reset role;
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000001' and action = 'assign_pro'), 1::bigint, 'and writes no second audit row');
+-- every refusal is the same word with no detail
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3')$$, 'P0001', 'pro_unavailable', 'refused: inactive pro');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a4a4a4a4-a4a4-a4a4-a4a4-a4a4a4a4a4a4')$$, 'P0001', 'pro_unavailable', 'refused: wrong zip');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5')$$, 'P0001', 'pro_unavailable', 'refused: no such service');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6')$$, 'P0001', 'pro_unavailable', 'refused: paused');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1')$$, 'P0001', 'pro_unavailable', 'refused: a plain user');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000003', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0001', 'pro_unavailable', 'refused: outside the pro''s hours');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0001', 'pro_unavailable', 'refused: overlaps P1''s pending job');
+select lives_ok($$do $t$ declare d text; begin
+    begin perform public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3'); raise exception 'no error';
+    exception when sqlstate 'P0001' then
+      get stacked diagnostics d = pg_exception_detail;
+      if d is not null then raise exception 'detail leaked: %', d; end if;
+    end; end $t$$, 'the refusal carries no detail');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7","role":"authenticated"}';
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000005', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7')$$, 'P0001', 'pro_unavailable', 'refused: a pro cannot take their own booking');
+reset role;
+-- no pro can assign themself; strangers and anon are refused
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0002', 'not_found', 'a pro cannot assign themself to a customer''s booking');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5","role":"authenticated"}';
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0002', 'not_found', 'a stranger cannot assign');
+reset role;
+set local role anon;
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '42501', null, 'anon cannot execute assign_pro');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select public.assign_pro(null, 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '22023', 'invalid_input', 'a null booking id is refused');
+-- replace a pending pro, then accepted is final
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'), 'assigned', 'C replaces the pending pro');
+reset role;
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000001' and action = 'reassign_pro'), 1::bigint, 'one reassign_pro audit row');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select is(public.accept_job('f0000000-0000-0000-0000-000000000001'), 'accepted', 'the new pro accepts');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000001', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '55000', 'invalid_transition', 'after acceptance no assignment is possible');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000006', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '55000', 'invalid_transition', 'a cancelled booking cannot be assigned');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000007', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, '55000', 'invalid_transition', 'an expired booking cannot be assigned');
+reset role;
+
+-- ================================================================ the trigger, as the lead (owner role, no JWT claims)
+select set_config('request.jwt.claims', '', true);
+select throws_ok($$update public.bookings set pro_id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3' where id = 'f0000000-0000-0000-0000-000000000008'$$, 'P0001', 'pro_unavailable', 'lead: an inactive pro cannot be assigned');
+select lives_ok($$update public.bookings set pro_id = 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6' where id = 'f0000000-0000-0000-0000-000000000008'$$, 'lead: a paused pro can be assigned (trust rules only)');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000008' and action = 'lead_assign_pro' and actor is null), 1::bigint,
+  'lead: a lead_assign_pro audit row with a null actor');
+select ok((select pro_assigned_at is not null from public.bookings where id = 'f0000000-0000-0000-0000-000000000008'), 'lead: pro_assigned_at was set');
+select throws_ok($$update public.bookings set pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2' where id = 'f0000000-0000-0000-0000-000000000009'$$, '55000', null, 'lead: assigning on an accepted booking is invalid_transition');
+select lives_ok($$update public.bookings set pro_id = null, status = 'requested' where id = 'f0000000-0000-0000-0000-000000000009'$$, 'lead: unassigning from accepted back to requested is allowed');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000009' and action = 'lead_unassign_pro' and actor is null), 1::bigint, 'lead: a lead_unassign_pro audit row');
+select is((select pro_assigned_at from public.bookings where id = 'f0000000-0000-0000-0000-000000000009'), null, 'lead: pro_assigned_at cleared');
+select throws_ok($$update public.bookings set pro_id = null, status = 'cancelled' where id = 'f0000000-0000-0000-0000-000000000008'$$, '55000', null, 'lead: unassign must set the status back to requested');
+select lives_ok($$update public.bookings set price_cents = price_cents where id = 'f0000000-0000-0000-0000-000000000008'$$, 'an update that does not touch pro_id is not intercepted');
+
+-- ================================================================ pro actions
+-- Jobs for P1 at fixed offsets from now(), inserted as the owner (an insert does not fire the pro trigger).
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, pro_assigned_at) values
+  ('f0000000-0000-0000-0000-000000000010',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '3 hours',  'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000011',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e2000000-0000-0000-0000-0000000000e2','standard', now() + interval '1 hour',   'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000012',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '13 hours', 'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000013',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '25 hours', 'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000014',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '70 minutes','requested',  14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000015',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '1 hour',   'completed',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000016',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '2 days',   'cancelled',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000017',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '5 hours',  'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000019', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '90 minutes','accepted',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000020', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '4 days',   'requested',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000027', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '5 days',   'requested',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000021',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '6 days',   'requested',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000022',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '1 hour' + interval '1 minute', 'requested', 14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000023',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2','e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '7 days',   'requested',   14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000024',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2','e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '8 days',   'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000025',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2','e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '10 hours', 'accepted',    14500, 1015, 1885, now()),
+  ('f0000000-0000-0000-0000-000000000026',  'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2','e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '9 days',   'in_progress', 14500, 1015, 1885, now());
+-- accept_job (B8, date check)
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select is(public.accept_job('f0000000-0000-0000-0000-000000000027'), 'accepted', 'accept_job: the assigned, active pro accepts');
+select throws_ok($$select public.accept_job('f0000000-0000-0000-0000-000000000022')$$, '55000', 'invalid_transition', 'accept_job: a request whose time has passed is invalid_transition');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3","role":"authenticated"}';
+select throws_ok($$select public.accept_job('f0000000-0000-0000-0000-000000000020')$$, '42501', 'forbidden', 'accept_job: an inactive pro (deactivated after assignment) is forbidden');
+reset role;
+-- my_jobs
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select ok((select count(*) from public.my_jobs() where booking_id = 'f0000000-0000-0000-0000-000000000010') = 1, 'my_jobs: P1 sees an assigned job');
+select is((select earnings_cents from public.my_jobs() where booking_id = 'f0000000-0000-0000-0000-000000000010'), 12615, 'my_jobs: earnings = price - commission');
+select is((select zip from public.my_jobs() where booking_id = 'f0000000-0000-0000-0000-000000000010'), '33101', 'my_jobs: the zip, never the address');
+select is((select county from public.my_jobs() where booking_id = 'f0000000-0000-0000-0000-000000000010'), 'miami_dade', 'my_jobs: the county from service_areas');
+select is((select array_agg(a order by o) from (select a, o from pg_proc p, unnest(p.proargnames, p.proargmodes) with ordinality as u(a, m, o)
+            where p.oid = 'public.my_jobs()'::regprocedure and m = 't') s) && array['address_line', 'access_notes', 'customer_id', 'property_id', 'stripe_payment_intent', 'booking_fee_cents'],
+  false, 'my_jobs: no address, notes, customer id, property id, intent id or fee column');
+select is((select count(*) from public.my_jobs() where booking_id = 'f0000000-0000-0000-0000-000000000013'), 1::bigint, 'my_jobs: a job 25 hours old is still listed (30-day look-back)');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select is((select count(*) from public.my_jobs() where booking_id = 'f0000000-0000-0000-0000-000000000010'), 0::bigint, 'my_jobs: another pro sees none of P1''s jobs');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select throws_ok($$select * from public.my_jobs()$$, '42501', 'forbidden', 'my_jobs: a plain user is forbidden');
+reset role;
+set local role anon;
+select throws_ok($$select * from public.my_jobs()$$, '42501', null, 'my_jobs: anon cannot execute');
+reset role;
+-- get_job_access (fixed clock via offsets)
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select is((select address_line from public.get_job_access('f0000000-0000-0000-0000-000000000010')), '1 Ocean Dr', 'get_job_access: 3 hours before the start gives the address');
+select is((select customer_name from public.get_job_access('f0000000-0000-0000-0000-000000000010')), 'Cora', 'get_job_access: and the customer''s chosen name');
+select is((select access_notes from public.get_job_access('f0000000-0000-0000-0000-000000000010')), null, 'get_job_access: 3 hours before, the notes are still closed');
+reset role;
+select is((select count(*) from private.booking_events where action = 'read_access_notes'), 0::bigint, 'get_job_access: no audit row when no notes were returned');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select is((select access_notes from public.get_job_access('f0000000-0000-0000-0000-000000000011')), 'gate 5555', 'get_job_access: 1 hour before the start the notes open');
+reset role;
+select is((select count(*) from private.booking_events where action = 'read_access_notes' and booking_id = 'f0000000-0000-0000-0000-000000000011' and actor = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 1::bigint,
+  'get_job_access: reading the notes wrote one read_access_notes audit row');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select is((select access_notes from public.get_job_access('f0000000-0000-0000-0000-000000000012')), null, 'get_job_access: 13 hours after the start the notes are closed again');
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000013')$$, 'P0002', 'not_found', 'get_job_access: 25 hours after the start: not_found');
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000014')$$, 'P0002', 'not_found', 'get_job_access: a requested (not accepted) job: not_found');
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000015')$$, 'P0002', 'not_found', 'get_job_access: a completed job: not_found');
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000016')$$, 'P0002', 'not_found', 'get_job_access: a cancelled job: not_found');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000011')$$, 'P0002', 'not_found', 'get_job_access: another pro gets not_found');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000011')$$, '42501', 'forbidden', 'get_job_access: the customer (role user) is forbidden');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000011')$$, '42501', 'forbidden', 'get_job_access: a plain user is forbidden');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3","role":"authenticated"}';
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000019')$$, '42501', 'forbidden', 'get_job_access: an inactive pro is forbidden');
+reset role;
+set local role anon;
+select throws_ok($$select * from public.get_job_access('f0000000-0000-0000-0000-000000000011')$$, '42501', null, 'get_job_access: anon cannot execute');
+reset role;
+-- start_job window
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$select public.start_job('f0000000-0000-0000-0000-000000000010')$$, 'P0001', 'outside_job_window', 'start_job: 3 hours before the start is outside the window');
+select throws_ok($$select public.start_job('f0000000-0000-0000-0000-000000000017')$$, 'P0001', 'outside_job_window', 'start_job: 5 hours after the start is outside the window');
+select is(public.start_job('f0000000-0000-0000-0000-000000000011'), 'in_progress', 'start_job: 1 hour before the start works');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3","role":"authenticated"}';
+select throws_ok($$select public.start_job('f0000000-0000-0000-0000-000000000019')$$, '42501', 'forbidden', 'start_job: an inactive pro is forbidden');
+reset role;
+-- complete_job
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$select public.complete_job('f0000000-0000-0000-0000-000000000010')$$, '55000', 'invalid_transition', 'complete_job: from accepted is invalid_transition');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select throws_ok($$select public.complete_job('f0000000-0000-0000-0000-000000000011')$$, 'P0002', 'not_found', 'complete_job: another pro gets not_found');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3","role":"authenticated"}';
+select throws_ok($$select public.complete_job('f0000000-0000-0000-0000-000000000019')$$, '42501', 'forbidden', 'complete_job: an inactive pro is forbidden');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select is(public.complete_job('f0000000-0000-0000-0000-000000000011'), 'completed', 'complete_job: from in_progress to completed');
+reset role;
+select is((select jobs_completed from public.pros where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 41, 'complete_job: jobs_completed went up by one');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000011' and action = 'complete_job'), 1::bigint, 'complete_job: one audit row');
+select results_eq($$select payment_status, captured_cents, captured_at from public.bookings where id = 'f0000000-0000-0000-0000-000000000011'$$,
+  $$values ('unpaid'::text, null::int, null::timestamptz)$$, 'complete_job: no payment column changed (E4)');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select public.complete_job('f0000000-0000-0000-0000-000000000011')$$, '42501', 'forbidden', 'complete_job: the customer is forbidden');
+reset role;
+-- release_job
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select is(public.release_job('f0000000-0000-0000-0000-000000000023'), 'released', 'release_job: declining a requested job');
+select is(public.release_job('f0000000-0000-0000-0000-000000000024'), 'released', 'release_job: releasing an accepted job 8 days out');
+select is(public.release_job('f0000000-0000-0000-0000-000000000025'), 'released', 'release_job: releasing an accepted job 10 hours out');
+select throws_ok($$select public.release_job('f0000000-0000-0000-0000-000000000026')$$, '55000', 'invalid_transition', 'release_job: an in-progress job cannot be released');
+reset role;
+select is((select string_agg(action, ',' order by booking_id) from private.booking_events where action in ('decline_job', 'release_job', 'release_job_late')),
+  'decline_job,release_job,release_job_late', 'release_job: decline_job, release_job and release_job_late audit rows (3 days out and 10 h out)');
+select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-000000000023', 'f0000000-0000-0000-0000-000000000024', 'f0000000-0000-0000-0000-000000000025') and pro_id is null and status = 'requested' and pro_assigned_at is null), 3::bigint,
+  'release_job: each is unassigned and requested again, pro_assigned_at cleared');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$select public.release_job('f0000000-0000-0000-0000-000000000026')$$, 'P0002', 'not_found', 'release_job: a stranger pro gets not_found');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3","role":"authenticated"}';
+select lives_ok($$select public.release_job('f0000000-0000-0000-0000-000000000020')$$, 'release_job: an inactive pro can still hand a job back');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000023', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2')$$, 'P0001', 'pro_unavailable', 'a pro who declined is not re-assigned by the customer');
+reset role;
+select set_config('request.jwt.claims', '', true);
+select lives_ok($$update public.bookings set pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2' where id = 'f0000000-0000-0000-0000-000000000023'$$, 'but the lead can assign them again');
+
+-- ================================================================ my_pro_status
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2","role":"authenticated"}';
+select results_eq($$select role, application_status, active from public.my_pro_status()$$, $$values ('user'::text, 'submitted'::text, null::boolean)$$,
+  'my_pro_status: a user with a new application');
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select results_eq($$select role, application_status, active, background_check_status, payout_status, accepting_jobs, has_availability, payments_enabled from public.my_pro_status()$$,
+  $$values ('pro'::text, null::text, true, 'passed'::text, 'pending'::text, true, true, false)$$, 'my_pro_status: a pro sees their own flags');
+select is((select count(*) from public.my_pro_status()), 1::bigint, 'my_pro_status: always exactly the caller''s own row');
+reset role;
+set local role anon;
+select throws_ok($$select * from public.my_pro_status()$$, '42501', null, 'my_pro_status: anon cannot execute');
+reset role;
+
+-- ================================================================ D11 flag and the payout rule
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m15')::timestamptz, null, true), null, 'flag off: a pro with payout_status pending is eligible');
+update private.feature_flags set enabled = true where name = 'payments_enabled';
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m15')::timestamptz, null, true), 'payout', 'flag on: payout_status must be enabled');
+update public.pros set payout_status = 'enabled' where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1';
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m15')::timestamptz, null, true), null, 'flag on: an enabled payout passes');
+update public.pros set payout_status = 'pending' where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$select public.accept_job('f0000000-0000-0000-0000-000000000021')$$, null, 'payment_required', 'flag on: accept_job on an unsecured request is payment_required');
+reset role;
+update private.feature_flags set enabled = false where name = 'payments_enabled';
+alter table private.feature_flags disable trigger feature_flags_guard;
+delete from private.feature_flags;
+alter table private.feature_flags enable trigger feature_flags_guard;
+select is(public.pro_block_reason('a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m15')::timestamptz, null, true), 'payout', 'a missing flag row reads as on: payout');
+
+-- ================================================================ constants and catch-alls
+select results_eq($$select job_minutes, notes_before_minutes, notes_after_minutes, access_ends_hours, start_before_minutes, start_after_minutes,
+                          reapply_days, application_retention_days, stuck_request_hours from private.provider_rules()$$,
+  $$values (180, 120, 720, 24, 120, 240, 30, 90, 12)$$, 'provider_rules(): the confirmed constants, in one place');
+select ok(not has_function_privilege('anon', 'private.provider_rules()', 'execute') and not has_function_privilege('authenticated', 'private.provider_rules()', 'execute'),
+  'no client role can execute provider_rules()');
+select is((select array_agg(m[1] order by m[1]) from regexp_matches(pg_get_constraintdef(
+              (select c.oid from pg_constraint c where c.conrelid = 'public.pros'::regclass and c.contype = 'c' and pg_get_constraintdef(c.oid) like '%languages%')),
+              '''([a-z]{2})''::text', 'g') m),
+  (select array_agg(l order by l) from unnest((select languages from private.provider_rules())) l), 'the language list in the pros CHECK matches provider_rules()');
+select is((select array_agg(m[1] order by m[1]) from regexp_matches(pg_get_constraintdef(
+              (select c.oid from pg_constraint c where c.conrelid = 'public.pro_applications'::regclass and c.contype = 'c' and pg_get_constraintdef(c.oid) like '%languages%')),
+              '''([a-z]{2})''::text', 'g') m),
+  (select array_agg(l order by l) from unnest((select languages from private.provider_rules())) l), 'the language list in the pro_applications CHECK matches provider_rules()');
+select is((select coalesce(array_agg(p.proname::text order by p.proname), '{}') from pg_proc p
+            where p.pronamespace = 'private'::regnamespace and p.proname in ('check_booking_pro', 'check_pro_zips', 'check_pro_availability', 'check_pro_application')),
+  array['check_booking_pro', 'check_pro_application', 'check_pro_availability', 'check_pro_zips'], 'the four trigger functions exist in private');
+select is((select count(*) from information_schema.role_table_grants where table_schema = 'public' and grantee = 'anon'
+            and table_name in ('pro_applications', 'pro_availability') ), 0::bigint, 'anon holds no grant on pro_applications or pro_availability');
+select is((select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname in ('service_areas', 'pro_services', 'pro_availability', 'pro_applications') and c.relrowsecurity), 4::bigint,
+  'RLS is on for all four new tables');
+select * from finish();
+rollback;

@@ -43,7 +43,7 @@
       <span data-i18n="auth.mfa.error.setupFailed">We couldn't start the setup.</span>
       <button class="btn btn--secondary" type="button" id="enroll-retry" data-i18n="auth.common.tryAgain">Try again</button>
     </div>
-    <form id="mfa-form" class="stack" novalidate hidden>
+    <form id="mfa-form" class="stack" method="post" novalidate hidden>
     <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
       <h2 data-i18n="auth.mfa.enroll.step1.title">Step 1</h2>
       <p data-i18n="auth.mfa.enroll.step1.body">Scan this code.</p>

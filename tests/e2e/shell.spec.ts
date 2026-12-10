@@ -217,3 +217,40 @@ test('install and update strings use catalog keys', async () => {
   expect(code).toMatch(/install\.update\.action/);
   expect(code).toMatch(/install\.update\.later/);
 });
+
+test('JavaScript blocked: submitting a sign-in form never puts the password in the URL', async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ javaScriptEnabled: false, baseURL });
+  const page = await ctx.newPage();
+  const secret = 'Sup3rSecret-Password-123';
+  for (const p of ['/auth/login/', '/auth/signup/']) {
+    await page.goto(p);
+    expect(await page.locator('form').first().getAttribute('method')).toBe('post');
+    await page.locator('input[type="email"]').first().fill('a@example.com');
+    await page.locator('input[name="password"]').first().fill(secret);
+    await Promise.all([
+      page.waitForLoadState('load').catch(() => undefined),
+      page.locator('form button[type="submit"]').first().click(),
+    ]);
+    expect(page.url()).not.toContain(secret);
+    expect(page.url()).not.toContain('password');
+  }
+  await ctx.close();
+});
+
+test('every form in the pages uses method="post" and no page relies on a native submit', async () => {
+  const { readdirSync, statSync } = await import('node:fs');
+  const files: string[] = [];
+  const walk = (d: string): void => {
+    for (const n of readdirSync(d)) {
+      if (['node_modules', 'dist', 'docs', 'knowledge', 'tests', 'src', 'supabase', 'netlify'].includes(n)) continue;
+      const f = path.join(d, n);
+      if (statSync(f).isDirectory()) walk(f);
+      else if (n.endsWith('.html')) files.push(f);
+    }
+  };
+  walk(root);
+  for (const f of files) for (const m of readFileSync(f, 'utf8').matchAll(/<form\b[^>]*>/g)) expect(m[0], f).toMatch(/method="post"/);
+  for (const n of ['account', 'book', 'check-email', 'forgot', 'login', 'mfa-enroll', 'mfa', 'reset', 'signup']) {
+    expect(readFileSync(path.join(root, 'src/pages', `${n}.ts`), 'utf8'), n).toMatch(/preventDefault\(\)/);
+  }
+});

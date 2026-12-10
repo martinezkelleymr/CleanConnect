@@ -34,6 +34,23 @@ const CANONICAL_DENY = {
   'pnpm-lock.yaml': ['pnpm-lock.yaml'],
   'scripts/**': ['scripts/build-agents-json.mjs', 'scripts/deploy.sh'],
   'supabase/**': ['supabase/migrations/20261208_reviews.sql', 'supabase/tests/rls.test.sql', 'supabase/config.toml'],
+  // O6 (the lead, 2026-12-10)
+  'docs/06-security.md': ['docs/06-security.md', 'Docs/06-Security.md'],
+  // docs/06 section 19: T1/PP5, T2/PP2/PP3, T4, T3/PP6, Piper's offline page
+  'auth/**': ['auth/reset/index.html', 'auth/login/index.html', 'auth/mfa/enroll/index.html'],
+  'console/**': ['console/index.html'],
+  'src/main.ts': ['src/main.ts'],
+  'src/i18n/*.ts': ['src/i18n/index.ts', 'src/i18n/plural.ts'],
+  'src/pages/_ui.ts': ['src/pages/_ui.ts'],
+  'src/pages/shell.ts': ['src/pages/shell.ts', 'src/pages/Shell.ts'],
+  'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts': [
+    'src/pages/login.ts', 'src/pages/signup.ts', 'src/pages/forgot.ts', 'src/pages/reset.ts', 'src/pages/callback.ts',
+    'src/pages/check-email.ts', 'src/pages/mfa.ts', 'src/pages/mfa-enroll.ts'],
+  'public/**/*.{js,mjs,cjs}': ['public/sw2.js', 'public/a/b.mjs', 'public/x.cjs', 'public/deep/er/x.JS'],
+  'src/pwa/**': ['src/pwa/register.ts', 'src/pwa/index.ts'],
+  'offline/**': ['offline/index.html'],
+  'public/.well-known/**': ['public/.well-known/assetlinks.json', 'public/.well-known/apple-app-site-association'],
+  'tests/secret-scan.mjs': ['tests/secret-scan.mjs'],
 };
 
 test('the policy file has exactly the canonical allow and deny lists', () => {
@@ -51,6 +68,13 @@ test('src/auth/** (sign-in code) is protected: the console cannot change flowTyp
   for (const p of ['src/auth/login.js', 'src/auth/client.js', 'SRC/AUTH/client.js', 'src/Auth/reset.js'])
     assert.equal(checkPath(p), PROTECTED, p);
   assert.equal(checkPath('src/authors/list.js'), null);       // only the directory itself, not a name prefix
+});
+
+test('JSON string catalogs and other public assets stay allowed; scripts and the sign-in import graph are denied', () => {
+  for (const p of ['src/i18n/en.json', 'src/i18n/README.md', 'public/icons/a.svg', 'public/jsx.txt', 'public/manifest.webmanifest', 'src/pages/book.ts'])
+    assert.equal(checkPath(p), null, p);
+  for (const p of ['src/i18n/index.ts', 'public/js/app.js', 'src/pages/shell.ts'])
+    assert.equal(checkPath(p), PROTECTED, p);
 });
 
 test('commit tree entries always use mode 100644 (no symlink, executable or submodule)', () => {
@@ -109,7 +133,9 @@ test('traversal and malformed segments are rejected', () => {
 test('absolute paths, backslashes, control characters and look-alikes are rejected', () => {
   const bad = ['/src/a.js', '/etc/passwd', 'src\\a.js', 'src\\..\\.claude\\x.md', 'src/a\0.js', 'src/a\n.js', 'src/a\x7f.js',
     'src/\uFF0E\uFF0E/.claude/x.md',          // fullwidth dots normalize to ".."
-    '.claude./agents/x.md', '.claude /agents/x.md', 'src/a.js.'];
+    '.claude./agents/x.md', '.claude /agents/x.md', 'src/a.js.',
+    'src/a\u200B.ts', 'src/\u202Egnp.ts', 'src/a\uFEFF.ts',   // invisible and bidi characters
+    'src/a?.ts', 'src/a#b.ts', 'src/a\uD800.ts'];            // ? and # (URL syntax), a lone surrogate
   for (const p of bad) assert.equal(checkPath(p), 'absolute or malformed path', JSON.stringify(p));
 });
 

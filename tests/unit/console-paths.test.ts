@@ -71,11 +71,7 @@ describe('console path policy: lists', () => {
     expect([...knowledge.ALLOW_GLOBS]).toEqual(CANONICAL_ALLOW);
     for (const g of knowledge.DENY_GLOBS as string[]) expect(DENY_GLOBS).toContain(g);
     const added = DENY_GLOBS.filter((g) => !(knowledge.DENY_GLOBS as string[]).includes(g)).sort();
-    expect(added).toEqual([
-      'auth/**', 'console/**', 'docs/06-security.md', 'offline/**', 'public/**/*.{js,mjs,cjs}', 'public/.well-known/**',
-      'src/i18n/*.ts', 'src/main.ts', 'src/pages/_ui.ts', 'src/pages/shell.ts', 'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
-      'src/pwa/**', 'tests/secret-scan.mjs',
-    ].sort());
+    expect(added).toEqual([]); // synced by agent-builder 2026-12-10: the knowledge copy now has every deny
   });
 });
 

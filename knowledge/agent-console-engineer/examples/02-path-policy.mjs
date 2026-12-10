@@ -2,14 +2,16 @@
 // The model's output is untrusted (OWASP LLM01), so every path is re-checked here: when a
 // proposal is saved AND again at commit. Deny always wins over allow.
 //
-// The two lists below are the CANONICAL lists (also in the llm-safety skill). Keep them identical.
+// The two lists below are the CANONICAL lists (also in the llm-safety skill). Keep them identical to
+// netlify/functions/_lib/console/paths.ts; tests/unit/console-paths.test.ts (row PP10) compares them.
+// Synced 2026-12-10 with the docs/06 section 19 denies (T1 to T4), Piper's PWA denies and O6.
 // Glob rules (gitignore-like):
 //   - "dir/**"       anchored at the repo root: everything under dir.
 //   - a pattern with another "/" in it is anchored at the repo root ("docs/decisions.md").
 //   - a bare name ("CLAUDE.md", ".env*", "*.config.{js,mjs,cjs,ts}", "**/_headers") matches a path
 //     segment at ANY depth, so "src/CLAUDE.md" (Claude Code loads nested CLAUDE.md files) is denied.
 //   - a leading "/" anchors a bare pattern to the root ("/*.html" = top-level html files only).
-//   - "*" does not cross "/"; "{a,b}" is a choice.
+//   - "*" does not cross "/"; "{a,b}" is a choice; "dir/**/*.ext" matches the extension at any depth below dir.
 // Deny globs are matched case-insensitively (so ".CLAUDE/x" and "Netlify/x" are protected on
 // case-insensitive file systems); allow globs are case-sensitive.
 
@@ -29,6 +31,22 @@ export const DENY_GLOBS = [
   'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'scripts/**',
   // Database (migrations, RLS and grants go through Git, never through the console)
   'supabase/**',
+  // O6 (the lead, 2026-12-10): the security doc that defines this policy.
+  'docs/06-security.md',
+  // docs/06 section 19 (Argus, 2026-12-10), findings T1 to T4:
+  // T1/PP5: the sign-in pages' import graph: the page HTML folders, their controllers and the shared modules they
+  // load (src/main.ts, src/i18n/*.ts, src/pages/_ui.ts, src/pages/shell.ts). JSON catalogs (src/i18n/*.json) stay allowed.
+  'auth/**', 'console/**',
+  'src/main.ts', 'src/i18n/*.ts', 'src/pages/_ui.ts', 'src/pages/shell.ts',
+  'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
+  // T2/PP2/PP3: no script under public/ (a root-scope service worker) and the worker source.
+  'public/**/*.{js,mjs,cjs}', 'src/pwa/**',
+  // Piper: the offline fallback page folder (served by the service worker).
+  'offline/**',
+  // T4/PP2: app-association files tie our origin to an app.
+  'public/.well-known/**',
+  // T3/PP6: the build's secret scan gate (scripts/** is already denied above).
+  'tests/secret-scan.mjs',
 ];
 
 const MAX_PATH = 300, MAX_FILES = 20, MAX_BYTES = 200_000; // 200 KB per proposal
@@ -36,15 +54,23 @@ const MAX_PATH = 300, MAX_FILES = 20, MAX_BYTES = 200_000; // 200 KB per proposa
 function globToRegExp(glob, flags, underOnly = false) {
   const rooted = glob.startsWith('/');
   let g = rooted ? glob.slice(1) : glob;
-  const dirAll = g.endsWith('/**');                      // "dir/**"
-  if (dirAll) g = g.slice(0, -3);
   const anyDepth = g.startsWith('**/');                  // "**/_headers"
   if (anyDepth) g = g.slice(3);
+  const dirAll = g.endsWith('/**');                      // "dir/**"
+  if (dirAll) g = g.slice(0, -3);
   const bare = !rooted && !dirAll && !g.includes('/');   // bare name: matches a segment at any depth
-  const body = g
-    .replace(/[.+^$()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\{([^}]*)\}/g, (_, alts) => `(${alts.split(',').join('|')})`);
+  const esc = (t) => t.replace(/[.+^$()|[\]\\?]/g, '\\$&');
+  let body = '';
+  for (let i = 0; i < g.length;) {
+    if (g.startsWith('/**/', i)) { body += '/(?:.*/)?'; i += 4; }   // "public/**/*.js": any depth below
+    else if (g[i] === '*') { body += '[^/]*'; i++; }
+    else if (g[i] === '{') {
+      const j = g.indexOf('}', i);
+      if (j < 0) throw new Error(`bad glob ${glob}`);
+      body += `(${g.slice(i + 1, j).split(',').map(esc).join('|')})`;
+      i = j + 1;
+    } else { body += esc(g[i]); i++; }
+  }
   const re = (bare || anyDepth) ? `(^|/)${body}(/|$)` : dirAll ? `^${body}${underOnly ? '/.+' : '(/.*)?'}$` : `^${body}$`;
   return new RegExp(re, flags);
 }
@@ -52,10 +78,14 @@ function globToRegExp(glob, flags, underOnly = false) {
 const ALLOW = ALLOW_GLOBS.map((g) => globToRegExp(g, '', true))   // allow: only files UNDER the directory;
 const DENY = DENY_GLOBS.map((g) => globToRegExp(g, 'i'));
 
+// Invisible and bidi characters ("Trojan Source", docs/06 X5 and T17): refused in paths.
+const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+
 export function checkPath(path) {
   if (typeof path !== 'string' || path.length === 0 || path.length > MAX_PATH) return 'invalid path';
+  if (INVISIBLE_RE.test(path) || /[?#]/.test(path)) return 'absolute or malformed path';
   if (/[\x00-\x1f\x7f]/.test(path) || path.includes('\\') || path.startsWith('/')) return 'absolute or malformed path';
-  if (path !== path.normalize('NFKC')) return 'absolute or malformed path'; // e.g. fullwidth dots
+  if (!path.isWellFormed() || path !== path.normalize('NFKC')) return 'absolute or malformed path'; // fullwidth dots, lone surrogates
   if (/%[0-9a-f]{2}/i.test(path)) return 'encoded characters';              // %2e, %2f, %5c, %00, %25...
   const segments = path.split('/');
   if (segments.some((s) => s === '' || s === '.' || s === '..')) return 'path traversal';

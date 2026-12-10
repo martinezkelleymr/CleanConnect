@@ -11,15 +11,18 @@ description: "Defend the Agent Console against prompt injection and unsafe agent
 
 ## Path validator (run when a proposal is saved AND at commit)
 - Reject: empty paths, absolute paths, `..` segments, backslashes, NUL bytes, URL-encoded traversal (`%2e`, `%2f`), paths longer than 300 characters, and non-UTF-8 or binary content.
-- **Allow:** `src/**`, `public/**`, top-level `*.html`, `styles/**`, `docs/**`, `tests/**`.
+- **Allow:** `src/**`, `public/**` (only static file types, see the `public/` deny below), top-level `*.html`, `styles/**`, `docs/**`, `tests/**`.
 - **Deny (always wins; checked after normalizing case and separators):**
-  - repo and agent files: `.github/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, `docs/decisions.md`, `docs/adr/**`, `.env*`;
+  - repo and agent files: `.github/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, `docs/decisions.md`, `docs/adr/**`, `docs/06-security.md` (the security doc that defines this policy, O6), `.env*`;
   - Netlify and server code: `netlify.toml`, `netlify/**` (all functions), `**/_headers`, `**/_redirects`, `public/sw.js`;
-  - console and shared code: `console.html`, `src/console/**`, `shared/**`;
+  - console and shared code: `console.html`, `console/**`, `src/console/**`, `shared/**`;
+  - PWA and `public/`: `public/**/*.{js,mjs,cjs}` (no script under `public/`: it is served from the root, so a script there could become a root-scope service worker), `src/pwa/**` (worker source), `offline/**` (the offline page the worker serves), `public/.well-known/**` (app-association files tie our origin to an app). Argus is narrowing `public/**` to an allow-list of static file types: its exact form is in `paths.ts`;
   - build and dependencies: `vite.config.*`, every `*.config.{js,mjs,cjs,ts}`, `tsconfig*.json`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `scripts/**`;
-  - sign-in code: `src/auth/**` (**denied**, decided in docs/06 §16: a small change there, such as another `redirectTo`, could take over accounts);
+  - sign-in code: `src/auth/**` (**denied**, decided in docs/06 §16: a small change there, such as another `redirectTo`, could take over accounts) and everything the sign-in pages load (T1: `auth/**`, `src/main.ts`, `src/i18n/*.ts`, `src/pages/_ui.ts`, `src/pages/shell.ts`, `src/pages/account.ts`, `src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts`). JSON string catalogs (`src/i18n/*.json`) stay allowed: they are data shown with `textContent`. The console's import graph is strict: `src/console/**`, `src/auth/**`, `src/i18n/index.ts`, JSON and npm packages only;
+  - build gate: `tests/secret-scan.mjs` (T3: the secret scan the build relies on);
   - database: `supabase/**` (migrations, RLS and grants go through `supabase-integration-expert` and Git, never through the console).
-- Canonical copy: `knowledge/agent-console-engineer/examples/02-path-policy.mjs`; keep the two in sync.
+- Code: `netlify/functions/_lib/console/paths.ts` is the source of truth; its twin `knowledge/agent-console-engineer/examples/02-path-policy.mjs` must hold the same lists (`tests/unit/console-paths.test.ts`, row PP10, compares them). Change both in the same change.
+- Claude calls and the console's system prompts live in `netlify/functions/_lib/console/claude.ts`. The cookie signing secret is `CONSOLE_COOKIE_SECRET` (the name in `.env.example`; older docs say `CONSOLE_SESSION_SECRET`).
 - Limits: ≤ 20 files and ≤ 200 KB per proposal. Commit tree entries always use file mode `100644` (never executable, symlink or submodule modes), whatever the proposal says.
 
 ## Rendering
