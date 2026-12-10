@@ -173,7 +173,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 
 **Exit test** (function tests with mocked Claude and GitHub; no real calls in CI)
 - Every console action and `agent-chat`: no token → 401; `user`/`pro` token → 403 `forbidden`; `super_admin` at `aal1` (including console `login`) → 403 `mfa_required`; `super_admin` without the console cookie → 401 `console_session_required`; cookie whose `sub` differs from the token's user → 401; idle over 30 min or past 8 h → 401; POST without CSRF token, with a foreign `Origin` or `Sec-Fetch-Site: cross-site` → 403.
-- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401. Unenroll the factor and delete the sessions (the lost-authenticator reset) → the next request is 401, and after a new log-in the console needs a new enrollment.
+- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401. Demote first, then unenroll the factor and delete the sessions (the lost-authenticator reset, 06 §16 item 4 (b)) → the next request is 401, and after a new log-in the console needs a new enrollment.
 - Sixth approval in a day → 429 `approvals_exhausted`. Stale proposal → 409. Second approve of the same proposal → 409 `already_committed`.
 - A proposal touching `src/auth/client.ts`, `netlify/functions/x.ts`, `supabase/migrations/x.sql`, `docs/decisions.md` or `public/sw.js` is refused at save and at commit.
 - Kill switch: Blobs flag off → every console route 503 within seconds, without a deploy.

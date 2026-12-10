@@ -400,7 +400,8 @@ Feature: super_admin-only Agents page, chat and Approve
   Scenario: Lost device
     Given I lost the phone that holds my authenticator
     Then I cannot use the console
-    And the lead recovers the account in the Supabase SQL editor: unenroll the TOTP factor, then enroll a new one at next sign-in
+    And the lead recovers the account in the Supabase SQL editor, demoting me to user first
+    And then removes my factors and sessions, I enroll two new authenticators, and the lead grants super_admin again
     And there is no self-service recovery path in the app
 
   Scenario: Audit
@@ -464,7 +465,7 @@ Wren owns the final strings and `src/i18n/en.json` / `es.json` (same keys in bot
 8. **Email confirmation.** Required before first login (proposed). It adds friction but stops fake accounts and bad receipts. Agree? **Custom SMTP part: RESOLVED 2026-12-08.** Custom SMTP is approved and required before launch, with the provider chosen during implementation. Still open: confirm that email confirmation is required before first login.
 9. **Google.** Who owns the Google Cloud project and consent screen, and is a brand-verified consent screen needed before launch (a real name and logo, not "unverified app")?
 10. **Same email on Google and password.** Do you want accounts merged automatically when Google has verified the email? (Needs confirmation of Supabase behaviour from Rowan.)
-11. **super_admin recovery.** Partly answered 2026-12-08: a lost authenticator device is recovered by the lead in SQL (unenroll the factor, then re-enroll). Still open: confirm super_admin is held on one account only, and the plan if the lead loses the account or SQL editor access.
+11. **super_admin recovery.** Partly answered 2026-12-08: a lost authenticator device is recovered by the lead in SQL with the break-glass path (demote first, remove the factors, delete sessions, re-enroll two authenticators, re-grant; 06 §16 item 4 (b)). Still open: confirm super_admin is held on one account only, and the plan if the lead loses the account or SQL editor access.
 12. **Webhook and scheduled functions.** The Stripe webhook and scheduled functions have no user token. OK to document them as the only exceptions, protected by the Stripe signature and a scheduled-only entry point?
 
 ## 9. Dependencies and hand-offs (via the orchestrator)
