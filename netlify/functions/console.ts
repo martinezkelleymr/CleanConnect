@@ -25,10 +25,10 @@ import { ConsoleError, UUID_RE } from './_lib/console/common';
 import { clearCookie, csrfToken, issueSession, revokeSid, verifyPassword } from './_lib/console/cookie';
 import { DEPLOY_LIMIT, DEPLOY_WARN_AT, causesDeploy, deploysThisMonth, releaseDeploy, reserveDeploy } from './_lib/console/deploys';
 import { GitHubClient, readGitHubConfig, tokenExpiresSoon } from './_lib/console/github';
-import { createJob, getJob, jobView, signTrigger, updateJob, validateJobBody } from './_lib/console/jobs';
+import { MAX_ACTIVE_JOBS, countActiveJobs, createJob, getJob, jobView, signTrigger, updateJob, validateJobBody } from './_lib/console/jobs';
 import { approveProposal, getProposalView, lastCommitted, prepareProposal, rejectProposal, saveProposal } from './_lib/console/proposals';
 import type { ConsoleDeps, Gate } from './_lib/console/runtime';
-import { assertEnabled, blobsStore, defaultCounters, passGate, reply } from './_lib/console/runtime';
+import { assertEnabled, blobsStore, defaultCounters, envWithDeployContext, passGate, reply } from './_lib/console/runtime';
 
 const ROUTE = /^\/api\/console\/([a-z-]{1,20})(?:\/([^/]{1,64}))?\/?$/;
 export const ACTIONS = ['login', 'logout', 'session', 'agents', 'agent-job', 'job', 'proposal', 'approve', 'reject', 'revert'] as const;
@@ -47,9 +47,9 @@ async function bundledRegistry(): Promise<AgentRegistry> {
   return cachedRegistry;
 }
 
-export function defaultDeps(registry: AgentRegistry): ConsoleDeps {
+export function defaultDeps(registry: AgentRegistry, context?: unknown): ConsoleDeps {
   return {
-    env: process.env,
+    env: envWithDeployContext(process.env, context), // CL-9
     guard: (req) => guard(req, { role: 'super_admin' }),
     store: blobsStore,
     counters: defaultCounters,
@@ -190,6 +190,8 @@ async function startJob(req: Request, deps: ConsoleDeps, gate: Gate): Promise<Re
   }
   enforce(await take(deps.counters(), RULES.agentJob, userSubject(gate.userId), now), 'rate_limited');
   await checkBudget(deps.store('budgets'), readBudgetConfig(deps.env), now);
+  // Argus budget ruling 3: at most 2 jobs at once (each runs one Claude call at a time).
+  if ((await countActiveJobs(jobs, now)) >= MAX_ACTIVE_JOBS) throw httpError(429, 'rate_limited', retryAfter(60));
   const job = await createJob(jobs, { agent: body.agent, userId: gate.userId, task: body.task, ...(body.resumeJobId ? { resumeOf: body.resumeJobId } : {}) }, now);
   await gate.audit({ event: 'job_start', userId: gate.userId, agent: job.agent, jobId: job.id });
   const ts = Math.floor(now / 1000);
@@ -300,7 +302,7 @@ async function revert(deps: ConsoleDeps, gate: Gate): Promise<Response> {
 }
 
 export default async (req: Request, context: Context): Promise<Response> =>
-  makeConsoleHandler(defaultDeps(await bundledRegistry()))(req, context);
+  makeConsoleHandler(defaultDeps(await bundledRegistry(), context))(req, context);
 
 export const config: Config = {
   path: ['/api/console/:action', '/api/console/:action/:id'],

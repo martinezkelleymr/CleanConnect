@@ -65,6 +65,17 @@ export interface Gate {
 }
 
 /** CONSOLE_COOKIE_SECRET, or null when unset or short (the console is then off). */
+/**
+ * CL-9 (Argus, lead 2026-12-10): the deploy context comes from the function's `context.deploy.context`, never from a
+ * CONTEXT environment variable. Any CONTEXT in the base env is dropped; without a deploy context there is none, so
+ * common.ts testOverridesAllowed() is false (fails closed).
+ */
+export function envWithDeployContext(base: Env, context: unknown): Env {
+  const c = (context as { deploy?: { context?: unknown } } | null | undefined)?.deploy?.context;
+  const { CONTEXT: _ignored, ...rest } = base;
+  return typeof c === 'string' && c ? { ...rest, CONTEXT: c } : rest;
+}
+
 export function cookieSecret(env: Env): string | null {
   const s = env.CONSOLE_COOKIE_SECRET;
   return s && Buffer.byteLength(s) >= MIN_SECRET_BYTES ? s : null;

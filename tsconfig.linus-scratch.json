@@ -1,0 +1,1 @@
+{ "extends": "./tsconfig.json", "include": ["src/console", "src/auth", "netlify", "tests/unit/console-*.ts", "tests/unit/http.test.ts", "tests/mocks"] }

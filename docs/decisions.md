@@ -83,7 +83,7 @@ Decisions made by the project lead. Agents treat these as fixed. Changing one ne
 ### D13: Agent Console
 - Linus builds the 150-cent daily counter and the token backstop in the `budgets` Blobs store, checked before each Claude call (06 K4); `429 token_budget_exhausted` when either is reached.
 - Linus and `agent-builder` add `docs/06-security.md` to the console deny list, with a path test (06 PP8).
-- The TOTP freshness check stays a known residual risk: a stolen `aal2` session can approve until the console cookie's 8-hour absolute limit (D8). Revisit before more than one `super_admin` exists or if the audit log shows an unexpected approval.
+- The TOTP freshness check stays a known residual risk: a stolen `aal2` session can approve until the console cookie's 8-hour absolute limit (D8), within the 5 approvals a day of D2. Argus's suggestion if the lead revisits it (not decided): a `totp` timestamp under 12 hours for console login and under 1 hour for Approve (06 §19, #6).
 
 ## Open items for the project lead
 
@@ -91,9 +91,7 @@ These are proposals, not decisions. Agents must not build them as if decided.
 
 | # | Item | Proposed by | Blocks |
 |---|---|---|---|
-| O4 | **Daily token budget** (proposed 1,000,000 tokens). Argus recommends a daily cap of **150 cents of estimated spend** (31 × $1.50 stays under $50) with 1,000,000 tokens/day as a backstop; token-only alternative about 250,000/day (06 §12, F21). The $50 monthly limit is decided (D10.4); 5 approvals a day is already in D2 | Argus (06 §12) | Console go-live |
 | O5 | **Leaked-password protection** is Pro plan only. Turn it on when Supabase moves to Pro (already required before real payments). Mitigation until then is decided: D10.5 (12 characters) with the 06 §5 composition rule | Argus (06 §5) | Nothing now; part of the Pro upgrade |
-| O6 | Add `docs/06-security.md` to the console deny list | Argus (06 §12) | Nothing |
 | O7 | Scheduled **data** jobs (reminders, nightly sync, the pre-visit Stripe hold): approve each one, with its own HMAC-checked RPC and `JOB_DB_SECRET`. Proposed: use the same 60 s window and typed-field HMAC as D9 | Argus (06 §11.3) | Payments (the pre-visit hold) |
 
 ### Closed items
@@ -103,8 +101,10 @@ These are proposals, not decisions. Agents must not build them as if decided.
 | O1 | TOTP MFA for `super_admin` | D10.3: required, not just recommended (2026-12-08) |
 | O2 | Stripe webhook option B (signature verified in SQL) | Replaced by D9 and [ADR 0002](adr/0002-stripe-webhook-verification.md) (2026-12-08) |
 | O3 | Custom SMTP provider and sending domain | D10.2: required before launch; provider chosen during implementation (2026-12-08) |
-| O4 (part) | Anthropic monthly limit | D10.4: $50 (2026-12-08). The daily token budget stays open above |
+| O4 (part) | Anthropic monthly limit | D10.4: $50 (2026-12-08). The daily token budget is closed by D13.1 below |
 | O5 (part) | Mitigation on Free | D10.5. Turning the protection on at Pro stays open above |
+| O4 | Daily token budget | D13.1: 150 cents of estimated spend a day, 1,000,000 tokens a day as a backstop (2026-12-10) |
+| O6 | Deny `docs/06-security.md` to the console | D13.3: always denied (2026-12-10) |
 
 ## Sources
 1. Netlify — Background Functions (availability): https://docs.netlify.com/build/functions/background-functions/

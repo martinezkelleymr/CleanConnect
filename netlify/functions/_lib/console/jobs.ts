@@ -80,6 +80,22 @@ const clip = (s: string, n: number) => {
   return c.length > n ? c.slice(0, n - 1) + '…' : c;
 };
 
+/** Argus budget ruling 3: at most this many jobs queued or running (not stalled) at once. */
+export const MAX_ACTIVE_JOBS = 2;
+
+/** Jobs that are queued or running and not stalled (stalled jobs no longer call Claude). */
+export async function countActiveJobs(store: BlobStore, now: number, limit = 500): Promise<number> {
+  const { blobs } = await store.list({ prefix: 'j/' });
+  let n = 0;
+  for (const b of blobs.slice(-limit)) {
+    const j = (await store.get(b.key, STRONG)) as JobRecord | null;
+    if (!j) continue;
+    const view = jobView(j, now);
+    if (view.status === 'queued' || view.status === 'running') n++;
+  }
+  return n;
+}
+
 export async function createJob(store: BlobStore, input: { agent: string; userId: string; task: string; resumeOf?: string },
   now: number): Promise<JobRecord> {
   const stamp = new Date(now).toISOString();

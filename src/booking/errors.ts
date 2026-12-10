@@ -6,7 +6,7 @@
 export const ERROR_WORDS = [
   'pro_unavailable', 'outside_job_window', 'reapply_too_soon', 'open_booking_limit', 'rate_limited',
   'availability_overlap', 'availability_limit', 'service_zips', 'slot_unavailable', 'fee_applies',
-  'invalid_transition', 'payment_required', 'not_authenticated', 'not_found', 'forbidden', 'invalid_input',
+  'assignment_limit', 'invalid_transition', 'payment_required', 'not_authenticated', 'not_found', 'forbidden', 'invalid_input',
 ] as const;
 
 export type ErrorWord = (typeof ERROR_WORDS)[number] | 'duplicate' | 'network' | 'unknown';
@@ -42,6 +42,9 @@ export type ErrorContext = 'book' | 'assign' | 'cancel' | 'job' | 'hours' | 'pro
 // Same wording as pros.error.rateLimited (Wren's catalog has one sentence for every page).
 export const RATE_LIMITED_KEY = 'book.error.rateLimited';
 
+/** Not in the catalog yet (listed in the hand-off); src/pages/_mk.ts carries the fallback text. */
+export const ASSIGN_LIMIT_KEY = 'bookings.error.assignLimit';
+
 const TABLE: Record<ErrorContext, Partial<Record<ErrorWord, string>> & { default: string }> = {
   book: {
     open_booking_limit: 'book.error.openLimitMax',
@@ -53,6 +56,7 @@ const TABLE: Record<ErrorContext, Partial<Record<ErrorWord, string>> & { default
   },
   assign: {
     pro_unavailable: 'bookings.error.proUnavailable',
+    assignment_limit: ASSIGN_LIMIT_KEY, // a customer may assign a pro at most 5 times per booking: point to Any available pro
     invalid_transition: 'bookings.error.changed',
     not_found: 'bookings.error.changed',
     network: 'book.error.network',
@@ -80,6 +84,7 @@ const TABLE: Record<ErrorContext, Partial<Record<ErrorWord, string>> & { default
     default: 'avail.error.save',
   },
   profile: {
+    invalid_input: 'pro.error.publicNameReserved', // the reserved-name refusal comes back as invalid_input on the name field
     service_zips: 'pro.profile.error.zip',
     network: 'pro.err.offline',
     default: 'pro.profile.error',

@@ -22,7 +22,7 @@ import { createClaudeClient } from './_lib/console/claude';
 import { GitHubClient, readGitHubConfig } from './_lib/console/github';
 import { claimJob, updateJob, verifyTrigger } from './_lib/console/jobs';
 import type { Env, StoreName } from './_lib/console/runtime';
-import { auditFor, blobsStore } from './_lib/console/runtime';
+import { auditFor, blobsStore, envWithDeployContext } from './_lib/console/runtime';
 import type { BlobStore } from './_lib/console/common';
 
 export interface BackgroundDeps {
@@ -70,10 +70,11 @@ export function makeBackgroundHandler(deps: BackgroundDeps) {
 
 let cachedRegistry: AgentRegistry | null = null;
 
-export default async (req: Request): Promise<Response> => {
+export default async (req: Request, context?: unknown): Promise<Response> => {
   if (!cachedRegistry) cachedRegistry = createAgentRegistry((await import('./_generated/agents.json')).default);
   const registry = cachedRegistry;
-  return makeBackgroundHandler({ env: process.env, store: blobsStore, registry: () => registry, fetch: (...a) => fetch(...a), now: Date.now })(req);
+  return makeBackgroundHandler({ env: envWithDeployContext(process.env, context), // CL-9
+     store: blobsStore, registry: () => registry, fetch: (...a) => fetch(...a), now: Date.now })(req);
 };
 
 export const config: Config = { background: true };

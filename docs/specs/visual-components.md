@@ -1,6 +1,6 @@
-# Visual components (Wave 1 + Wave 2 fix round)
+# Visual components (Wave 1, Wave 2 fix round, Wave 4 pro area + fix round)
 
-Owner: Sable (ui-designer). Styles: `styles/components.css` (sections "Wave 1 additions" and "Wave 2"). Tokens only; one token added in Wave 2 (`--cc-text-14`). No new fonts, images or assets.
+Owner: Sable (ui-designer). **Console styles are not here: they live in `src/console/console.css` (Argus: the console loads no file the Agent Console can write). Do not add console-only rules to `styles/`.** Styles: `styles/components.css` (sections "Wave 1 additions" and "Wave 2"). Tokens only; one token added in Wave 2 (`--cc-text-14`). No new fonts, images or assets.
 
 Rules for all of these:
 - Solid surfaces. Glass only on `.site-header`, `.glass` and `.approve-bar` (small). Dialogs, sheets, install card and update bar are solid on purpose (text-heavy, and large blurred areas cost too much on mid-range Android). Blur is never animated.
@@ -39,11 +39,12 @@ Four links only (Find pros, Services, How it works, Resources) plus a ghost auth
 
 One DOM for every width: `.brand`, `.nav-toggle`, then `.nav-panel` holding `.site-nav`, `.header-auth` and `.nav-panel__lang` (the language toggle).
 - Wide: `.nav-panel` is `display: contents`, so the three groups sit in the header row. The toggle is not displayed.
-- Collapsed (below 48rem; below 64rem when `<html lang="es">`): logo + Menu button. The panel opens under the bar, rows are 44px, and the panel scrolls inside the viewport (`max-height` from `100dvh`). The language toggle lives in the panel.
+- Collapsed (below 56rem; below 64rem when `<html lang="es">`): logo + Menu button. The panel opens under the bar, rows are 44px, and the panel scrolls inside the viewport (`max-height` from `100dvh`). The language toggle lives in the panel.
 - State comes only from `aria-expanded` on `.nav-toggle`. The toggle ships `hidden`; JS removes `hidden`, sets `aria-expanded="false"`, `aria-controls="nav-panel"`, and flips it on click and Escape. With no JS the toggle stays hidden and the panel is always visible (nothing breaks). The closed state uses `:has()`; a browser without it just shows the panel.
 - `.header-auth` has a `min-width` so "Log in" to "Your account" does not shift the row.
 - The header is sticky only at `(min-width: 48rem) and (min-height: 40rem)`; static otherwise (landscape phones, 200% zoom). `scroll-padding-top` (from `--cc-header-h`) is set only in that same query in `base.css`; Piper keeps `--cc-header-h` in sync with a ResizeObserver.
-- Header height at 768px (English) is tight: the nav wraps inside its row rather than overflowing. Check 768 and 1024 in Spanish.
+- **One row above the collapse point, in both languages.** `.brand`, `.header-auth` and `.nav-panel__lang` are `flex: none`; `.site-nav` is `flex: 1 1 0; min-width: 0`, so it takes only what is left and the language toggle can never drop to a second row. Links are 15px with 8px padding until the roomy size: English 17px from 64rem, Spanish 17px from 75rem (Spanish labels are ~25% longer and need about 1075px at 17px). Measured one-row widths: English 15px needs about 840px (so collapse below 56rem, not 48rem); Spanish 15px needs about 985px (fits 1024). Below 22.5rem the header gap and Menu padding shrink so logo and Menu share one row at 320px. If a label is ever much longer, the nav's own list wraps (graceful at large text) instead of pushing auth or the language toggle down.
+- Header height measured: 61px collapsed, 63px expanded, at 320, 768, 1024 and 1280, in EN and ES.
 
 ```html
 <header class="site-header">
@@ -78,14 +79,14 @@ Banners and bars above the header:
 `.update-bar` is in the flow (never fixed), so it cannot cover focus.
 
 ## Resources: link-list cards
-Name the link from the title and describe it from the text. External cards get a hidden text so the arrow is not the only cue. When several cards repeat the same action word (for example "Read"), add a hidden card-name suffix.
+The link's name comes from its **content** (title, then description, then the hidden new-tab text). **Do not put `aria-labelledby` or `aria-label` on a card**: it was the cause of axe `label-content-name-mismatch`. The chevron and the external arrow are **drawn in CSS** (borders and gradients), so there is no glyph text anywhere in the card, nothing extra for a screen reader, and no alt-text override to keep in sync. `id`s on the title and description are not needed. External cards get a hidden "(opens in a new tab)" span inside the description. When several cards repeat the same action word (for example "Read"), add a hidden card-name suffix.
 ```html
 <ul class="link-list" role="list">
-  <li><a class="link-card" href="/resources/prep" aria-labelledby="t1" aria-describedby="d1"><span class="link-card__title" id="t1">Prepare your home</span><span class="link-card__desc" id="d1">A 5-minute checklist before your pro arrives.</span></a></li>
-  <li><a class="link-card link-card--external" href="https://example.org" target="_blank" rel="noopener" aria-labelledby="t2" aria-describedby="d2"><span class="link-card__title" id="t2">Florida rules</span><span class="link-card__desc" id="d2">Official guidance.<span class="visually-hidden"> (opens in a new tab)</span></span></a></li>
+  <li><a class="link-card" href="/resources/prep"><span class="link-card__title">Prepare your home</span><span class="link-card__desc">A 5-minute checklist before your pro arrives.</span></a></li>
+  <li><a class="link-card link-card--external" href="https://example.org" target="_blank" rel="noopener noreferrer"><span class="link-card__title">Florida rules</span><span class="link-card__desc">Official guidance.<span class="visually-hidden"> (opens in a new tab)</span></span></a></li>
 </ul>
 ```
-Text from `res.external` goes in the hidden span. States: hover (brand border), pressed (scale .985), focus-visible (global ring). Chevron `›` or arrow `↗` is decorative (empty alt).
+Text from `res.external` goes in the hidden span. States: hover (brand border), pressed (scale .985), focus-visible (global ring). The chevron and the arrow are decorative drawings. In forced colors they use `LinkText`; in right-to-left the chevron flips.
 
 ## Guide: numbered steps
 The number is drawn by a CSS counter (alt-empty) and the title carries a visually-hidden "Step n" (`how.step.label`), so it is not read twice or shown twice.
@@ -174,7 +175,7 @@ Days are rows, time blocks are columns, so phones keep 44px targets. Slot labels
 Empty state (no blocks chosen yet): `.empty-state` above.
 
 ## Pro job card
-Badge = status, button = action. Only the next job has a primary button. States: `job-card--next` (2px brand border), `--queued` (dashed, muted, no start button), `--completed` (muted, success rail plus the "Completed" badge with a check). Times use en dashes.
+Badge = status, button = action. Only the next job has a primary button. States: `job-card--next` (2px brand border), `--queued` (dashed, muted, no start button), `--completed` (muted, success rail plus the "Completed" badge with a check). Wave 4 adds `--needs-answer` (5px warning rail, badge `badge--warning` "Needs your answer", buttons Accept (primary) and Decline (secondary)), `--progress` (5px info rail, badge `badge--info`, Open job) and `--past` (dashed, muted, view only: completed, cancelled, expired). Group headings use `.job-group__title` on an `h3`. Times use en dashes.
 ```html
 <ul class="job-list" role="list">
 <li><article class="job-card job-card--next">
@@ -187,6 +188,29 @@ Badge = status, button = action. Only the next job has a primary button. States:
 <li><article class="job-card job-card--completed">...<span class="badge badge--success">Completed</span>...</article></li>
 </ul>
 ```
+
+## Pro area (Wave 4, `/pro/`)
+Solid surfaces, no blur. All new rules are at the end of `components.css` ("Wave 4 additions").
+
+**Tab bar** (Jobs, Hours, Profile): `role="tablist"` of three `button.pro-tab[role="tab"]` with `aria-selected`; the panel is `.pro-panel[role="tabpanel"]`. Three equal columns, 48px high, text wraps (Spanish "Trabajos / Horario / Perfil" fit at 320px and at 200% text). Selected = filled brand with on-brand text (6.28:1 light, 9.14:1 dark; a filled shape, not color alone), `Highlight` in forced colors. It sits in the flow (not fixed), so it never covers focus.
+```html
+<div class="pro-tabs" role="tablist" aria-label="Pro sections">
+  <button class="pro-tab" role="tab" id="t-jobs" aria-selected="true" aria-controls="p-jobs">Jobs</button>
+  <button class="pro-tab" role="tab" id="t-hours" aria-selected="false" aria-controls="p-hours" tabindex="-1">Hours</button>
+  <button class="pro-tab" role="tab" id="t-profile" aria-selected="false" aria-controls="p-profile" tabindex="-1">Profile</button></div>
+<section class="pro-panel" role="tabpanel" id="p-jobs" aria-labelledby="t-jobs" tabindex="0">...</section>
+```
+**Expired badge**: `<span class="badge badge--expired">Expired</span>` (hollow circle, text, neutral surface; label-secondary on surface-2 7.04 light, 6.26 dark). `badge--cancelled` and `badge--neutral` share the look without the circle. Use it on a past `requested` booking and on past job rows.
+
+**Hours editor** (seven days, spec 8.4; different from `.avail`, which is the slot grid): `ul.hours` > `li.hours-day` with `.hours-day__head` (`h3.hours-day__name` plus **Add hours** `btn--secondary`), then `p.hours-day__none` or `ul.hours-blocks` > `li.hours-block` (`.hours-block__range` and a `btn--ghost` Remove, 44px). Add-hours sheet: `fieldset.presets` of `button.preset[aria-pressed]` (name plus `<small>` times; selected = filled with a check) and `.field-pair` holding the From and To selects. Undo after Remove: `.toast[role="status"]` with a `btn--secondary` Undo, in the flow below the list, with no timer.
+```html
+<ul class="hours" role="list"><li class="hours-day">
+  <div class="hours-day__head"><h3 class="hours-day__name">Monday</h3><button class="btn btn--secondary" type="button">Add hours<span class="visually-hidden"> Monday</span></button></div>
+  <ul class="hours-blocks" role="list"><li class="hours-block"><span class="hours-block__range">9:00 AM to 5:00 PM</span><button class="btn btn--ghost" type="button">Remove<span class="visually-hidden"> Monday 9:00 AM to 5:00 PM</span></button></li></ul>
+</li></ul>
+<div class="toast" role="status"><p>Hours removed.</p><button class="btn btn--secondary" type="button">Undo</button></div>
+```
+**Taking jobs switch**: `button.switch[role="switch"][aria-checked]` with `<span class="switch__track"></span>` and visible text that includes the state ("Taking jobs: On"). Status card: reuse `.card` with `.job-card__meta` for the `<dl>`.
 
 ## Offline page
 No inline script (CSP). "Try again" is a plain link to the same page; `href=""` reloads it.
@@ -266,7 +290,7 @@ Code block (copy values such as a command): wraps, 15px mono, a 44px copy button
 <div class="code-block"><pre><code>npm run build</code></pre>
   <div class="code-block__bar"><button class="btn btn--secondary code-block__copy" type="button">Copy</button><p class="code-block__status" role="status"></p></div></div>
 ```
-Env table (names and status only, never values). Under 40rem each row is a card. Because changing `display` can drop table semantics, the markup carries explicit roles, and each cell has `data-label` for the visible card label.
+Env table (names and status only, never values). Cells wrap (`overflow-wrap: anywhere`, `min-width: 0`, single `minmax(0, 1fr)` column in the card layout), so a long variable name or description never widens the page (the 3px overflow at 320px on /guide/ is fixed). Under 40rem each row is a card. Because changing `display` can drop table semantics, the markup carries explicit roles, and each cell has `data-label` for the visible card label.
 ```html
 <table class="env-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Variable</th><th role="columnheader">Scope</th><th role="columnheader">Status</th></tr></thead>
   <tbody role="rowgroup"><tr role="row"><td role="cell" data-label="Variable"><code>ANTHROPIC_API_KEY</code></td><td role="cell" data-label="Scope">Functions</td><td role="cell" data-label="Status"><span class="badge badge--success">Set</span></td></tr></tbody></table>

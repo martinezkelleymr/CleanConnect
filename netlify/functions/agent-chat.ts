@@ -21,7 +21,7 @@ import { blockUntilNextMonth, checkBudget, estimateInputTokens, readBudgetConfig
 import { SSE_HEADERS, buildParams, createClaudeClient, streamChat, validateChatBody } from './_lib/console/claude';
 import { ConsoleError } from './_lib/console/common';
 import type { ConsoleDeps } from './_lib/console/runtime';
-import { assertEnabled, blobsStore, defaultCounters, passGate } from './_lib/console/runtime';
+import { assertEnabled, blobsStore, defaultCounters, envWithDeployContext, passGate } from './_lib/console/runtime';
 
 /** The body cap: 40 messages of up to 8,000 characters (64,000 in total) plus JSON overhead. */
 export const CHAT_BODY_MAX_BYTES = 96_000;
@@ -32,9 +32,9 @@ async function bundledRegistry(): Promise<AgentRegistry> {
   return cachedRegistry;
 }
 
-export function defaultDeps(registry: AgentRegistry): ConsoleDeps {
+export function defaultDeps(registry: AgentRegistry, context?: unknown): ConsoleDeps {
   return {
-    env: process.env,
+    env: envWithDeployContext(process.env, context), // CL-9
     guard: (req) => guard(req, { role: 'super_admin' }),
     store: blobsStore,
     counters: defaultCounters,
@@ -82,7 +82,7 @@ export function makeChatHandler(deps: ConsoleDeps) {
 }
 
 export default async (req: Request, context: Context): Promise<Response> =>
-  makeChatHandler(defaultDeps(await bundledRegistry()))(req, context);
+  makeChatHandler(defaultDeps(await bundledRegistry(), context))(req, context);
 
 export const config: Config = {
   path: '/api/agent-chat',

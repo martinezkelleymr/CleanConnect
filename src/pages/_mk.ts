@@ -22,6 +22,22 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
   return el;
 }
 
+// Interim text for keys that are not in the catalog yet. Remove an entry when Wren adds the key.
+const FALLBACK: Record<string, { en: string; es: string }> = {
+  'bookings.error.assignLimit': {
+    en: "You've tried several pros for this booking. Choose Any available pro and we'll find one for you.",
+    es: 'Ya probó con varios profesionales para esta reserva. Elija Cualquier profesional disponible y buscaremos uno.',
+  },
+};
+
+/** t() with the interim fallback for a missing key. */
+export function tx(key: string, vars?: Record<string, string | number>): string {
+  const v = t(key, vars);
+  if (v !== key) return v;
+  const f = FALLBACK[key];
+  return f ? (document.documentElement.lang === 'es' ? f.es : f.en) : key;
+}
+
 export const clear = (el: Element): void => el.replaceChildren();
 
 /** Re-render on a language change (the page's render function must be idempotent). */
