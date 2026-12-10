@@ -958,8 +958,8 @@ These are gaps in the current design or repository that the rows above fix. Seve
 | Public pages (Find pros, Services, How it works, Resources, Guide) | U1–U8, T5; headers in B4 |
 | Pro application and pro dashboard | R1–R4, R9–R12; B8 (R6) in the same migration as assignment |
 | Assignment and the job window | R5–R8, T6; E1–E6 if payments are still off (D11 decided) |
-| Service worker | W1–W8, PP2, PP3 (T2) |
-| Agent Console | P1–P10, PP1–PP10 (PP8 when the lead decides O6), X1–X8, C1–C8, S1–S7, K1–K9, G1–G7, A1–A7, B7; plus the existing gates F18 and F19 (section 15) and O4 for the daily budget |
+| Service worker | W1–W8, PP2, PP3 (T2); W2-5 (section 20) |
+| Agent Console | P1–P10, PP1–PP10 (PP8 when the lead decides O6), X1–X8, C1–C8, S1–S7, K1–K9, G1–G7, A1–A7, B7; plus the existing gates F18 and F19 (section 15) and O4 for the daily budget; W2-2, W2-3, W2-4 (section 20) |
 
 **Verdict:** this is a design-stage model, so there is no code to sign off. The **High** rows (T1, T2, T6) and every row above **block** the wave that ships them until met. Medium rows need a fix or a dated owner before that wave goes live. I review each wave's code and tests against this table.
 
