@@ -2,7 +2,7 @@
 -- Roles: anon, customer (owner of the property), stranger, assigned pro, other pros, a plain user, the lead (owner role,
 -- no JWT claims). Times: a Monday is computed from now() so the file never goes stale; DST cases use fixed dates.
 begin;
-select plan(312);
+select plan(343);
 
 -- ---------------------------------------------------------------- fixtures (database owner, no service_role: D6)
 -- Fixed times as session settings, so a client-role statement can read them: next Monday 10:00 / 15:00 and Tuesday 10:00
@@ -885,7 +885,7 @@ insert into public.bookings (id, customer_id, pro_id, property_id, service, sche
   ('f0000000-0000-0000-0000-0000000000a3', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '32 days', 'requested', 14500, 1015, 1885, null, null),
   ('f0000000-0000-0000-0000-0000000000a4', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '33 days', 'requested', 14500, 1015, 1885, now(), now() - interval '1 day'),
   ('f0000000-0000-0000-0000-0000000000a5', 'b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e4000000-0000-0000-0000-0000000000e4', 'standard', now() + interval '34 days', 'requested', 14500, 1015, 1885, now(), null);
-select is((select count(*) from private.booking_events where booking_id like 'f0000000-0000-0000-0000-0000000000a%'::text is not null and booking_id in ('f0000000-0000-0000-0000-0000000000a1', 'f0000000-0000-0000-0000-0000000000a2', 'f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-0000000000a4', 'f0000000-0000-0000-0000-0000000000a5')), 0::bigint, 'unassign_pro: (setup) the fixtures wrote no audit rows (insert, not update)');
+select is((select count(*) from private.booking_events where booking_id in ('f0000000-0000-0000-0000-0000000000a1', 'f0000000-0000-0000-0000-0000000000a2', 'f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-0000000000a4', 'f0000000-0000-0000-0000-0000000000a5')), 0::bigint, 'unassign_pro: (setup) the fixtures wrote no audit rows (insert, not update)');
 select ok(has_function_privilege('authenticated', 'public.unassign_pro(uuid)', 'execute') and not has_function_privilege('anon', 'public.unassign_pro(uuid)', 'execute')
           and not has_function_privilege('public', 'public.unassign_pro(uuid)', 'execute'), 'unassign_pro: authenticated only (anon and PUBLIC have no execute)');
 select ok((select p.prosecdef and coalesce(p.proconfig, '{}') @> array['search_path=""'] from pg_proc p where p.oid = 'public.unassign_pro(uuid)'::regprocedure), 'unassign_pro: security definer with an empty search_path');
