@@ -17,7 +17,7 @@ import { httpError, readJsonBody, withErrors } from './_lib/http';
 import { RULES, enforce, take, userSubject } from './_lib/ratelimit';
 import type { AgentRegistry } from './_lib/console/agents';
 import { createAgentRegistry } from './_lib/console/agents';
-import { blockUntilNextMonth, checkBudget, readBudgetConfig, recordUsage } from './_lib/console/budget';
+import { blockUntilNextMonth, checkBudget, estimateInputTokens, readBudgetConfig, recordUsageSafe, worstCase } from './_lib/console/budget';
 import { SSE_HEADERS, buildParams, createClaudeClient, streamChat, validateChatBody } from './_lib/console/claude';
 import { ConsoleError } from './_lib/console/common';
 import type { ConsoleDeps } from './_lib/console/runtime';
@@ -63,10 +63,15 @@ export function makeChatHandler(deps: ConsoleDeps) {
     const body = validateChatBody(await readJsonBody(req, CHAT_BODY_MAX_BYTES), registry);
     if (!body) throw httpError(400, 'invalid_input');
     const agent = registry.get(body.agent)!;
+    const params = buildParams({ registry, agent, messages: body.messages, mode: 'chat' });
+    const estimatedInputTokens = estimateInputTokens(params);
+    // Argus ruling 3: refuse when today's spend plus this call's worst case would pass the daily limit.
+    await checkBudget(budgets, readBudgetConfig(deps.env), deps.now(), worstCase(params.max_tokens, estimatedInputTokens));
     await gate.audit({ event: 'chat', userId: gate.userId, agent: agent.name, counts: { messages: body.messages.length } });
 
-    const stream = streamChat(claude.client, buildParams({ registry, agent, messages: body.messages, mode: 'chat' }), {
-      onUsage: async (usage, served) => { await recordUsage(budgets, usage, agent.modelId, served, deps.now()); },
+    const stream = streamChat(claude.client, params, {
+      estimatedInputTokens,
+      onUsage: async (usage, served) => { await recordUsageSafe(budgets, usage, agent.modelId, served, deps.now(), gate.audit); },
       onBudgetError: async () => { await blockUntilNextMonth(budgets, gate.audit, { userId: gate.userId }, deps.now()); },
       onError: async (code) => { await gate.audit({ event: 'chat', userId: gate.userId, agent: agent.name, code }); },
     });

@@ -71,6 +71,20 @@ Decisions made by the project lead. Agents treat these as fixed. Changing one ne
 - D10.1, D10.2, D10.5 and D10.6 are phase 0 tasks for the lead (07). D10.3 changes the function guard (03 §5.2) and the console gate (07 phase 4). D10.7 is a phase 2 exit gate.
 - Without leaked-password protection on Free (O5), D10.5 plus the 06 §5 composition rule is the mitigation.
 
+### D11: Requests without payment
+- Built as `supabase/migrations/20261210100300_booking_expiry.sql`; `accept_job` step 6b is in `20261210100400_provider_model.sql`. The flag stays off until phase 5, including W4-2, is signed off; flipping it earlier brings the "Expired" bug back.
+- The cap bounds how many requests a user holds open, not how fast they create and cancel them (no Blobs limit sits in front of `create_booking`). A database counter, if Argus wants one, is a later migration.
+
+### D12: Provider model
+- The lead covers "Any available pro" and requests pending more than 12 hours with the ADR 0003 §6.2 query, daily, until push or a later ADR changes it.
+- Twelve `security definer` functions to review against 06 §13; the named `anon` list does not grow.
+- Phase 5 charges never name a pro: a PaymentIntent has no `transfer_data`, `on_behalf_of` or `application_fee_amount`, and the pro is paid by a transfer after capture (ADR 0003 §8).
+
+### D13: Agent Console
+- Linus builds the 150-cent daily counter and the token backstop in the `budgets` Blobs store, checked before each Claude call (06 K4); `429 token_budget_exhausted` when either is reached.
+- Linus and `agent-builder` add `docs/06-security.md` to the console deny list, with a path test (06 PP8).
+- The TOTP freshness check stays a known residual risk: a stolen `aal2` session can approve until the console cookie's 8-hour absolute limit (D8). Revisit before more than one `super_admin` exists or if the audit log shows an unexpected approval.
+
 ## Open items for the project lead
 
 These are proposals, not decisions. Agents must not build them as if decided.

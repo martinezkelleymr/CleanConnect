@@ -274,13 +274,67 @@ export function toolResultsMessage(results: Array<{ id: string; content: string;
 // ---------------------------------------------------------------- streaming chat (SSE to the browser)
 
 export interface StreamHooks {
-  /** After a finished response: add usage to the budget counters (budget.ts recordUsage). */
-  onUsage?: (usage: BetaMessage['usage'], servedModel: string) => Promise<void> | void;
+  /**
+   * CL-4: called once on EVERY outcome (done, refusal, error, timeout, client abort) with the usage seen in
+   * message_start and message_delta. When the stream stopped before the output count was known, output_tokens is
+   * max_tokens (the worst case). servedModel is null when no message started.
+   */
+  onUsage?: (usage: StreamUsage, servedModel: string | null) => Promise<void> | void;
   /** After a budget error: set the monthly flag and audit once (budget.ts blockUntilNextMonth). */
   onBudgetError?: () => Promise<void> | void;
   /** Any other failure, with our code only (for the audit log). */
   onError?: (code: AgentErrorCode) => Promise<void> | void;
   deadlineMs?: number;
+  /** For the worst-case charge when a request is aborted before any message started (budget.ts estimateInputTokens). */
+  estimatedInputTokens?: number;
+}
+
+export interface StreamUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+}
+
+/** Tracks usage from stream events (message_start carries input, message_delta the running output count). */
+export class UsageMeter {
+  started = false;
+  outputKnown = false;
+  model: string | null = null;
+  usage: StreamUsage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  constructor(private readonly maxTokens: number, private readonly estimatedInput: number) {}
+  see(event: { type: string; message?: { model?: string; usage?: Partial<StreamUsage> | null }; usage?: Partial<StreamUsage> | null }): void {
+    const n = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0);
+    if (event.type === 'message_start' && event.message) {
+      this.started = true;
+      this.model = typeof event.message.model === 'string' ? event.message.model : null;
+      const u = event.message.usage ?? {};
+      this.usage = { input_tokens: n(u.input_tokens), output_tokens: n(u.output_tokens),
+        cache_creation_input_tokens: n(u.cache_creation_input_tokens), cache_read_input_tokens: n(u.cache_read_input_tokens) };
+    } else if (event.type === 'message_delta' && event.usage) {
+      if (typeof event.usage.output_tokens === 'number') { this.usage.output_tokens = n(event.usage.output_tokens); this.outputKnown = true; }
+      if (typeof event.usage.input_tokens === 'number') this.usage.input_tokens = n(event.usage.input_tokens);
+    }
+  }
+  /** Final usage from finalMessage() when the stream completed. */
+  complete(u: Partial<StreamUsage> | null | undefined, model: string | null): void {
+    const n = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0);
+    if (u) this.usage = { input_tokens: n(u.input_tokens), output_tokens: n(u.output_tokens),
+      cache_creation_input_tokens: n(u.cache_creation_input_tokens), cache_read_input_tokens: n(u.cache_read_input_tokens) };
+    this.outputKnown = true;
+    this.started = true;
+    if (model) this.model = model;
+  }
+  /**
+   * What to charge. Known usage as is. If output is unknown (an abort or an error mid-stream), max_tokens; if the
+   * request was sent but no message started and `aborted` is set, the estimated input plus max_tokens.
+   */
+  charge(aborted: boolean): StreamUsage | null {
+    if (this.outputKnown) return this.usage;
+    if (this.started) return { ...this.usage, output_tokens: Math.max(this.usage.output_tokens, this.maxTokens) };
+    if (aborted) return { input_tokens: this.estimatedInput, output_tokens: this.maxTokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    return null; // refused before any message started (for example a 400 or 429): nothing billed
+  }
 }
 
 const sse = (obj: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(obj)}\n\n`);
@@ -291,19 +345,26 @@ const sse = (obj: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(o
  * error text. Hooks run before the stream closes; a hook failure does not change what the browser sees.
  */
 export function streamChat(client: ClaudeClient, params: BetaMessageStreamParams, hooks: StreamHooks = {}): ReadableStream<Uint8Array> {
+  let cancelled = false;
+  let streamRef: { abort(): void } | null = null;
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       let timedOut = false;
+      let failed = false;
+      const meter = new UsageMeter(params.max_tokens, hooks.estimatedInputTokens ?? 0);
       const stream = client.beta.messages.stream(params);
+      streamRef = stream;
       const timer = setTimeout(() => { timedOut = true; stream.abort(); }, hooks.deadlineMs ?? CHAT_DEADLINE_MS);
       try {
         for await (const event of stream) {
+          meter.see(event as Parameters<UsageMeter['see']>[0]);
           if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') controller.enqueue(sse({ text: event.delta.text }));
         }
         const final = await stream.finalMessage();
-        try { await hooks.onUsage?.(final.usage, final.model); } catch { /* counters must not break the reply */ }
+        meter.complete(final.usage as Partial<StreamUsage>, final.model);
         controller.enqueue(sse({ done: true, stop_reason: final.stop_reason }));
       } catch (err) {
+        failed = true;
         const code: AgentErrorCode = timedOut ? 'agent_timeout' : agentErrorCode(err);
         try {
           if (code === 'budget_reached') await hooks.onBudgetError?.();
@@ -312,8 +373,16 @@ export function streamChat(client: ClaudeClient, params: BetaMessageStreamParams
         controller.enqueue(sse({ error: code }));
       } finally {
         clearTimeout(timer);
-        controller.close();
+        // CL-4: usage is counted on every outcome, before the stream closes.
+        const usage = meter.charge(failed && (timedOut || cancelled || meter.started));
+        if (usage) { try { await hooks.onUsage?.(usage, meter.model); } catch { /* counters must not break the reply */ } }
+        try { controller.close(); } catch { /* the browser went away */ }
       }
+    },
+    cancel() {
+      // The browser disconnected (Stop): abort upstream; the finally above still records the usage.
+      cancelled = true;
+      streamRef?.abort();
     },
   });
 }

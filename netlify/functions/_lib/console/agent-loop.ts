@@ -13,7 +13,8 @@
 import type { BetaContentBlockParam, BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { AgentRegistry } from './agents';
 import type { AuditWriter } from './audit';
-import { blockUntilNextMonth, checkBudget, readBudgetConfig, recordUsage } from './budget';
+import { blockUntilNextMonth, checkBudget, estimateInputTokens, readBudgetConfig, recordUsageSafe, worstCase } from './budget';
+import { UsageMeter } from './claude';
 import type { ClaudeClient } from './claude';
 import { agentErrorCode, buildParams, extractToolUses, isBudgetError, toolResultsMessage, validateProposeChange, wrapFileContent } from './claude';
 import type { BlobStore } from './common';
@@ -71,13 +72,27 @@ export async function runJob(d: LoopDeps, job: JobRecord): Promise<Outcome> {
     for (let step = 1; step <= MAX_STEPS; step++) {
       const left = JOB_DEADLINE_MS - (d.now() - started);
       if (left <= 30_000) break; // paused with a checkpoint
-      await checkBudget(d.budgets, budgetConfig, d.now());
       const params = buildParams({ registry: d.registry, agent, messages, mode: 'job' });
+      const estimatedInput = estimateInputTokens(params);
+      // Argus ruling 3: today's spend plus this call's worst case must stay inside the daily limit.
+      await checkBudget(d.budgets, budgetConfig, d.now(), worstCase(params.max_tokens, estimatedInput));
+      // CL-4: one call at a time; usage is read from the stream events and recorded on every outcome.
+      const meter = new UsageMeter(params.max_tokens, estimatedInput);
       const stream = d.client.beta.messages.stream(params);
-      const timer = setTimeout(() => stream.abort(), left - 15_000);
+      let aborted = false;
+      const timer = setTimeout(() => { aborted = true; stream.abort(); }, left - 15_000);
       let final;
-      try { final = await stream.finalMessage(); } finally { clearTimeout(timer); }
-      try { await recordUsage(d.budgets, final.usage, agent.modelId, final.model, d.now()); } catch { /* counters must not stop the job */ }
+      let failed = true;
+      try {
+        stream.on('streamEvent', (ev: unknown) => meter.see(ev as Parameters<UsageMeter['see']>[0]));
+        final = await stream.finalMessage();
+        meter.complete(final.usage as never, final.model);
+        failed = false;
+      } finally {
+        clearTimeout(timer);
+        const charged = meter.charge(failed && (aborted || meter.started));
+        if (charged) await recordUsageSafe(d.budgets, charged, agent.modelId, meter.model, d.now(), d.audit);
+      }
       await updateJob(d.jobs, job.id, d.now(), null, { steps: step });
 
       if (final.stop_reason === 'refusal') { outcome = { status: 'error', code: 'refusal' }; break; }
