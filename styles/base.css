@@ -1,6 +1,8 @@
 /* Base: reset + plain elements, so unclassed markup looks right. */
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--cc-header-h) + 1rem); }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* The header is sticky only here, so only here does it cover anchors and focus. Piper keeps --cc-header-h in sync with a ResizeObserver. */
+@media (min-width: 48rem) and (min-height: 40rem) { html { scroll-padding-top: calc(var(--cc-header-h) + 1rem); } }
 body {
   margin: 0;
   min-height: 100vh; min-height: 100dvh;

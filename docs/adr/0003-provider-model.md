@@ -536,7 +536,7 @@ New states that need EN/ES copy (Wren): "Choose a pro" / "Any available pro"; "W
 ## 11. Tests
 
 ### 11.1 pgTAP: new file `supabase/tests/database/09_provider_model.test.sql`
-(Files 07 and 08 are Penny's.) Fixtures: a customer C with a property in a seeded zip; strangers S and S2; pros P1 (active, passed, offers `standard`, serves the zip, Monday 08:00 to 18:00), P2 (same but inactive and pending), P3 (wrong zip), P4 (no `standard`), P5 (paused), P6 (active pro who owns the property's twin), a role-`user` U. Use a fixed clock where windows matter (`set local` a test `now()` via fixture times relative to `now()`).
+(Files 07 and 08 are Penny's.) Fixtures: a customer C with a property in a seeded zip; strangers S and S2; pros P1 and P1b (both active, passed, offer `standard`, serve the zip, Monday 08:00 to 18:00), P2 (same but inactive and pending), P3 (wrong zip), P4 (no `standard`), P5 (paused), P6 (active pro who owns the property's twin), a role-`user` U. Use a fixed clock where windows matter (`set local` a test `now()` via fixture times relative to `now()`).
 
 **Tables and grants**
 1. `anon` selects each public `pros` column. `hourly_floor_cents`, `accepting_jobs`, `background_check_status`, `payout_status`, `stripe_account_id`, `created_at` → `42501`. `select *` → `42501`. An inactive pro gives 0 rows (U1).
@@ -556,7 +556,7 @@ New states that need EN/ES copy (Wren): "Choose a pro" / "Any available pro"; "W
 13. Payout rule: flag off → P1 eligible with `payout_status = 'pending'`; flag on → `payout`; a missing flag row → `payout` (missing = on).
 14. DST: a window 09:00 to 17:00 on the Monday after the November change and after the March change. A 09:00 local job is eligible on both dates, and an 08:00 job is not.
 15. `pro_block_reason` is executable by neither `anon` nor `authenticated` → `42501`.
-16. `list_available_pros`: C gets P1 only, with exactly the seven columns. A stranger's property → `not_found`. `anon` → `42501`. A 10:07 start, a past time, or more than one year ahead → `invalid_input`. An inactive service or an add-on code → `invalid_input`. No pro is returned for an unserved zip.
+16. `list_available_pros`: C gets P1 and P1b only (none of P2 to P6), with exactly the seven columns. After P1 is assigned to an overlapping booking, only P1b. A stranger's property → `not_found`. `anon` → `42501`. A 10:07 start, a past time, or more than one year ahead → `invalid_input`. An inactive service or an add-on code → `invalid_input`. No pro is returned for an unserved zip.
 
 **Assignment**
 17. `assign_pro`: C assigns P1 → `assigned`, `pro_assigned_at` set, one `assign_pro` event; the same call again → `assigned`, no new event.

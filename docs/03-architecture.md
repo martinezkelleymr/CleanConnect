@@ -648,74 +648,41 @@ sequenceDiagram
 
 Owner of the code: `supabase-auth-engineer` (Vera) for `_lib/guard.ts`, `agent-console-engineer` (Linus) for the console additions. Shape (from 06 §11.2):
 
-The reference implementation of these checks, with tests, is `knowledge/supabase-auth-engineer/examples/02-function-guard.mjs` (`isAuthenticatedUser`, `requireSuperAdmin`). The TypeScript version must make **every** check below in code. None of them may be left as a comment.
+**Source of truth: the code and its tests, not a sketch here.** The guard is `netlify/functions/_lib/guard.ts`. Its tests are `tests/unit/guard.test.ts`, plus `tests/unit/guard-real-lib.test.ts`, which runs against the real supabase-js. The earlier reference is `knowledge/supabase-auth-engineer/examples/02-function-guard.mjs`. If this section and `guard.ts` disagree, `guard.ts` and its tests win, and this section gets corrected.
 
-```ts
-// netlify/functions/_lib/guard.ts — shape; Vera owns the real file
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-type Verify = "claims" | "user";
+What the code does, in short:
 
-export async function requireUser(req: Request, verify: Verify): Promise<Caller> {
-  const { url, key } = readConfig();   // throws if a secret/service-role key is set (D6); url without a trailing "/"
-  const token = bearer(req);                               // only from Authorization: Bearer
-  if (!token) throw http(401, "no_token");
-  const sb = createClient(url, key, {                      // NEW client per request
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-  });
+- **`requireUser(req, { mode })`** is async; `mode` is `"claims"` or `"user"`. It returns a typed result `{ ok, status, code }` and never throws a `Response`; `_lib/http.ts` wraps the result. In order:
+  1. `readConfig()` refuses to run if a secret or service-role key is present, by name or by value (D6): `500 internal`.
+  2. The token is read only from `Authorization: Bearer` and is size- and shape-checked: `401 no_token` or `invalid_token`.
+  3. The token's own header must be `ES256` with a plausible `kid` before supabase-js sees it, so a forged token never causes an Auth call.
+  4. A **new client is built per request**, and `getClaims()` checks the signature and expiry against the JWKS.
+  5. Identity checks: `aud`, `iss` (this project), `role` `authenticated`, a UUID `sub`, `is_anonymous !== true`, and `exp`.
+  6. Mode `"user"` also calls `getUser()` and requires the same id.
 
-  // 1. Signature and expiry. getClaims verifies locally against the JWKS (ES256).
-  const { data: cd, error: ce } = await sb.auth.getClaims(token);
-  if (isNetworkError(ce)) throw http(503, "auth_unavailable");          // JWKS fetch failed: fail closed
-  if (ce || !cd?.claims) throw http(401, "invalid_token");
-  const c = cd.claims;
+  An Auth or JWKS error that is not a clear refusal (network, 5xx, 408, 429) is `503 auth_unavailable`. `requireUser` does **not** read the role.
+- **`requireRole(ctx, role | roles)`** is async. It reads the role **fresh from `public.profiles` under RLS** as the caller. Any query error is `503 auth_unavailable`. No row, or a role that is not allowed, is `403 forbidden`. The role check comes first, so non-admins never learn about MFA. **For a `super_admin` (D10.3)** it then requires all three of the following, else `403 mfa_required`:
+  - the token's `aal` is exactly `aal2`;
+  - `amr` has an entry with `method: "totp"`;
+  - the user has a **verified TOTP factor**.
 
-  // 2. Identity checks, all required, for both modes.
-  if (c.aud !== "authenticated") throw http(401, "invalid_token");      // not an array, not another audience
-  if (c.iss !== `${url}/auth/v1`) throw http(401, "invalid_token");     // token from THIS project only (url has no trailing /)
-  if (c.role !== "authenticated") throw http(401, "invalid_token");     // not anon, not any other role
-  if (typeof c.sub !== "string" || !UUID.test(c.sub)) throw http(401, "invalid_token");
-  if (c.is_anonymous === true) throw http(401, "invalid_token");        // anonymous sign-ins are off; refuse anyway
-
-  // 3. super_admin routes: also ask Auth, which catches signed-out, deleted and banned users.
-  if (verify === "user") {
-    const { data: ud, error: ue } = await sb.auth.getUser(token);
-    if (isNetworkError(ue) || (ue && ue.status >= 500)) throw http(503, "auth_unavailable");
-    if (ue || !ud?.user) throw http(401, "invalid_token");
-    const u = ud.user;
-    if (u.id.toLowerCase() !== c.sub.toLowerCase() || u.aud !== "authenticated" || u.is_anonymous === true)
-      throw http(401, "invalid_token");
-  }
-
-  // 4. Role, read fresh under RLS as the caller. A failed query is NOT "no role".
-  const { data: rows, error: pe } = await sb.from("profiles").select("role").eq("id", c.sub);
-  if (pe || !Array.isArray(rows) || rows.length > 1) throw http(503, "auth_unavailable");
-  if (rows.length === 0) throw http(403, "forbidden");                  // no profile row: fail closed
-  if (typeof rows[0].role !== "string") throw http(503, "auth_unavailable");
-  const aal = c.aal === "aal2" ? "aal2" : "aal1";                       // anything else counts as aal1
-  return { sb, userId: c.sub, role: rows[0].role, aal };
-}
-
-export function requireRole(caller: Caller, role: "super_admin" | "pro"): void {
-  if (caller.role !== role) throw http(403, "forbidden");               // role first: non-admins never learn about MFA
-  if (role === "super_admin" && caller.aal !== "aal2")                  // D10.3: TOTP verified in this session
-    throw http(403, "mfa_required");
-}
-```
+  The factor list comes from Auth. If the context came from `"claims"` mode, `requireRole` makes **its own `getUser()` call** for the super_admin. A super_admin token with no `session_id` is `401 invalid_token`, because the console cookie is bound to the session.
+- **`guard(req, { role, mode? })`** runs both functions. A route whose roles include `super_admin` is always forced to mode `"user"`.
 
 Status mapping, as a checklist for the tests:
 - Missing token: `401 no_token`.
 - Bad signature, expired, wrong `aud`, `iss`, `role`, a `sub` that is not a UUID, `is_anonymous: true`, revoked session (on `getUser` routes): `401 invalid_token`.
 - Auth or JWKS unreachable, Auth 5xx, or **any error from the profile query**: `503 auth_unavailable`.
 - No profile row, or the wrong role: `403 forbidden`.
-- `super_admin` with a session at `aal1` (no TOTP challenge passed, or no verified factor): `403 mfa_required` (D10.3). The `aal` claim comes from the token verified in step 1; on super_admin routes `getUser()` has also confirmed the session still exists.
+- A forbidden key in the environment, or missing config: `500 internal`. Only the variable name is logged, never a value.
+- A `super_admin` whose token is not `aal2`, or has no `totp` entry in `amr`, or whose user has no verified TOTP factor: `403 mfa_required` (D10.3). `aal` and `amr` come from the token verified by `getClaims()`. The factor list comes from `getUser()`, called by `requireUser` in mode `"user"` or else by `requireRole` itself, and that call also confirms the session still exists.
 
 **Order in every handler** (the same order everywhere, so reviews are mechanical):
 
 1. **Kill switch** (console routes only): Blobs `console-flags.enabled` and `CONSOLE_ENABLED`; off → `503 disabled`. No other work is done.
-2. **Auth:** `requireUser(req, "claims")` for ordinary routes; `requireUser(req, "user")` for every super_admin route (Agents data, chat, jobs, proposals, Approve, console login). Both modes check the claims above. `"user"` also calls `getUser()`, which asks Supabase Auth, so it catches signed-out, deleted and banned users that a still-valid JWT would hide for up to an hour. Treat `GET /auth/v1/user` as **rate limited until verified** (06 §9.1): call it only on super_admin routes, once per request, never in a loop.
-3. **Role:** `requireRole(caller, "super_admin")` where needed. The role comes from `public.profiles`, read **on this request** with the caller's own client. Never from `user_metadata`, a JWT claim, the request body or a cache.
-   - **MFA (D10.3):** for `super_admin`, `requireRole` then requires the token's `aal` claim to be `aal2`; otherwise `403 mfa_required`. This covers every super_admin route, including console `login`. A lost authenticator is reset by the lead in SQL with the break-glass path: **demote first** (role back to `user`), then remove the factors, delete the user's sessions, open enrollment, enroll two authenticators, check, re-grant `super_admin` with the factor-checked SQL, and lock enrollment again (06 §16 item 4b); deleting the sessions means no `aal2` token outlives it.
+2. **Auth:** `requireUser(req, { mode: "claims" })` for ordinary routes; `requireUser(req, { mode: "user" })` for every super_admin route (Agents data, chat, jobs, proposals, Approve, console login). Both modes check the claims above. `"user"` also calls `getUser()`, which asks Supabase Auth, so it catches signed-out, deleted and banned users that a still-valid JWT would hide for up to an hour. Treat `GET /auth/v1/user` as **rate limited until verified** (06 §9.1): call it only on super_admin routes, once per request, never in a loop.
+3. **Role:** `await requireRole(ctx, "super_admin")`, or the `guard()` wrapper, where needed. The role comes from `public.profiles`, read **on this request** with the caller's own client. Never from `user_metadata`, a JWT claim, the request body or a cache.
+   - **MFA (D10.3):** for `super_admin`, `requireRole` then requires `aal2`, a `totp` entry in `amr`, and a verified TOTP factor on the user (from `getUser()`). Otherwise `403 mfa_required`. This covers every super_admin route, including console `login`. A lost authenticator is reset by the lead in SQL with the break-glass path: **demote first** (role back to `user`), then remove the factors, delete the user's sessions, open enrollment, enroll two authenticators, check, re-grant `super_admin` with the factor-checked SQL, and lock enrollment again (06 §16 item 4b); deleting the sessions means no `aal2` token outlives it.
    - Console routes then verify the `__Host-cc_console` cookie: signature, `exp`, idle time, `sid` not revoked, and **`cookie.sub === caller.userId`**; then CSRF on POST. Missing or expired cookie → `401 console_session_required`; CSRF failure → `403 csrf_failed`.
 4. **Rate limit:** Blobs counters keyed by the **verified** user id (the Netlify rules already limit by IP before the function runs).
 5. **Validation:** schema-check the body. Unauthenticated callers never see validation errors.
