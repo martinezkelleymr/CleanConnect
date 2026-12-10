@@ -39,7 +39,7 @@ function syncScrollable(region: HTMLElement): void {
 export interface DiffViewer { root: HTMLElement; destroy(): void }
 
 export function renderDiff(files: ProposalView['files']): DiffViewer {
-  const root = el('section', { class: 'diff', 'aria-label': tx('console.proposal.diff.region', 'Changes') });
+  const root = el('section', { class: 'diff', 'aria-label': t('console.proposal.diff.region') });
   const regions: HTMLElement[] = [];
   files.forEach((f, i) => {
     const st = STATUS[f.action] ?? STATUS.update;
@@ -53,7 +53,7 @@ export function renderDiff(files: ProposalView['files']): DiffViewer {
       for (const line of h.lines) body.append(lineRow(line));
     }
     if (f.diff.truncated) {
-      body.append(el('tr', { class: 'diff__hunk' }, el('td', { colspan: 4 }, tx('console.proposal.diff.truncated', 'This diff is too long to show in full.'))));
+      body.append(el('tr', { class: 'diff__hunk' }, el('td', { colspan: 4 }, t('console.proposal.diff.truncated'))));
     }
     const region = el('div', { class: 'diff__scroll', role: 'region', 'aria-label': t('console.proposal.diff.label', { path: f.path }) },
       el('table', { class: 'diff__table', role: 'presentation' }, body));

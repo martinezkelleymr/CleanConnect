@@ -39,7 +39,7 @@ Purpose: let anyone reach the main areas from anywhere, and show who is signed i
 
 Order, left to right on desktop (about 48rem and wider; 64rem and wider in Spanish):
 
-1. Logo link (`nav.home`) to `/`.
+1. Logo link to `/`. Its accessible name is its visible text (`common.appName`, "CleanConnect"), with the "C" mark `aria-hidden`. No `aria-label` on the shared header (it passes label-in-name by construction, and a hidden label could drift from the visible word). `nav.home` ("CleanConnect home") stays only where Piper already uses it as an `aria-label` that starts with the visible word: the console header.
 2. **Find pros** `/pros/` (`nav.pros`)
 3. **Services** `/services/` (`nav.services`)
 4. **How it works** `/how-it-works/` (`nav.howItWorks`)
@@ -87,7 +87,7 @@ Same on every page, same place (WCAG 3.2.6 Consistent Help).
 
 - Tagline: existing `home.footer.tagline`.
 - Area line: `footer.areas`.
-- A nav `aria-label="footer.nav.label"` with heading `footer.explore.title` and the header's four links plus **Guide** (Find pros, Services, How it works, Resources, Guide). **No Agents link in the footer.**
+- Two `<nav>` landmarks, each named by its visible heading with `aria-labelledby` (what Piper built; it is the better choice because the name is exactly what sighted people read, and the two names differ). **Explore** (`footer.explore.title`): Find pros, Services, How it works, Resources, Guide. **This project** (`res.group.project.title`, reused): the GitHub and MCP links, as on `/resources/`. **No Agents link in the footer.** The headings are `<p class="footer-col__title">`, not `h*`, so they do not enter the page outline. `footer.nav.label` is removed (dead).
 - Help block: heading `footer.help.title`, then the existing `home.footer.support` line (the support address is identical in both languages and is a `mailto:` link).
 - Copyright: existing `home.footer.copyright`.
 
@@ -99,7 +99,7 @@ Existing `home.footer.*` keys are reused, so the home page and every other page 
 - Order in the DOM matches the visual order. Target size 44x44 for the menu button and the phone rows; at least 24x24 everywhere (2.5.8).
 - The sticky header must not hide a focused element: `scroll-padding-top` equals the header height (2.4.11).
 - Contrast 4.5:1 for link text, including over glass. With `prefers-reduced-transparency` the header is solid.
-- The logo link has an accessible name (`nav.home`), not just an image.
+- The logo link has an accessible name: the visible text "CleanConnect" (the mark is `aria-hidden`). Axe `label-in-name` passes because there is no `aria-label` that could differ from it.
 - The language toggle changes `<html lang>`; the nav labels and the breakpoint switch with it. Inside the phone panel the toggle is a normal 44 px row, reachable by keyboard in reading order.
 - Spanish labels are longer ("Buscar profesionales", "Cómo funciona", "Iniciar sesión"). That is why the Menu button replaces the bar under 64rem in Spanish and under 48rem in English. Design for the longest label, not the English one. At 320 px nothing scrolls sideways (1.4.10).
 
@@ -140,6 +140,10 @@ Purpose: a plain list of the documentation behind the product. No primary action
 | | `supabaseRls` | https://supabase.com/docs/guides/database/postgres/row-level-security |
 | AI and code | `claudeApi` | https://docs.anthropic.com/en/api/ (redirects to https://platform.claude.com/docs; use the platform URL if the redirect is dropped) |
 | | `githubGitData` | https://docs.github.com/en/rest/git (blobs, trees, commits and refs pages sit under it) |
+| Build and test (`res.group.build.title`) | `vite` | https://vite.dev/guide/ |
+| | `vitest` | https://vitest.dev/guide/ |
+| | `playwright` | https://playwright.dev/docs/intro |
+| | `mdnPwa` | https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps |
 | Payments | `stripeConnect` | https://docs.stripe.com/connect |
 | Design and accessibility | `appleHig` | https://developer.apple.com/design/human-interface-guidelines/ |
 | | `wcag` | https://www.w3.org/TR/WCAG22/ |
@@ -212,7 +216,7 @@ Rules (shown as `guide.step3.lowercase`): **lowercase, exactly as shown, no trai
 `guide.step4.body` and `guide.step4.redirect`. Link to the Supabase Google guide (https://supabase.com/docs/guides/auth/social-sign-in/auth-google). Vera owns the exact click path.
 
 ### 5.5 Steps 5 to 7
-- **Step 5**: sign up at `/auth/signup/` and confirm the email; open `/auth/mfa/enroll/`; scan the QR code; enter the 6-digit code; add a **second** authenticator on another device (`guide.step5.backup`). The order matters (`docs/06-security.md` section 4a): the factor must exist **before** the role is granted, while the account is still a normal user.
+- **Step 5**: sign up at `/auth/signup/` and confirm the email; open `/auth/mfa/enroll/`; scan the QR code; enter the 6-digit code; add a **second** authenticator on another device (`guide.step5.backup`). The two links under the text are buttons that name the action and the place, not the destination page's heading: **Open the sign-up page** (`guide.step5.signup.action`, to `/auth/signup/`) and **Open authenticator setup** (`guide.step5.enroll.action`, to `/auth/mfa/enroll/`). They replace Piper's reuse of `auth.signup.title` and `auth.mfa.enroll.title`: those are page headings ("Create your account", "Set up your authenticator"), and a button in a guide should say it opens another page, like `guide.step7.open`. Both open in the same tab. The order matters (`docs/06-security.md` section 4a): the factor must exist **before** the role is granted, while the account is still a normal user.
 - **Step 6**: the SQL, in a copyable block. Replace `YOUR-USER-ID` with the id from Authentication, then Users:
 ```sql
 update public.profiles set role = 'super_admin'
@@ -318,6 +322,8 @@ The pro availability screen (hours a pro is free) is not specified here; this ch
 ## 8. Agent Console states (`/console/`)
 
 The page shell is generic until the server answers. **Before the access check the document title is just "CleanConnect" and the page shows nothing about agents** (same rule as `docs/specs/auth-flow.md` section 8). Only after a successful session call does the title become `console.meta.title` and the `h1` `console.title`.
+
+**Where the console's strings live.** The console may not import `src/i18n/*.json` (Argus). **`src/console/strings.*` is the console's source of truth** for every `console.*` key; Linus copies the keys into that console-local catalog. Until that lands the `console.*` keys also stay in `src/i18n/en.json` and `es.json` (same text, same placeholders). After it lands, any copy change to a `console.*` string is made in the console catalog first, and the main catalog copies are removed in a later round so the two cannot drift. Console-wide strings the console shares with other pages (`common.*`, `auth.console.*`, `nav.agents`) are copied the same way: the console catalog must be self-contained.
 
 ### 8.1 Gate order and the screen for each result
 
@@ -487,10 +493,10 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | Prefix | New keys (each in EN and ES) |
 |---|---|
 | `nav.` | 12 |
-| `footer.` | 4 |
+| `footer.` | 3 |
 | `how.` | 27 |
-| `res.` | 40 |
-| `guide.` | 49 |
+| `res.` | 49 |
+| `guide.` | 51 |
 | `offline.` | 6 |
 | `install.` | 16 |
 | `console.` | 83 |
@@ -498,9 +504,9 @@ Prefixes added in this change: `nav.`, `footer.`, `how.`, `res.`, `guide.`, `off
 | `svc.` | 9 |
 | `avail.` | 5 |
 | `pwa.` | 2 |
-| **Total** | **258** |
+| **Total** | **267** |
 
-First draft total was 247. Wave 2 fix round: +12 keys, -1 (`guide.env.budgets` replaced by `guide.env.budget`), so +11 net. Existing keys reused, not duplicated: `nav.book`, `nav.bookings` and the rest listed above. Text changed in 12 existing keys (EN) and 14 (ES; ES also changes `console.chat.title` and `guide.meta.description`): the two counters, `console.proposal.warning.title`, `console.error.commit`, `console.error.stale.body`, and seven `guide.env.*` descriptions.
+Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `guide.step5.*.action`), -1 (`footer.nav.label`, dead), so 267. First draft total was 247. Wave 2 fix round: +12 keys, -1 (`guide.env.budgets` replaced by `guide.env.budget`), so +11 net. Existing keys reused, not duplicated: `nav.book`, `nav.bookings` and the rest listed above. Text changed in 12 existing keys (EN) and 14 (ES; ES also changes `console.chat.title` and `guide.meta.description`): the two counters, `console.proposal.warning.title`, `console.error.commit`, `console.error.stale.body`, and seven `guide.env.*` descriptions.
 
 ### String table (EN / ES)
 
@@ -521,7 +527,6 @@ First draft total was 247. Wave 2 fix round: +12 keys, -1 (`guide.env.budgets` r
 | `footer.areas` | Serving Miami-Dade, Broward and Palm Beach. | Atendemos Miami-Dade, Broward y Palm Beach. |
 | `footer.explore.title` | Explore | Explorar |
 | `footer.help.title` | Help | Ayuda |
-| `footer.nav.label` | Footer navigation | Navegación del pie de página |
 | `how.meta.title` | How CleanConnect works | Cómo funciona CleanConnect |
 | `how.meta.description` | See how booking a cleaning works, and how cleaning pros get jobs, on CleanConnect in Miami-Dade, Broward and Palm Beach. | Vea cómo se reserva una limpieza y cómo los profesionales de limpieza consiguen trabajos en CleanConnect, en Miami-Dade, Broward y Palm Beach. |
 | `how.title` | How CleanConnect works | Cómo funciona CleanConnect |
@@ -559,6 +564,15 @@ First draft total was 247. Wave 2 fix round: +12 keys, -1 (`guide.env.budgets` r
 | `res.group.payments.title` | Payments | Pagos |
 | `res.group.design.title` | Design and accessibility | Diseño y accesibilidad |
 | `res.group.project.title` | This project | Este proyecto |
+| `res.group.build.title` | Build and test | Compilación y pruebas |
+| `res.link.vite.label` | Vite | Vite |
+| `res.link.vite.desc` | The build tool that bundles the site. | La herramienta que empaqueta el sitio. |
+| `res.link.vitest.label` | Vitest | Vitest |
+| `res.link.vitest.desc` | Fast unit tests for our code. | Pruebas unitarias rápidas para nuestro código. |
+| `res.link.playwright.label` | Playwright | Playwright |
+| `res.link.playwright.desc` | Browser tests on phone and desktop sizes. | Pruebas en el navegador con pantallas de teléfono y de computadora. |
+| `res.link.mdnPwa.label` | MDN: Progressive web apps | MDN: Aplicaciones web progresivas |
+| `res.link.mdnPwa.desc` | Reference for manifests, service workers and installing. | Referencia sobre manifiestos, service workers e instalación. |
 | `res.link.netlifyDocs.label` | Netlify docs | Documentación de Netlify |
 | `res.link.netlifyDocs.desc` | Hosting, builds and deploys. | Alojamiento, compilaciones y despliegues. |
 | `res.link.netlifyFunctions.label` | Netlify Functions | Netlify Functions |
@@ -630,6 +644,8 @@ First draft total was 247. Wave 2 fix round: +12 keys, -1 (`guide.env.budgets` r
 | `guide.step5.title` | Create your account and set up the authenticator | Cree su cuenta y configure el autenticador |
 | `guide.step5.body` | Sign up with your email and confirm it. Then open /auth/mfa/enroll/, scan the QR code with an authenticator app and type the 6-digit code. | Cree su cuenta con su correo y confírmelo. Luego abra /auth/mfa/enroll/, escanee el código QR con una app de autenticación y escriba el código de 6 dígitos. |
 | `guide.step5.backup` | Then add a second authenticator on another device. If you lose the only one, you are locked out of the console. | Después agregue un segundo autenticador en otro dispositivo. Si pierde el único que tiene, no podrá entrar a la consola. |
+| `guide.step5.signup.action` | Open the sign-up page | Abrir la página de registro |
+| `guide.step5.enroll.action` | Open authenticator setup | Abrir la configuración del autenticador |
 | `guide.step5.order` | Do this before step 6. The role is only granted to an account that already has an authenticator. | Hágalo antes del paso 6. El rol solo se otorga a una cuenta que ya tiene un autenticador. |
 | `guide.step6.title` | Give yourself the super_admin role | Otórguese el rol super_admin |
 | `guide.step6.body` | Only you can do this, in Supabase, never in the app. Open SQL Editor, paste the statement, replace YOUR-USER-ID with your user id (Authentication, then Users), and run it. | Solo usted puede hacerlo, en Supabase, nunca en la app. Abra SQL Editor, pegue la instrucción, reemplace YOUR-USER-ID con su id de usuario (Authentication y luego Users) y ejecútela. |

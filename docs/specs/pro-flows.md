@@ -19,7 +19,7 @@
 - **An expired request can still read `requested` in the database.** With payments off, expiry happens lazily inside that customer's next `create_booking`. So `/bookings/` must **derive** the display state: `status = requested` and `scheduled_at <= now` shows as **Expired** (`bookings.status.expired`, `bookings.state.expired.body`), with no actions except "Book a cleaning". Same for the pro: a `requested` job whose time has passed shows under "Past 30 days", with no Accept.
 - **The customer cannot tell "any pro" from "a pro declined" on a fresh page load.** Both are `requested`, `pro_id` null, `pro_assigned_at` null. The decline notice (`booking.pro.declined`) is therefore shown only when the page sees the change live (Realtime or the 30-second refresh) while the booking was previously shown as "waiting for a pro". On a fresh load the neutral unassigned state shows. Question Q2 for Lloyd asks whether that is acceptable.
 - The key `booking.pro.declined` uses the singular `booking.` prefix because Marco asked for that exact name. Everything else is `bookings.*`.
-- `book.error.openLimit` (existing, says "3 requests waiting") is wrong while payments are off. Use `book.error.openLimitMax` with `{max}` instead. Learn `{max}` from `payments_enabled()` (true gives 3, false gives 10) or fall back to the number-free wording of `bookings.cap.body` if that call fails.
+- `book.error.openLimit` (existing, says "3 requests waiting") is wrong while payments are off. **Superseded by `book.error.openLimitMax`** (F15; decision: supersede, not edit). I did not change the old text to take `{max}`: `src/booking/api.ts` and `tests/unit/booking/format.test.ts` still map `open_booking_limit` to it without passing a value, so a `{max}` in it would show as the literal "{max}". Piper: map to `book.error.openLimitMax` and pass `{max}`; once nothing uses the old key, it is deleted in the next copy round. Until then, use `openLimitMax` with `{max}` instead. Learn `{max}` from `payments_enabled()` (true gives 3, false gives 10) or fall back to the number-free wording of `bookings.cap.body` if that call fails.
 - The existing `/book/` time list is every 30 minutes from 8:00 to 16:00. The pro step needs **15-minute steps** (the RPC refuses any other minute). The range is unchanged (8:00 AM to 4:00 PM latest start) until Marco says otherwise (Q4).
 - The placeholders `pros.body`, `pros.status`, `svc.body`, `svc.status`, `pros.meta.description`, `svc.meta.description` and `how.pros.notOpen` become dead once the real pages ship. I did not delete them (the placeholder pages still use them). Remove them in the same change that replaces the pages.
 
@@ -54,6 +54,8 @@ Header: the existing 4-item header keeps "Find pros" and "Services". A signed-in
 | `payment_required` | `accept_job` (payments on) | `pro.err.payment` |
 | `outside_job_window` | `start_job` | `pro.err.window` |
 | `open_booking_limit` | `create_booking` | `book.error.openLimitMax` |
+| `rate_limited` | `list_available_pros` on `/pros/` | `pros.error.rateLimited` (inline `role="alert"` in the results region; the filters keep their values; no **Try again** button, the text says to wait) |
+| `rate_limited` | `list_available_pros` on `/book/` step 2, and `assign_pro` (`/book/` and the choose-a-pro sheet) | `book.error.rateLimited`. On step 2 only **Any available pro** stays, so the customer can still send the request. After `assign_pro`, the booking exists: the message goes in the `/bookings/` flash with the card's **Choose a pro** action beside it |
 | `availability_overlap`, `availability_limit` | hours save | `avail.error.overlap`, `avail.error.limit` |
 | `not_authenticated`, 401 | anywhere | `auth.error.sessionEnded`, then the Log in screen |
 | network failure | anywhere | the page's offline string, nothing lost |
@@ -422,7 +424,7 @@ Push navigation (HIG drill-down) with a back link **All jobs** (`pro.job.back`) 
 **Job access window notes (what the pro and the customer are told).**
 - The address comes only from `get_job_access`, on open, and is kept **in memory only** (never in `localStorage`, `sessionStorage`, the service-worker cache or the URL), and is cleared on `pagehide` and when the pro leaves the detail.
 - Access notes appear **2 hours before the start until 12 hours after** [A, Marco confirms 2 h and 12 h]. Before that the page says `pro.job.notes.later`; the page uses the clock to choose, the server is the real gate.
-- `pro.job.access.privacy` is shown once under the Access heading: opening the job records that the pro looked at the address and notes. It is honest and discourages sharing.
+- `pro.job.privacy` (W4-5) is shown once under the Access heading, as plain text (not an alert, not a tooltip): the pro sees the customer's name and address only around the time of the job, and each look is recorded. It is shown in every state, including when the address is hidden or ended, so the screen above it never contradicts it. It is honest, it tells the pro why the address disappears, and it discourages sharing. It supersedes `pro.job.access.privacy` ("Opening this job records that you viewed the address and notes."), which only covered the recording; the old key stays in the catalog until Piper confirms nothing uses it (the pro area does not use it yet).
 - The customer is told the same windows in plain words on their booking (`bookings.state.accepted.privacy`).
 - Do not auto-refresh the access call on focus or on a timer (each read with notes is audited). Reload it only when the pro opens the job or taps the page's refresh by reloading.
 
@@ -460,9 +462,11 @@ Push navigation (HIG drill-down) with a back link **All jobs** (`pro.job.back`) 
 ### 8.5 Profile tab
 **Purpose:** let the pro edit what customers see. **Primary action:** **Save profile** (`pro.profile.save`). One form with `h2` `pro.profile.title`, lead `pro.profile.lead`:
 
-public name (`pro.field.publicName`, max 40, hint `pro.field.publicName.hint`, error `pro.error.publicName`), about you (`pro.field.bio`), languages (`pro.field.languages`), years (`pro.field.years`), services (`pro.field.services`), ZIP codes (`pro.field.zips`, same control as in the apply form). When the pro is not listed yet, a notice `pro.profile.notListed` sits at the top (it explains why customers do not see them yet). When listed, a link **See my public profile** (`pro.profile.view`, to `/pros/?id=<id>`).
+public name (`pro.field.publicName`, max 40, hint `pro.field.publicName.hint`, error `pro.error.publicName`; when the server refuses a reserved name such as CleanConnect, Support or Admin, `pro.error.publicNameReserved`), about you (`pro.field.bio`), languages (`pro.field.languages`), years (`pro.field.years`), services (`pro.field.services`), ZIP codes (`pro.field.zips`, same control as in the apply form). When the pro is not listed yet, a notice `pro.profile.notListed` sits at the top (it explains why customers do not see them yet). When listed, a link **See my public profile** (`pro.profile.view`, to `/pros/?id=<id>`).
 
 Save writes the pro's own `pros` row, then the `pro_services` differences (inserts and deletes). **Success:** polite status `pro.profile.saved`; focus stays on the button. **Failure:** `pro.profile.error` and, when the server rejects a ZIP, `pro.profile.error.zip`; the form keeps the values. Validation is on blur and on submit with an error summary, as in 7.1. Offline: `pro.err.offline`, values kept.
+
+**Refused public name (W4-8).** Names that could pass for the company (CleanConnect, Support, Admin and similar) are refused by the server. The page shows `pro.error.publicNameReserved` under the field in the same place and way as `pro.error.publicName`: `aria-invalid="true"`, the message linked with `aria-describedby`, an entry in the error summary, focus on the field. The text does not list the reserved words (that would help someone look for gaps) and does not say "reserved" (a pro cannot act on that). It says the name is not available and shows the fix, the same pattern as the field hint (first name and last initial). The typed value stays. No other field is cleared.
 
 ### 8.6 Accessibility and offline (pro area)
 - Tab bar pattern above; one `h1`; sections and job groups use headings; every card is an `<li>`.
@@ -538,6 +542,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `pros.none.title` | No pros are listed yet | Todavía no hay profesionales en la lista |
 | `pros.none.body` | We're adding vetted pros in your area. Get a price and we'll match you with one. | Estamos sumando profesionales verificados en su zona. Vea el precio y le asignaremos uno. |
 | `pros.error.load` | We couldn't load the pros. Try again in a moment. | No pudimos cargar los profesionales. Intente de nuevo en un momento. |
+| `pros.error.rateLimited` | Too many tries. Wait a few minutes and try again. | Demasiados intentos. Espere unos minutos e intente de nuevo. |
 | `pros.offline` | You're offline. Reconnect to browse pros. | No tiene conexión. Vuelva a conectarse para explorar profesionales. |
 | `pros.profile.meta.title` | {name}: CleanConnect | {name}: CleanConnect |
 | `pros.profile.back` | All pros | Todos los profesionales |
@@ -596,6 +601,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `book.sent.pro` | Request sent to {name}. You'll see their answer in My bookings. | Solicitud enviada a {name}. Verá su respuesta en Mis reservas. |
 | `book.sent.unavailable` | Your request is in, but {name} can't take it. Pick another pro or let us find one. | Su solicitud está enviada, pero {name} no puede tomarla. Elija a otro profesional o deje que busquemos uno. |
 | `book.sent.assignFailed` | Your request is in, but we couldn't save your pro choice. Pick a pro now or wait while we find one. | Su solicitud está enviada, pero no pudimos guardar su elección. Elija un profesional ahora o espere mientras buscamos uno. |
+| `book.error.rateLimited` | Too many tries. Wait a few minutes and try again. | Demasiados intentos. Espere unos minutos e intente de nuevo. |
 | `book.error.openLimitMax` | You've reached the limit of {max} open requests. Cancel one or wait until a cleaning is done. | Llegó al límite de {max} solicitudes abiertas. Cancele una o espere a que termine una limpieza. |
 | `book.error.zipNotServed` | We don't serve {zip} yet. Write to support@cleanconnect.com and we'll tell you when we do. | Todavía no damos servicio en {zip}. Escriba a support@cleanconnect.com y le avisaremos cuando lleguemos. |
 | `booking.pro.declined` | Your pro can't take this request. Pick another pro, or we'll keep looking. | Su profesional no puede tomar esta solicitud. Elija a otro o seguiremos buscando. |
@@ -699,6 +705,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `pro.field.publicName` | Public name | Nombre público |
 | `pro.field.publicName.hint` | First name and last initial, like Ana R. Customers see this. | Nombre y la inicial del apellido, como Ana R. Los clientes lo ven. |
 | `pro.error.publicName` | Enter a name of up to 40 characters. | Escriba un nombre de hasta 40 caracteres. |
+| `pro.error.publicNameReserved` | That name isn't available. Use your first name and last initial, like Ana R. | Ese nombre no está disponible. Use su nombre y la inicial del apellido, como Ana R. |
 | `pro.optional` | Optional | Opcional |
 | `pro.meta.title` | Pro area: CleanConnect | Área de profesional: CleanConnect |
 | `pro.title` | Your pro area | Su área de profesional |
@@ -770,6 +777,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `pro.job.access.hidden` | The address is shown after you accept. | La dirección se muestra cuando acepta. |
 | `pro.job.access.ended` | Access to this job has ended. | El acceso a este trabajo terminó. |
 | `pro.job.access.privacy` | Opening this job records that you viewed the address and notes. | Al abrir este trabajo se registra que vio la dirección y las notas. |
+| `pro.job.privacy` | You can see the customer's name and address only around the time of the job. Each time you look, we record it. | Usted puede ver el nombre y la dirección del cliente solo durante el horario del trabajo. Cada vez que los consulta, queda registrado. |
 | `pro.decline.title` | Decline this job? | ¿Rechazar este trabajo? |
 | `pro.decline.body` | It goes back to the customer, who can pick someone else. You won't be offered it again. | Vuelve al cliente, que puede elegir a otra persona. No se lo ofreceremos de nuevo. |
 | `pro.decline.confirm` | Decline job | Rechazar trabajo |
@@ -829,7 +837,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `pro.profile.notListed` | You're not listed to customers yet. We list you when your background check passes. | Todavía no está visible para los clientes. Lo publicamos cuando pase la verificación de antecedentes. |
 | `pro.profile.view` | See my public profile | Ver mi perfil público |
 
-**317 keys added.** Reused, not added: `auth.common.tryAgain`, `auth.common.cancel`, `auth.common.backOnline`, `auth.error.offline`, `auth.error.sessionEnded`, `common.loading`, `nav.book`, `nav.bookings`, `home.cta.signup`, `auth.login.submit`, `console.disabled.action`, `pros.title`, `pros.meta.title`, `svc.title`, `service.<code>`, `avail.block.*`, `avail.empty`, `avail.sameWeekdays`, the existing `bookings.*` and `book.*`.
+**317 keys added in the first pass; the 2026-12-10 copy round adds 4** (`pro.error.publicNameReserved`, `pro.job.privacy`, `pros.error.rateLimited`, `book.error.rateLimited`) and marks `book.error.openLimit` and `pro.job.access.privacy` superseded. Reused, not added: `auth.common.tryAgain`, `auth.common.cancel`, `auth.common.backOnline`, `auth.error.offline`, `auth.error.sessionEnded`, `common.loading`, `nav.book`, `nav.bookings`, `home.cta.signup`, `auth.login.submit`, `console.disabled.action`, `pros.title`, `pros.meta.title`, `svc.title`, `service.<code>`, `avail.block.*`, `avail.empty`, `avail.sameWeekdays`, the existing `bookings.*` and `book.*`.
 
 ## 12. Questions and hand-offs
 
@@ -850,7 +858,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 **For Piper:** sections 0.2 and 2 (derived Expired state, 15-minute steps, network-only `/pro/*`, no address in storage), and removing the dead placeholder keys.
 **For Linus:** map every server code that means "a connection is not set up" to the single banner in section 9.
 **For Tessa:** section 10.
-**For Argus:** the pro area never stores the address or notes; `customer_name` is shown as given; `pro.job.access.privacy` tells the pro the read is recorded.
+**For Argus:** the pro area never stores the address or notes; `customer_name` is shown as given; `pro.job.privacy` tells the pro the name and address show only in the job window and that each read is recorded.
 
 ## 13. Definition of done
 1. Fits decisions: PWA on Netlify, no new function (every call is a direct RPC or REST call with the user's token), D12 pending.

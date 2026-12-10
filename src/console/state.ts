@@ -138,10 +138,10 @@ export const isBudgetCode = (code: string) => code === 'budget_reached' || code 
 export function errorText(e: unknown, where: 'chat' | 'approve' | 'job' | 'general'): string {
   if (!(e instanceof ApiError)) return t('console.error.generic');
   switch (e.code) {
-    case 'network': return where === 'chat' ? t('console.chat.error.network') : tx('console.error.network', 'The connection dropped. Nothing was changed. Try again.');
+    case 'network': return where === 'chat' ? t('console.chat.error.network') : t('console.error.network');
     case 'rate_limited': return t('console.chat.error.rateLimited');
-    case 'agent_busy': return tx('console.chat.error.busy', 'The agent is busy right now. Wait a minute, then try again.');
-    case 'agent_timeout': return tx('console.chat.error.timeout', 'The agent took too long to answer. Try again, or start an agent job.');
+    case 'agent_busy': return t('console.chat.error.busy');
+    case 'agent_timeout': return t('console.chat.error.timeout');
     case 'approvals_exhausted': return t('console.counter.approvals.none');
     case 'deploy_budget_blocked': return t('console.counter.deploys.blocked');
     case 'github_auth': return t('console.error.githubAuth');
@@ -151,7 +151,7 @@ export function errorText(e: unknown, where: 'chat' | 'approve' | 'job' | 'gener
       return t('console.readonly.title');
     case 'budget_reached': return t('console.budget.month.title');
     case 'token_budget_exhausted': return t('console.budget.day.title');
-    case 'retry_later': return tx('console.error.retryLater', 'The console is busy. Wait a few seconds, then try again.');
+    case 'retry_later': return t('console.error.retryLater');
     default: return t('console.error.generic');
   }
 }

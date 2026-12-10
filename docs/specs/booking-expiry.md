@@ -1,16 +1,18 @@
 # Booking expiry until payments go live
 
 > Owner: payments-engineer (Penny). Date: 2026-12-10. Status: **proposal for the project lead. D11 below is pending lead approval; nothing here is decided until the lead approves it.**
-> Inputs: `supabase/migrations/20261210100200_booking_rpcs.sql`, `docs/03-architecture.md` §5.3, [ADR 0002](../adr/0002-stripe-webhook-verification.md) §8.4 and §8.7, `docs/07-build-plan.md` (N2, L-c, phase 5), `knowledge/payments-engineer/`.
+> Inputs: `supabase/migrations/20261210100200_booking_rpcs.sql`, `supabase/migrations/20261210100300_booking_expiry.sql` (the built migration), `docs/03-architecture.md` §5.3, [ADR 0002](../adr/0002-stripe-webhook-verification.md) §8.4 and §8.7, [ADR 0003](../adr/0003-provider-model.md) §8 (payments and a changing pro, W4-2) and §12.2 (F14), `docs/07-build-plan.md` (N2, L-c, phase 5), `knowledge/payments-engineer/`.
 > Verified: the migration in section 5 and the pgTAP cases in section 6 were run against a throwaway local Postgres 16 with the repo's own harness (`supabase/tests/run-local.sh`, on a copy of `supabase/`): the 222 existing assertions still pass once the two edits in 6.2 are made, plus 41 new ones (flag) and 8 more (go-live script) = **271 passing**. No live Supabase project was touched. Rowan still owns the real file, its timestamp and the real test run.
+> **Revision 2026-12-10 (Wave 4 follow-up; text only, not run):** the payments-off cap now counts `requested` plus `accepted` with a future date (as built); the false claim of a Blobs limit in front of `create_booking` is removed (Argus); the go-live pre-flight counts open work only (Lloyd F14); W4-2 (a changing pro, Argus) is a go-live precondition. The SQL in section 5 and the cases in 6 and 7 are updated to match; **the changed test cases were not run**, Rowan and Tessa run them.
 
 ## 1. Recommendation (read this first)
 
 1. **Add one switch, `payments_enabled`, off until phase 5 ships.** It lives in a table nobody can reach through the API (`private.feature_flags`). Only the lead changes it, in the Supabase SQL editor.
 2. **While it is off, an unpaid request is a request, not a checkout.** The 30-minute release does not apply. A request stays `requested` until a pro accepts, the customer cancels it, or **its date passes** (it is then released the next time that customer books). This is what stops "Expired" from appearing on real requests.
-3. **While it is off, the cap of open unpaid requests is 10, not 3.** Without the 30-minute release the cap of 3 would become a lifetime lock: a host with four properties could never book a fourth turnover until a pro accepted one. Ten is a proposal (**[A]**, Marco and the lead confirm); it still bounds rows and abuse, and the Blobs limit of 10 creations an hour stays in front of it.
-4. **While it is on (phase 5), nothing changes from 03 §5.3:** 30-minute release of unpaid holds, cap of 3, and `accept_job` requires a secured payment (L-c). All three switch together, with one statement, so go-live cannot leave a half state.
-5. **Going live is a script, not a toggle** (section 7): in one transaction it closes every unpaid request, then turns the flag on. A pre-flight query blocks it if any unpaid booking is already past `requested`.
+3. **While it is off, the cap is 10 open requests, not 3.** "Open" is `requested` plus `accepted` with a date still ahead (as built: a started job never counts, and an accepted job whose date has passed does not become a lifetime lock). Without the 30-minute release the cap of 3 would be a lifetime lock: a host with four properties could never book a fourth turnover until a pro accepted one. Ten is a proposal (**[A]**; **the lead decides the number**, Marco confirms). It is one constant, `open_cap_payments_off` in `private.booking_rules()`.
+   **The cap is the only bound.** The browser calls `create_booking` directly with the user's token (Argus), so no Netlify function and no Blobs rate limit sits in front of it (an earlier draft of this spec said a Blobs limit of 10 creations an hour did; that was wrong). The cap bounds how many rows a user holds open at one time, **not how fast** they can create and cancel them: a create-and-cancel loop is not limited by it. Accepted at launch volume; if Argus wants a rate bound it needs a counter in the database (a later migration), not a function.
+4. **While it is on (phase 5), nothing changes from 03 §5.3:** 30-minute release of unpaid holds, cap of 3 unpaid `requested` holds, and `accept_job` requires a secured payment (L-c) and, new in W4-2, re-runs the pro eligibility check including payout status (section 8, item 6). All of it switches together, with one statement, so go-live cannot leave a half state.
+5. **Going live is a script, not a toggle** (section 7): in one transaction it closes every unpaid `requested` booking, then turns the flag on. A pre-flight query blocks it if any unpaid **open work** exists (an `accepted` job still ahead or inside its start window, or a started job). Finished or lapsed unpaid jobs are history and do not block it (F14).
 6. N2 is unaffected (nothing is secured while payments are off, so `fee_applies` can never fire). The 3-cap does not disappear; it is stricter when payments are on and looser (10) when they are off.
 
 ## 2. What happens today (facts)
@@ -25,9 +27,9 @@
 |---|---|---|
 | Release of an unpaid `requested` booking | When `scheduled_at <= now()` (audit action `expire_past_request`) | When `created_at` is over 30 minutes old (audit action `expire_stale_hold`) |
 | When the release runs | Lazily, inside the caller's own `create_booking` call (own rows only) | Same |
-| Cap of open unpaid (`requested`, `payment_secured_at is null`) | **10** (`open_booking_limit`) | **3** (`open_booking_limit`) |
-| A booking with `payment_secured_at` set | Never released, never counted | Same |
-| `accept_job` | Works on an unpaid request (today's behavior) | Needs `payment_secured_at`, else `payment_required` (L-c) |
+| Cap of open bookings (`open_booking_limit`) | **10**, counting `requested` plus `accepted` with `scheduled_at > now()` (a secured one counts too) | **3**, counting unpaid `requested` (`payment_secured_at is null`) only |
+| A booking with `payment_secured_at` set | Counts toward the 10 while it is `requested` or `accepted` ahead | Never released, never counted |
+| `accept_job` | Works on an unpaid request (today's behavior) | Needs `payment_secured_at`, else `payment_required` (L-c); then `pro_block_reason(..., false)` must be null (payout status), else `pro_unavailable` (W4-2) |
 | `cancel_booking` | Free at any time on an unpaid request. `fee_applies` cannot fire (nothing is secured) | Free on an unpaid request; a secured one inside 24 h still gets `fee_applies` until the N2 charge path exists |
 | Stripe | No PaymentIntent is created | `bookings-create` creates and attaches one (ADR 0002 §8.7) |
 
@@ -44,6 +46,8 @@ The 30 minutes and the 3 stay as 03 §5.3 suggests. I confirm them for payments-
 | **E. A flag in a private table, read by the SQL functions (chosen)** | One source of truth, enforced where the limits already live, changeable only by the lead, audited, and one statement at go-live. |
 
 ## 5. The SQL (for Rowan)
+
+**The built migration `20261210100300_booking_expiry.sql` is the source of truth; the SQL below is the first draft, updated for the cap and for W4-2.** The built file keeps the numbers in `private.booking_rules()` (`open_cap_payments_off` 10, `open_cap_payments_on` 3, `hold_minutes` 30) instead of the literals shown here, and ADR 0003 §5.2 holds the current `accept_job` (B8, the date check); the draft `accept_job` below shows only the W4-2 step in context.
 
 New migration, **never an edit of `20261210100200`** (it is applied): `supabase/migrations/<timestamp after the last applied>_payments_flag.sql`. `create_booking` keeps its signature and result, so no function or page has to change together with it. `accept_job` also keeps its signature. The only new client-visible pieces are `public.payments_enabled()` and the error word `payment_required`.
 
@@ -150,8 +154,15 @@ begin
     insert into private.booking_events (booking_id, actor, action, from_status, to_status)
     select r.id, v_uid, 'expire_past_request', 'requested', 'expired' from released r;
   end if;
-  select count(*) into v_open from public.bookings b
-   where b.customer_id = v_uid and b.status = 'requested' and b.payment_secured_at is null;
+  if v_pay then
+    -- On: unpaid holds only.
+    select count(*) into v_open from public.bookings b
+     where b.customer_id = v_uid and b.status = 'requested' and b.payment_secured_at is null;
+  else
+    -- Off: waiting for a pro, or accepted and not started (a future date, so it is never a lifetime lock). Cap 10.
+    select count(*) into v_open from public.bookings b
+     where b.customer_id = v_uid and b.status in ('requested', 'accepted') and b.scheduled_at > now();
+  end if;
   if v_open >= v_cap then raise exception 'open_booking_limit'; end if;
 
   if p_scheduled_at <= now() or p_scheduled_at > now() + interval '1 year' then
@@ -172,21 +183,29 @@ begin
   return query select v_id, v_quote.price_cents, v_quote.booking_fee_cents, v_quote.total_cents;
 end $$;
 
--- accept_job (finding L-c): with payments on, only a secured booking can be accepted. With payments off, unchanged.
+-- accept_job (finding L-c, and W4-2): with payments on, only a secured booking can be accepted, and only by a pro who
+-- is still eligible (payout status included). With payments off, unchanged.
 create or replace function public.accept_job(p_booking_id uuid) returns text
 language plpgsql security definer set search_path = '' as $$
-declare v_uid uuid := auth.uid(); v_role text; v_status text; v_secured timestamptz;
+declare v_uid uuid := auth.uid(); v_role text; v_status text; v_secured timestamptz; v_b public.bookings; v_pay boolean;
 begin
   if v_uid is null then raise exception 'not_authenticated' using errcode = '28000'; end if;
   select p.role into v_role from public.profiles p where p.id = v_uid;
   if v_role is distinct from 'pro' then raise exception 'forbidden' using errcode = '42501'; end if;
-  select b.status, b.payment_secured_at into v_status, v_secured
-    from public.bookings b where b.id = p_booking_id and b.pro_id = v_uid for update;
+  select * into v_b from public.bookings b where b.id = p_booking_id and b.pro_id = v_uid for update;
   if not found then raise exception 'not_found' using errcode = 'P0002'; end if;
+  v_status := v_b.status; v_secured := v_b.payment_secured_at;
   if v_status <> 'requested' then
     raise exception 'invalid_transition' using errcode = '55000', detail = v_status || ' -> accepted';
   end if;
-  if v_secured is null and public.payments_enabled() then raise exception 'payment_required'; end if;
+  v_pay := public.payments_enabled();   -- (the built file reads the flag inline, as create_booking does)
+  if v_secured is null and v_pay then raise exception 'payment_required'; end if;
+  -- W4-2: payments on: the pro must still pass the trust rules, payout status included (assign checked it, but the
+  -- account can lose payouts between assignment and accept). false = trust rules only, so hours, overlap and a pause
+  -- do not block a pro who chose to accept. Same word as assign_pro, never the reason.
+  if v_pay and public.pro_block_reason(v_uid, v_b.property_id, v_b.service, v_b.scheduled_at, v_b.id, false) is not null then
+    raise exception 'pro_unavailable' using errcode = 'P0001';
+  end if;
   update public.bookings set status = 'accepted' where id = p_booking_id;
   insert into private.booking_events (booking_id, actor, action, from_status, to_status)
   values (p_booking_id, v_uid, 'accept_job', v_status, 'accepted');
@@ -206,7 +225,7 @@ end $$;
 
 ## 6. Tests (for Rowan; Tessa reviews)
 
-### 6.1 Who can change it, and what it changes: new file `supabase/tests/database/07_payments_flag.test.sql` (41 assertions in my draft)
+### 6.1 Who can change it, and what it changes: new file `supabase/tests/database/07_payments_flag.test.sql` (41 assertions in my draft; cases 22 to 26 are new and not yet run, and may sit in `09_provider_model.test.sql` beside `pro_block_reason` if Rowan prefers)
 
 | # | Case | Expected |
 |---|---|---|
@@ -224,13 +243,18 @@ end $$;
 | 12 | **Off:** an unpaid request whose date has passed | `expired`, one `expire_past_request` event, no `expire_stale_hold` event |
 | 13 | **Off:** a **secured** request whose date has passed | untouched |
 | 14 | **Off:** another user's past-date request when A books | untouched |
-| 15 | **Off:** A reaches 10 open unpaid requests; the 11th | 10 succeed (counting the old one), the 11th is `open_booking_limit` |
+| 15 | **Off:** A holds 10 open bookings (a mix of `requested` and `accepted` with a future date); the 11th | the 11th is `open_booking_limit`. A started job, and an `accepted` job whose date has passed, are not counted (a 10th then succeeds) |
 | 16 | **Off:** a pro accepts an unpaid request | `accepted` |
 | 17 | Flip to on as owner; flip again to the same value | one `feature_flag_changes` row, then still one |
 | 18 | **On:** `accept_job` on an unpaid request; on a secured one | `payment_required`; `accepted`; the refused one is unchanged |
 | 19 | **On:** a request under 30 minutes old when the caller books | not released |
 | 20 | **On:** a request over 30 minutes old (and one 6 days old) when the caller books | `expired`, `expire_stale_hold` events |
 | 21 | **Missing row** (trigger disabled in the test, row deleted) | `payments_enabled()` returns `true` |
+| 22 | **On (W4-2):** the assigned pro's `payout_status` is not `enabled`, the booking is secured, the pro calls `accept_job` | `pro_unavailable`, booking unchanged |
+| 23 | **On (W4-2):** the same pro with `payout_status = 'enabled'`, but paused (`accepting_jobs = false`) or outside hours | `accepted` (`p_check_schedule = false` ignores both) |
+| 24 | **On (W4-2):** the pro was deactivated after assignment (`active = false`), booking secured | `forbidden` (B8, before the booking lookup), unchanged |
+| 25 | **Off (W4-2):** the same payout-disabled pro accepts | `accepted` (the payout rule is not applied while off) |
+| 26 | **On:** order of the words for an unsecured booking and a payout-disabled pro | `payment_required` (it comes first and reveals nothing about the pro) |
 
 The payments-on cap of 3 and the 30-minute release are proved by the existing `04_booking_limits.test.sql` once it turns the flag on (6.2).
 
@@ -243,24 +267,41 @@ The payments-on cap of 3 and the 30-minute release are proved by the existing `0
 ### 6.3 Go-live script: new file `supabase/tests/database/08_payments_go_live.test.sql` (8 assertions)
 
 Runs the section 7 script as the owner and checks: the pre-flight returns 0; the two unpaid requests become `expired`; a secured request and a cancelled booking are untouched; two `go_live_expire` events; the flag is on; the flip is audited; `payments_enabled()` returns `true` for a signed-in user. **Keep the test copy of the block between `begin` and `commit` identical to section 7** (the one place the same SQL exists twice).
+F14 adds cases (not yet run): the pre-flight returns **0** with an unpaid `completed` job, an unpaid `disputed` job and an unpaid `accepted` job dated three days ago in the fixture (history); it returns **1** for an unpaid `accepted` job dated tomorrow, **1** for an unpaid `accepted` job dated two hours ago (inside the start window), and **1** for an unpaid `in_progress` job; a secured `accepted` job never counts. Unpaid `requested` rows are not counted by the pre-flight: the script closes them.
 
 ## 7. Going live (the lead, after phase 5 is signed off)
 
-**Do not run this before** every item is true: the webhook, `attach_payment`, `_lib/stripe-writes.ts` and `release_hold` are built, reviewed by Argus and Tessa, and passing; the live-mode Stripe values are set in the Production context only; the Supabase Pro upgrade and the legal and tax advice (README key decision 8) are done; section 8 item 4 (bookings more than 7 days ahead) is decided. Flipping the flag **earlier** brings the "Expired" bug back, because customers would still have no way to pay.
+**Do not run this before** every item is true: the webhook, `attach_payment`, `_lib/stripe-writes.ts` and `release_hold` are built, reviewed by Argus and Tessa, and passing; the live-mode Stripe values are set in the Production context only; the Supabase Pro upgrade and the legal and tax advice (README key decision 8) are done; section 8 item 4 (bookings more than 7 days ahead) is decided; **and W4-2 is done (Argus's gate for payments go-live):** the pro can change after a PaymentIntent exists, so ADR 0003 §8's design is built and signed off: separate charges and transfers (the PaymentIntent never names a pro), `checkStoredIntent` refuses an intent that carries a destination, the transfer goes only through a `VerifiedDestination` that proves the destination is the booking's current pro's Stripe account, and `accept_job` re-runs `pro_block_reason` (payout status) with payments on (section 8 item 6; test cases 22 to 26). Flipping the flag **earlier** brings the "Expired" bug back, because customers would still have no way to pay.
 
-1. **Pre-flight.** Must return **0**. If not, those jobs are already accepted with no payment and need a manual decision by the lead (finish them off-platform and mark them, or cancel them); do not continue.
+1. **Pre-flight.** Must return **0**. It counts **open work only** (F14): an unpaid `accepted` job whose date is ahead or within the last day (still inside its start window), and an unpaid `in_progress` job. If it is not 0, those jobs are accepted or started with no payment and need a manual decision by the lead (finish them off-platform and mark them, or cancel them); do not continue. Unpaid `completed` and `disputed` jobs, and lapsed `accepted` jobs, are history from the payments-off period (pros accept and complete unpaid jobs while it is off), so they never block go-live; the second query only lists them for the lead's records. Unpaid `requested` rows are not counted here: the script closes them. (Lloyd's F14 text said "requested/accepted"; `requested` is left out on purpose, because every open request would keep the count above 0 forever.)
 2. **Run the script** (one transaction, in the SQL editor). Customers who had an unpaid request see it as expired and book again with payment; send them the EN/ES notice from the lead's channel (there is no email feature yet).
 3. **Read it back:** `select name, enabled from private.feature_flags;` and `select * from private.feature_flag_changes order by id desc limit 1;`
 4. **Smoke test in live mode** with a real small hold, per 07 phase 5 (book, hold, `payment_secured_at` set, a pro accepts, cancel to release).
 
 ```sql
--- 1. Pre-flight. Must return 0. A non-zero count means jobs are already past 'requested' with no payment.
-select count(*) as unpaid_past_requested from public.bookings
- where payment_secured_at is null and status in ('accepted', 'in_progress', 'completed', 'disputed');
+-- 1. Pre-flight. Must return 0. Non-zero = open work with no payment (accepted and still ahead or inside the 4-hour
+--    start window with a day of margin, or started). Completed, disputed and lapsed jobs are history, not counted.
+select count(*) as unpaid_open_work from public.bookings
+ where payment_secured_at is null
+   and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'));
 
--- 2. The script (run it as one block).
+-- 1b. For the lead's records only (not a gate): unpaid jobs already finished or lapsed during the payments-off period.
+select status, count(*) from public.bookings
+ where payment_secured_at is null and status in ('completed', 'disputed', 'accepted')
+   and not (status = 'accepted' and scheduled_at > now() - interval '1 day')
+ group by status;
+
+-- 2. The script (run it as one block). It re-checks the pre-flight after the lock, so a pro who accepts between step 1
+--    and step 2 stops the script instead of slipping through.
 begin;
 lock table public.bookings in share row exclusive mode;
+do $$ begin
+  if exists (select 1 from public.bookings
+              where payment_secured_at is null
+                and (status = 'in_progress' or (status = 'accepted' and scheduled_at > now() - interval '1 day'))) then
+    raise exception 'go_live_blocked_unpaid_open_work';
+  end if;
+end $$;
 with closed as (
   update public.bookings set status = 'expired'
    where status = 'requested' and payment_secured_at is null

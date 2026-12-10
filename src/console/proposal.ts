@@ -54,8 +54,8 @@ function flagsBlock(view: ProposalView): HTMLElement | null {
   }
   return el('div', { class: 'alert alert--info' },
     el('div', {},
-      el('p', {}, el('strong', {}, tx('console.proposal.flags.title', 'Check these files closely'))),
-      el('p', {}, tx('console.proposal.flags.body', 'Some added lines touch storage, network calls, keys, outside links or scripts.')),
+      el('p', {}, el('strong', {}, t('console.proposal.flags.title'))),
+      el('p', {}, t('console.proposal.flags.body')),
       list));
 }
 
@@ -66,10 +66,10 @@ function successPanel(p: ProposalState & { outcome: { kind: 'approved' } }): { b
   const url = safeGitHubUrl(p.outcome.commitUrl);
   if (url) {
     box.firstElementChild!.append(el('p', {}, el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' },
-      t('console.approve.success.link'), el('span', { class: 'visually-hidden' }, tx('console.newTab', ' (opens in a new tab)')))));
+      t('console.approve.success.link'), el('span', { class: 'visually-hidden' }, t('console.newTab')))));
   }
   if (p.outcome.tokenExpiresSoon) {
-    box.firstElementChild!.append(el('p', {}, tx('console.github.tokenExpiring', 'The GitHub token expires soon. Rotate it in Netlify.')));
+    box.firstElementChild!.append(el('p', {}, t('console.github.tokenExpiring')));
   }
   return { box, heading };
 }
@@ -78,7 +78,7 @@ function stalePanel(p: ProposalState): { box: HTMLElement; heading: HTMLElement 
   const heading = el('h3', { tabindex: -1 }, t('console.error.stale.title'));
   const redo = el('button', { class: 'btn btn--secondary', type: 'button' }, t('console.error.stale.action'));
   redo.addEventListener('click', () => {
-    state.drafts.set(p.agent, tx('console.error.stale.message', 'Redo this on the latest code.'));
+    state.drafts.set(p.agent, t('console.error.stale.message'));
     hooks.repaintPane();
     document.querySelector<HTMLTextAreaElement>('[data-composer]')?.focus();
   });
@@ -138,7 +138,7 @@ function decisionBar(p: ProposalState): HTMLElement[] {
   setDisabled(approve, reasonText ? reasonId : null);
   if (state.offline) setDisabled(reject, reasonId);
 
-  const bar = el('div', { class: 'approve-bar', role: 'group', 'aria-label': tx('console.approve.bar.label', 'Review decision') },
+  const bar = el('div', { class: 'approve-bar', role: 'group', 'aria-label': t('console.approve.bar.label') },
     el('p', { class: 'approve-bar__note' }, el('strong', {}, t('console.proposal.warning.title'))),
     el('div', { class: 'approve-bar__actions' }, reject, approve));
 
