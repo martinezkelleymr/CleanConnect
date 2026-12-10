@@ -4,6 +4,7 @@ import { mapAuthError } from './errors';
 import { getMfaRequirement } from './mfa';
 import { checkPassword } from './password';
 import { getProfile } from './profile';
+import { clearAppCaches } from '../pwa';
 import { fail, notConfigured, ok, type AuthResult } from './types';
 
 export { getProfile };
@@ -88,17 +89,25 @@ export async function logOut(scope: 'local' | 'global'): Promise<AuthResult> {
   try {
     const { error } = await supabase.auth.signOut({ scope });
     if (error) {
-      if (scope === 'local') return ok();
+      if (scope === 'local') {
+        // The local session is already gone, so the person is signed out: drop their data too (B6, W6).
+        clearAccountData();
+        return ok();
+      }
+      // A 'global' revoke that failed offline leaves the session in place: nothing is cleared, and the UI says so.
       return fail(
         mapAuthError(error, 'login') === 'auth.error.offline' || mapAuthError(error, 'login') === 'auth.error.network'
           ? 'auth.logoutAll.offline'
           : 'auth.error.generic',
       );
     }
-    clearAccountState();
+    clearAccountData();
     return ok();
   } catch (e) {
-    if (scope === 'local') return ok();
+    if (scope === 'local') {
+      clearAccountData();
+      return ok();
+    }
     return fail(mapAuthError(e, 'login') === 'auth.error.offline' ? 'auth.logoutAll.offline' : 'auth.error.generic');
   }
 }
@@ -220,10 +229,29 @@ export async function updateProfile(input: { display_name?: string | null; local
 
 const ACCOUNT_STATE_KEYS = ['cc.next', 'cc.recovery', 'cc.pendingEmail', 'cc.pendingReset'];
 
-/** Drops what is tied to the account from this tab. The anonymous quote draft is not touched. */
+/**
+ * Drops what is tied to the account from this tab (B6): the saved `next`, the recovery flag and the prefilled
+ * addresses. cc.pendingEmail is in sessionStorage; cc.pendingReset may sit in localStorage (installed app), so both
+ * stores are cleared. The anonymous quote draft is not touched.
+ */
 function clearAccountState(): void {
+  for (const store of ['sessionStorage', 'localStorage'] as const) {
+    try {
+      for (const k of ACCOUNT_STATE_KEYS) window[store].removeItem(k);
+    } catch {
+      /* storage blocked: ignore */
+    }
+  }
+}
+
+/**
+ * Sign-out cleanup (docs/06 B6, W6): account state plus the runtime caches. The cache clear is best effort and
+ * never awaited, so a failure (or a hang) can never block or fail a sign-out.
+ */
+function clearAccountData(): void {
+  clearAccountState();
   try {
-    for (const k of ACCOUNT_STATE_KEYS) sessionStorage.removeItem(k);
+    void Promise.resolve(clearAppCaches()).catch(() => undefined);
   } catch {
     /* ignore */
   }
@@ -251,7 +279,7 @@ export function onAuthChange(cb: () => void): () => void {
         notify = previous !== id;
         break;
       case 'SIGNED_OUT':
-        clearAccountState();
+        clearAccountData();
         notify = true;
         break;
       default: // USER_UPDATED, PASSWORD_RECOVERY, MFA_CHALLENGE_VERIFIED

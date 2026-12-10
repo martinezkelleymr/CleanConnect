@@ -5,6 +5,8 @@ vi.mock('../../../src/auth/client', async () => {
   const { h } = await import('./helpers');
   return { getSupabase: () => h.client };
 });
+const pwa = vi.hoisted(() => ({ clearAppCaches: vi.fn(async (): Promise<void> => undefined) }));
+vi.mock('../../../src/pwa', () => pwa);
 vi.mock('../../../src/auth/config', async () => {
   const { h } = await import('./helpers');
   return { isAuthConfigured: () => h.configured, SUPABASE_URL: 'https://x.test', SUPABASE_PUBLISHABLE_KEY: 'k' };
@@ -27,6 +29,10 @@ import {
 let c: FakeClient;
 beforeEach(() => {
   c = reset();
+  pwa.clearAppCaches.mockReset();
+  pwa.clearAppCaches.mockResolvedValue(undefined);
+  sessionStorage.clear();
+  localStorage.clear();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -237,6 +243,66 @@ describe('logOut', () => {
     c.auth.signOut.mockResolvedValueOnce({ error: authError(undefined, 500) });
     expect(await logOut('global')).toEqual({ ok: false, messageKey: 'auth.error.generic' });
   });
+
+  describe('sign-out cleanup (docs/06 B6 and W6)', () => {
+    const seed = () => {
+      sessionStorage.setItem('cc.next', '/x');
+      sessionStorage.setItem('cc.recovery', '1');
+      sessionStorage.setItem('cc.pendingEmail', 'ana@example.com');
+      localStorage.setItem('cc.pendingReset', JSON.stringify({ email: 'ana@example.com', at: Date.now() }));
+      localStorage.setItem('cc.quoteDraft', 'keep');
+    };
+    const expectCleared = () => {
+      for (const k of ['cc.next', 'cc.recovery', 'cc.pendingEmail']) expect(sessionStorage.getItem(k)).toBeNull();
+      expect(localStorage.getItem('cc.pendingReset')).toBeNull();
+      expect(localStorage.getItem('cc.quoteDraft')).toBe('keep'); // the anonymous draft is not account data
+    };
+
+    it.each(['local', 'global'] as const)("'%s' clears pendingEmail, pendingReset and the app caches", async (scope) => {
+      seed();
+      expect(await logOut(scope)).toEqual({ ok: true, data: undefined });
+      expectCleared();
+      expect(pwa.clearAppCaches).toHaveBeenCalledTimes(1);
+    });
+
+    it('a local log out whose server revoke fails (error or throw) still clears everything', async () => {
+      seed();
+      c.auth.signOut.mockResolvedValueOnce({ error: authError(undefined, 0, 'AuthRetryableFetchError') });
+      expect((await logOut('local')).ok).toBe(true);
+      expectCleared();
+      expect(pwa.clearAppCaches).toHaveBeenCalledTimes(1);
+      seed();
+      c.auth.signOut.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      expect((await logOut('local')).ok).toBe(true);
+      expectCleared();
+      expect(pwa.clearAppCaches).toHaveBeenCalledTimes(2);
+    });
+
+    it('a global log out that failed offline leaves the session, so it clears nothing', async () => {
+      seed();
+      c.auth.signOut.mockResolvedValueOnce({ error: authError(undefined, 0, 'AuthRetryableFetchError') });
+      expect((await logOut('global')).ok).toBe(false);
+      expect(sessionStorage.getItem('cc.pendingEmail')).toBe('ana@example.com');
+      expect(localStorage.getItem('cc.pendingReset')).not.toBeNull();
+      expect(pwa.clearAppCaches).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['rejects', () => pwa.clearAppCaches.mockRejectedValue(new Error('caches blocked'))],
+      ['throws synchronously', () => pwa.clearAppCaches.mockImplementation(() => { throw new Error('boom'); })],
+    ])('a cache clear that %s never blocks or fails the sign-out', async (_name, arrange) => {
+      arrange();
+      seed();
+      expect(await logOut('local')).toEqual({ ok: true, data: undefined });
+      expect(await logOut('global')).toEqual({ ok: true, data: undefined });
+      expectCleared();
+    });
+
+    it('a cache clear that never finishes does not hold the sign-out', async () => {
+      pwa.clearAppCaches.mockReturnValue(new Promise<void>(() => undefined));
+      expect(await logOut('local')).toEqual({ ok: true, data: undefined });
+    });
+  });
 });
 
 describe('forgotPassword', () => {
@@ -397,6 +463,30 @@ describe('onAuthChange', () => {
     handler('SIGNED_OUT', null);
     expect(sessionStorage.getItem('cc.next')).toBeNull();
     expect(cb).not.toHaveBeenCalled(); // deferred: supabase-js callbacks must not call back into the client
+    vi.runAllTimers();
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('on SIGNED_OUT clears account state in both stores and the app caches (also for another tab)', () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem('cc.pendingEmail', 'ana@example.com');
+    localStorage.setItem('cc.pendingReset', '{}');
+    onAuthChange(vi.fn());
+    const handler = c.auth.onAuthStateChange.mock.calls[0]![0] as (e: string, s: unknown) => void;
+    handler('TOKEN_REFRESHED', { user: { id: 'u1' } });
+    expect(pwa.clearAppCaches).not.toHaveBeenCalled();
+    handler('SIGNED_OUT', null);
+    expect(sessionStorage.getItem('cc.pendingEmail')).toBeNull();
+    expect(localStorage.getItem('cc.pendingReset')).toBeNull();
+    expect(pwa.clearAppCaches).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing cache clear on SIGNED_OUT does not stop the callback', () => {
+    vi.useFakeTimers();
+    pwa.clearAppCaches.mockRejectedValue(new Error('x'));
+    const cb = vi.fn();
+    onAuthChange(cb);
+    (c.auth.onAuthStateChange.mock.calls[0]![0] as (e: string, s: unknown) => void)('SIGNED_OUT', null);
     vi.runAllTimers();
     expect(cb).toHaveBeenCalledTimes(1);
   });
