@@ -550,6 +550,44 @@ end $$;
 revoke all on function public.assign_pro(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.assign_pro(uuid, uuid) to authenticated;
 
+-- unassign_pro: the customer sends a still-pending booking back to the lead's queue ("Any available pro" in the choose-a-pro sheet).
+-- CONTRACT: returns text, same shape as assign_pro. 'unassigned' on success, and also when the booking is already unassigned
+-- and still 'requested' (idempotent, no write, no audit row). A business refusal is RETURNED as its word ('invalid_input',
+-- 'not_found', 'invalid_transition'), so the rate counter increment commits. It still RAISES 'not_authenticated' (28000),
+-- 'rate_limited' (P0001) and 42501 for a role without execute. Only the booking's customer may call it (any other caller,
+-- a pro included: 'not_found'). Only status 'requested' with a pro assigned changes: an accepted booking is
+-- 'invalid_transition' (the customer cannot take a job back from a pro who accepted it). Sets pro_id null (the trigger clears
+-- pro_assigned_at) and leaves pro_declined_at alone: this is not a decline. Counts toward the shared rate budget. Audit
+-- action 'unassign_pro' (requested -> requested, actor = caller), written by the RPC (one-shot flag, as assign_pro). It does
+-- not count toward max_assignments (that counts only 'assign_pro' and 'reassign_pro').
+create function public.unassign_pro(p_booking_id uuid) returns text
+language plpgsql security definer set search_path = '' as $$
+declare v_uid uuid := auth.uid(); b public.bookings;
+begin
+  if v_uid is null then raise exception 'not_authenticated' using errcode = '28000'; end if;
+  perform private.rate_limit_hit(v_uid);               -- same shared budget; OUTSIDE the sub-block so a refusal still counts
+  begin
+    if p_booking_id is null then raise exception 'invalid_input' using errcode = '22023'; end if;
+    select * into b from public.bookings x where x.id = p_booking_id and x.customer_id = v_uid for update;
+    if not found then raise exception 'not_found' using errcode = 'P0002'; end if;
+    if b.status <> 'requested' then raise exception 'invalid_transition' using errcode = '55000'; end if;
+    if b.pro_id is null then return 'unassigned'; end if;                                  -- idempotent
+    perform set_config('cleanconnect.rpc_audited', 'on', true);                            -- this RPC writes the audit row
+    update public.bookings set pro_id = null where id = p_booking_id;                      -- the trigger clears pro_assigned_at
+    perform set_config('cleanconnect.rpc_audited', 'off', true);
+    insert into private.booking_events (booking_id, actor, action, from_status, to_status)
+    values (p_booking_id, v_uid, 'unassign_pro', 'requested', 'requested');
+    return 'unassigned';
+  exception when sqlstate 'P0001' or sqlstate '22023' or sqlstate 'P0002' or sqlstate '55000' then
+    if sqlerrm in ('invalid_input', 'not_found', 'invalid_transition') then
+      return sqlerrm;
+    end if;
+    raise;
+  end;
+end $$;
+revoke all on function public.unassign_pro(uuid) from public, anon, authenticated;
+grant execute on function public.unassign_pro(uuid) to authenticated;
+
 -- my_jobs: the pro's own list. Never the address, access notes, customer id or name, property id, intent id or fees.
 create function public.my_jobs()
 returns table (booking_id uuid, status text, service text, addons text[], scheduled_at timestamptz, zip text,

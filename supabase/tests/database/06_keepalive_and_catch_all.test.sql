@@ -50,8 +50,8 @@ select is((select coalesce(array_agg(p.proname::text order by p.proname), '{}')
 select is((select coalesce(array_agg(p.proname::text order by p.proname), '{}') from pg_proc p
            where p.pronamespace = 'public'::regnamespace and p.prosecdef),
   array['accept_job', 'assign_pro', 'cancel_booking', 'complete_job', 'create_booking', 'get_job_access',
-        'list_available_pros', 'my_jobs', 'my_pro_status', 'payments_enabled', 'release_job', 'start_job'],
-  'the 12 security definer functions are exactly the listed ones (D11 payments_enabled + ADR 0003 RPCs)');
+        'list_available_pros', 'my_jobs', 'my_pro_status', 'payments_enabled', 'release_job', 'start_job', 'unassign_pro'],
+  'the 13 security definer functions are exactly the listed ones (D11 payments_enabled + ADR 0003 RPCs + unassign_pro)');
 -- pro_block_reason is the one eligibility rule: security invoker, and no client role can run it.
 select ok(not has_function_privilege('anon', 'public.pro_block_reason(uuid, uuid, text, timestamptz, uuid, boolean)', 'execute')
       and not has_function_privilege('authenticated', 'public.pro_block_reason(uuid, uuid, text, timestamptz, uuid, boolean)', 'execute')

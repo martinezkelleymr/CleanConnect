@@ -874,6 +874,72 @@ select is((select count(*) from pg_proc p where p.pronamespace = 'public'::regna
             and exists (select 1 from unnest(coalesce(p.proargtypes::oid[], '{}'::oid[])) t where t = 'boolean'::regtype::oid and p.proname not in ('pro_block_reason'))), 0::bigint,
   'W4-11: no public function other than pro_block_reason takes a boolean argument');
 
+-- ================================================================ unassign_pro ("Any available pro" in the choose-a-pro sheet)
+-- Fixtures (as the owner): a1 pending with P1, a2 accepted by P1, a3 pending and already unassigned, a4 pending with P1b and
+-- a pro_declined_at already set (an earlier decline), a5 pending with P1, belongs to the stranger S.
+reset role;
+delete from private.rate_counters;
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, pro_assigned_at, pro_declined_at) values
+  ('f0000000-0000-0000-0000-0000000000a1', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '30 days', 'requested', 14500, 1015, 1885, now(), null),
+  ('f0000000-0000-0000-0000-0000000000a2', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '31 days', 'accepted',  14500, 1015, 1885, now(), null),
+  ('f0000000-0000-0000-0000-0000000000a3', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '32 days', 'requested', 14500, 1015, 1885, null, null),
+  ('f0000000-0000-0000-0000-0000000000a4', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '33 days', 'requested', 14500, 1015, 1885, now(), now() - interval '1 day'),
+  ('f0000000-0000-0000-0000-0000000000a5', 'b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e4000000-0000-0000-0000-0000000000e4', 'standard', now() + interval '34 days', 'requested', 14500, 1015, 1885, now(), null);
+select is((select count(*) from private.booking_events where booking_id like 'f0000000-0000-0000-0000-0000000000a%'::text is not null and booking_id in ('f0000000-0000-0000-0000-0000000000a1', 'f0000000-0000-0000-0000-0000000000a2', 'f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-0000000000a4', 'f0000000-0000-0000-0000-0000000000a5')), 0::bigint, 'unassign_pro: (setup) the fixtures wrote no audit rows (insert, not update)');
+select ok(has_function_privilege('authenticated', 'public.unassign_pro(uuid)', 'execute') and not has_function_privilege('anon', 'public.unassign_pro(uuid)', 'execute')
+          and not has_function_privilege('public', 'public.unassign_pro(uuid)', 'execute'), 'unassign_pro: authenticated only (anon and PUBLIC have no execute)');
+select ok((select p.prosecdef and coalesce(p.proconfig, '{}') @> array['search_path=""'] from pg_proc p where p.oid = 'public.unassign_pro(uuid)'::regprocedure), 'unassign_pro: security definer with an empty search_path');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+-- c1 calls, counted against the budget: 1 ok, 2 idempotent, 3 accepted, 4 null, 5 no such booking, 6 declined-keeps-flag, 7 already unassigned
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a1'), 'unassigned', 'unassign_pro: the owner sends a pending assigned booking back to the queue');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a1'), 'unassigned', 'unassign_pro: calling again is idempotent');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a2'), 'invalid_transition', 'unassign_pro: an accepted booking is invalid_transition');
+select is(public.unassign_pro(null), 'invalid_input', 'unassign_pro: a null booking id is invalid_input (a returned word)');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000ff'), 'not_found', 'unassign_pro: no such booking is not_found');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a4'), 'unassigned', 'unassign_pro: a booking that was declined before can be unassigned too');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a3'), 'unassigned', 'unassign_pro: a booking that never had a pro answers unassigned');
+select is(public.unassign_pro('f0000000-0000-0000-0000-000000000006'), 'invalid_transition', 'unassign_pro: a cancelled booking is invalid_transition');
+reset role;
+select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a1'), null, 'unassign_pro: pro_id is null');
+select is((select pro_assigned_at from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a1'), null, 'unassign_pro: pro_assigned_at is cleared');
+select is((select status from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a1'), 'requested', 'unassign_pro: the status stays requested');
+select is((select pro_declined_at from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a1'), null, 'unassign_pro: pro_declined_at is NOT set (this is not a decline)');
+select ok((select pro_id is null and pro_declined_at is not null and pro_assigned_at is null from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a4'), 'unassign_pro: an earlier pro_declined_at is left as it was');
+select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a2'), 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid, 'unassign_pro: the refused accepted booking keeps its pro');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-0000000000a1' and action = 'unassign_pro'
+            and actor = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and from_status = 'requested' and to_status = 'requested' and db_user = session_user), 1::bigint,
+  'unassign_pro: exactly one unassign_pro audit row (actor = caller, requested -> requested)');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-0000000000a1'), 1::bigint,
+  'unassign_pro: no second row from the trigger (one-shot flag), and none for the idempotent repeat');
+select is((select count(*) from private.booking_events where booking_id in ('f0000000-0000-0000-0000-0000000000a2', 'f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-000000000006')), 0::bigint,
+  'unassign_pro: refusals and the no-op write no audit row');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-0000000000a4' and action = 'unassign_pro'), 1::bigint, 'unassign_pro: the declined-before booking got its audit row');
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour'), 8, 'unassign_pro: all 8 calls (successes, no-ops and refusals) counted in the hour window');
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'day'), 8, 'unassign_pro: and in the day window');
+-- the shared budget: at 60 per hour the 61st call raises rate_limited, and assign_pro and unassign_pro draw on the same counter
+update private.rate_counters set calls = 59 where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-0000000000a3', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'assigned', 'unassign_pro: (setup) assign_pro takes the 60th call of the hour');
+select throws_ok($$select public.unassign_pro('f0000000-0000-0000-0000-0000000000a3')$$, 'P0001', 'rate_limited', 'unassign_pro: the 61st call shares the assign_pro budget and is rate_limited');
+reset role;
+select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a3'), 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid, 'unassign_pro: a rate_limited call changed nothing');
+-- stranger, the assigned pro, anon
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5","role":"authenticated"}';
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a3'), 'not_found', 'unassign_pro: another customer gets not_found for someone else''s booking');
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a3'), 'not_found', 'unassign_pro: the assigned pro cannot unassign themself (not_found)');
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a5'), 'not_found', 'unassign_pro: the owner cannot unassign a stranger''s booking (not_found)');
+reset role;
+select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-0000000000a5') and pro_id is not null), 2::bigint, 'unassign_pro: the refused callers changed nothing');
+set local role anon;
+select throws_ok($$select public.unassign_pro('f0000000-0000-0000-0000-0000000000a3')$$, '42501', null, 'unassign_pro: anon cannot execute it');
+reset role;
+delete from private.rate_counters;
+
 -- ---- F10, F16 and the SQLSTATE of the re-apply word
 select ok(exists (select 1 from pg_indexes where schemaname = 'private' and tablename = 'booking_events' and indexdef like '%(booking_id)%'), 'F10: booking_events is indexed on booking_id');
 select * from finish();
