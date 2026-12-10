@@ -79,7 +79,7 @@ describe('every top-level function file runs the guard, or is a listed exception
     }
     const src = readSource(join(FN_DIR, file));
     const direct = usesGuardDirectly(src);
-    const viaWrapper = guardedConsoleWrappers(src).length > 0 && GUARD_CALL.test(src.replace(/\bguard\b/g, 'guard')) ? true : guardedConsoleWrappers(src).length > 0;
+    const viaWrapper = guardedConsoleWrappers(src).length > 0;
     // A console file may call the guard through a _lib/console wrapper that itself imports ../guard.
     const allowedWrapper = entry?.console === true && viaWrapper;
     expect(
