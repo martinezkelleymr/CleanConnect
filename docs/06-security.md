@@ -623,6 +623,100 @@ Scope: decisions D9 and D10, docs 03, 04, 05 and 07, ADR 0001 and 0002, the auth
 
 ---
 
+## 18. Review of the first app build (`566c0d6..db8ff0f`, 2026-12-10)
+
+Scope: commits e894c1d, 64630e1 and b901d9a (the build brief), and db8ff0f, which landed on the branch during the review and goes out with the same push. This covers the build config, `src/auth/**`, the pages and HTML, the phase 1 migrations, and `tests/secret-scan.mjs`. The target is a deploy to cleanconnectsf.netlify.app with visitor access protection **on** and Supabase **not configured**. Functions, payments and the console are not in this wave.
+
+**What I ran, on a clean export of the committed tree:**
+- `npm run build`: passes. `dist/` holds only the 11 pages, hashed assets, icons, the manifest, `robots.txt` and `_headers`. It has no source maps and no inline scripts or `style=` attributes.
+- `node tests/secret-scan.mjs dist .`: clean. `npm audit --omit=dev`: 0 vulnerabilities.
+- Vitest: 268 tests pass. `tsc --noEmit` is clean.
+- `supabase/tests/run-local.sh`: 6 files, 222 tests, all pass.
+- CSP generator: an empty `SUPABASE_URL` gives `connect-src 'self'`. A good project URL gives exactly that host, plus its `wss:` form. The build fails (exit 1) on all of these: `*.supabase.co`, `http:`, a path, a bare `supabase.co`, a trailing dot, and a quote-injection attempt.
+- Probe: a temporary page that reads `import.meta.env`, built with `VITE_PROBE_SECRET` set, **inlined the value** (see B1). The same build with a sentinel `envPrefix` and `envDir: false` did not.
+
+**What holds:**
+- **Build:** exactly four `define` values, nothing else from `process.env`.
+- **CSP:** names one Supabase host or none. `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`.
+- **Ignore rule:** uses the exclusion form, as in 03 §3.
+- **Supabase client and PKCE:** there is one `createClient` (PKCE, `detectSessionInUrl: false`).
+- **Callback and reset:**
+  - Both pages strip the query and fragment before any network call.
+  - `/auth/callback` refuses a recovery code and drops its session. `/auth/reset` accepts only a recovery code. `redirectType` comes from the same-browser verifier.
+  - A second exchange of the same code is deduplicated.
+- **`next` guard:** `next` is validated on save **and** on read, and the callback ignores `?next=`. It rejects `//`, `/\`, control characters and tabs, and anything that does not resolve to the same origin.
+- **Login errors and MFA routing:**
+  - Login errors are generic, with no account hints.
+  - The MFA flags come from `profiles.role` read under RLS, never from metadata.
+  - Enrollment never removes a verified factor.
+  - The secret is never logged and is cleared after verification.
+- **Pages:**
+  - No `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` anywhere in `src/` or the HTML.
+  - All copy goes through `textContent`.
+  - The QR is an `<img>` with an SVG data URL, so script in it cannot run.
+  - The authenticator link is set only after an `otpauth://` prefix check, so a `javascript:` value can never become an `href`.
+- **Database:**
+  - RLS and `revoke all` on every table, then only the listed grants.
+  - The four definer RPCs follow 13:
+    - `search_path = ''` and schema-qualified names;
+    - `auth.uid()` is checked first;
+    - for `accept_job` and `start_job`: the role and the assigned pro;
+    - row locks and status transitions;
+    - one `not_found` answer for "missing" and "not yours";
+    - execute only for `authenticated`.
+  - `quote_price` is security invoker and filters on `active` itself, so it stays correct inside `create_booking`. `keepalive` is executable by `anon` only and reads no table.
+  - The signup trigger ignores any role in metadata. The role guard blocks a role change carried by any API request, as a second layer behind the missing column grant.
+  - The catch-all tests pin the exceptions (`anon` executes only `keepalive` and `quote_price`; exactly four definer functions).
+- **Secret scan:** value shapes have no allow-list. The D6 name allow-list matches the skill (`.env.example` on comment lines only), and the scan is tested both ways.
+
+**Findings:**
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| B1 | Medium | Vite still exposes every `VITE_*` variable from the build environment through `import.meta.env`, in our code and in any dependency. Proven with a probe. Nothing reads it today, but one wrongly named Netlify variable would ship to every browser. | `vite.config.ts` | Set `envPrefix: '__CC_NO_CLIENT_ENV__'` (Vite refuses `''`) and `envDir: false`. Add a test: build with a planted `VITE_PROBE=x` and assert `x` is not in `dist/`, and fail on any `import.meta.env` in `src/`. **Answer to Nell: yes.** | Nell, test by Tessa |
+| B2 | Medium | Nothing runs the secret scan automatically. There is no CI workflow, and the Netlify build does not call it. | `package.json` `build` | Make the build `vite build && node scripts/build-headers.mjs && node tests/secret-scan.mjs dist`, so a value shape in the bundle fails the deploy. Add the repo-wide scan to CI when the lead adds a workflow through Git (the console PAT has no Workflows scope). | Nell, Tessa |
+| B3 | Medium | The dev dependency `vitest` 3.x has advisories that npm rates critical (`tinypool` prototype pollution leading to RCE; `@vitest/mocker` path traversal and mock injection). They are not shipped and not reachable as we use Vitest, so the risk to us is Medium. | `package.json` devDependencies | Upgrade to a fixed Vitest (≥ 4.1.12, or 5.x), re-run the 268 tests, and keep `npm audit` clean. | Nell, Tessa |
+| B4 | Low | Two rules set `Referrer-Policy` for `/auth/*` (`/*` and `/auth/*`). Netlify does not document how overlapping rules combine. The impact is small: the code is stripped before any cross-origin request, and the fallback policy sends only the origin. | `netlify.toml` | Set `Referrer-Policy = "no-referrer"` once, in `/*` only (nothing we load needs a Referer), or in disjoint rules. Add `<meta name="referrer" content="no-referrer">` to the `auth/**` pages. Check the response headers on the deploy. | Nell, Piper |
+| B5 | Low | Page discovery is a skip-list, so any `index.html` in a folder it does not skip ships. That includes local `coverage/`, `playwright-report/` and `test-results/` on a local build. | `vite.config.ts` | Add those folders to the skip set, or switch to an allow-list of page roots (`/`, `auth/`, `account/`, later `console/`). Add a test that lists the expected `dist/` pages. | Nell |
+| B6 | Low | Sign-out does not clear `cc.pendingEmail` (sessionStorage) or `cc.pendingReset` (localStorage, installed app, 24 h), so the last address stays prefilled on a shared device. | `src/auth/flows.ts`, `src/pages/_ui.ts` | Clear both on `SIGNED_OUT` and in `logOut`. | Vera, Piper |
+| B7 | Low | The secret scan lacks some shapes: GitHub `gho_`, `ghu_`, `ghs_`, `ghr_` and Stripe `rk_test_`. | `tests/secret-scan.mjs` | Add them, with tests both ways. | Tessa |
+| B8 | Low | `accept_job` and `start_job` do not check `pros.active` or `background_check_status = 'passed'`. They cannot be reached today: there is no path that assigns a pro. | `20261210100200_booking_rpcs.sql` | Add the checks in the migration that adds pro assignment, with pgTAP tests. | Rowan |
+| B9 | Low | `properties.beds` and `baths` are owner-editable and drive the price, so an owner can under-report a home's size. | `create_booking` / `quote_price` | Business control: the pro reports a size mismatch, and Penny designs the adjustment or dispute flow before launch. | Marco, Penny |
+| B10 | Info | `signUp` sends `display_name` in metadata, but the trigger reads `full_name` or `name`, so a name typed at sign-up is dropped. This is functional, not a security issue: the field is length-capped either way. | `flows.ts`, `20261210100000_profiles_roles.sql` | Agree on one key in a new migration. | Vera, Rowan |
+| B11 | Info | HSTS `includeSubDomains; preload` is fine on `netlify.app`. On a custom apex domain, preload is close to permanent. | `netlify.toml` | Re-review before a custom domain is attached. | Nell |
+
+**Vera's two questions:**
+1. **The email cooldown counts as success on sign-up and forgot: accepted.**
+   - The per-user cooldown fires only for an address that has an account, so a different message would reveal that the account exists.
+   - This is consistency in our UI, not the enumeration control: anyone can call the Auth API directly and see the 429.
+   - The cost: I believe the project-wide send limit answers with the same `over_email_send_rate_limit` code (Vera to confirm against the Auth source on the preview project). When that limit is hit, people see "check your email" and nothing arrives.
+   - Conditions:
+     - Custom SMTP (D10.2) before real sign-ups: the built-in mailer allows 2 emails an hour.
+     - The "send again" action and support@cleanconnect.com stay on both screens.
+     - The IP limit (`over_request_rate_limit`) stays a visible error, as it is now.
+2. **`getMfaRequirement` failing toward "no flags": accepted.**
+   - It only decides which screen comes next. The authorization is the server guard (aal2, `totp` in `amr`, a verified factor) on every super_admin request.
+   - Failing closed would send ordinary users to the MFA screens on a network blip.
+   - Condition: no client page may treat "no flags" as permission. The console page must call the server and handle `403 mfa_required` with the retry-once flow. I re-review this when the console lands.
+   - `/auth/mfa/enroll` stays open to every signed-in user, because enroll-before-grant needs it (16, item 4).
+
+**Verdict: SIGN-OFF** for pushing `566c0d6..db8ff0f` to `main` and deploying to cleanconnectsf.netlify.app with visitor access protection on. There is no Critical or High finding.
+- **Fix in the next commit,** before the lead sets `SUPABASE_URL` or any other build variable on Netlify: **B1** and **B2**. **B3** goes in the same commit or the next one.
+- **Before Supabase is configured on this site:**
+  - the URL and publishable key are set per context (production project in Production; the preview project in deploy-preview, branch-deploy and dev);
+  - the production redirect allow-list is exact (4);
+  - the D10.1 email-code settings are made and read back (6);
+  - TOTP stays Enabled;
+  - the migrations run first on the preview project: confirm that a real sign-up fires `private.handle_new_user`, and that Security Advisor is clean.
+- **Before visitor protection comes off (public launch):**
+  - Turnstile on sign-up, sign-in, resend and recover (8), which needs its site key approved for the build allow-list;
+  - custom SMTP;
+  - Maria's Spanish review;
+  - CI running the secret scan and the test suites;
+  - real prices replacing the `is_test_value` rows.
+
+---
+
 ## Sources
 
 Supabase (canonical page, then the raw source actually fetched on 2026-12-08):

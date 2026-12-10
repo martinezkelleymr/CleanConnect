@@ -216,7 +216,7 @@ export async function updateProfile(input: { display_name?: string | null; local
   }
 }
 
-const ACCOUNT_STATE_KEYS = ['cc.next', 'cc.recovery'];
+const ACCOUNT_STATE_KEYS = ['cc.next', 'cc.recovery', 'cc.pendingEmail', 'cc.pendingReset'];
 
 /** Drops what is tied to the account from this tab. The anonymous quote draft is not touched. */
 function clearAccountState(): void {

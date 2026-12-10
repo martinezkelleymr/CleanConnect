@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 // Folders that never hold a page that ships.
 const SKIP_DIRS = new Set([
   'node_modules', 'dist', 'docs', 'knowledge', '.claude', 'supabase', 'tests', '.netlify', '.git', 'public', 'scripts',
+  // tool output folders must never ship (docs/06 §18 B5)
+  'coverage', 'playwright-report', 'test-results', 'src', 'styles',
 ]);
 
 // Pages: the root index.html and 404.html, plus every index.html under any folder (auth/, account/, ...).
@@ -49,6 +51,9 @@ const defines = {
 export default defineConfig({
   root,
   define: defines,
+  // No env-prefixed values reach import.meta.env: the sentinel prefix matches nothing and no .env file is read (docs/06 §18 B1).
+  envPrefix: '__CC_NO_CLIENT_ENV__',
+  envDir: false,
   build: {
     outDir: 'dist',
     emptyOutDir: true,
