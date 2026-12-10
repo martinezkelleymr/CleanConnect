@@ -132,7 +132,7 @@ test('logout: scope is recorded, the session is gone server-side, a reload does 
 test('failNext, rest tables, rpc, delay and unmocked bookkeeping', async ({ page, supabase }) => {
   const sb = await supabase('customer', {
     tables: { bookings: [{ id: 'b1', status: 'requested' }], properties: (q) => (q.get('limit') === '0' ? [] : [{ id: 'p1' }]) },
-    rpc: { create_booking: (a) => ({ status: 409, body: { message: 'conflict', args: a } }), quote_price: { total_cents: 12900 } },
+    rpc: { create_booking: (a: unknown) => ({ status: 409, body: { message: 'conflict', args: a } }), quote_price: { total_cents: 12900 } },
     delayMs: 50,
   });
   await page.goto('/');

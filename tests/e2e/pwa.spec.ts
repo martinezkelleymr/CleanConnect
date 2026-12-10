@@ -69,7 +69,9 @@ test.describe('service worker', () => {
     // A page that was never visited: the offline page, with its text and styles.
     await page.goto('/some/page/that/was/never/visited/');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(/offline/i);
-    await expect(page.getByRole('button', { name: /try again/i })).toBeVisible();
+    await expect(page.getByRole('link', { name: /try again/i })).toBeVisible();
+    await expect(page.getByRole('link', { name: /intentar de nuevo/i })).toBeVisible();
+    expect(await page.locator('script').count()).toBe(0);
     await expect(page.getByRole('link', { name: /home/i }).first()).toBeVisible();
     expect(await axeSeriousOrCritical(page)).toEqual([]);
 

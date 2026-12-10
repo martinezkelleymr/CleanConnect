@@ -4,8 +4,9 @@
 //
 // Canonical copy: knowledge/agent-console-engineer/examples/02-path-policy.mjs. Keep the lists identical; a unit test
 // (tests/unit/console-paths.test.ts) writes them out again so a change here must be a change there too.
-// Known drift (2026-12-10): this file adds docs/06-security.md (O6, lead decision); agent-builder updates the
-// knowledge example and the llm-safety skill to match.
+// Known drift (2026-12-10): this file adds docs/06-security.md (O6, lead decision) and the docs/06 section 19 denies
+// (T1 to T4); agent-builder updates the knowledge example, the llm-safety skill and docs/04 section 3.6 to match.
+// "dir/**/*.ext" matches the extension at any depth below dir.
 //
 // Glob rules (gitignore-like):
 //   - "dir/**"       anchored at the repo root: everything under dir.
@@ -35,6 +36,19 @@ export const DENY_GLOBS: readonly string[] = [
   'supabase/**',
   // O6, decided by the lead 2026-12-10 (relayed by the orchestrator): the security doc that defines this policy.
   'docs/06-security.md',
+  // docs/06 section 19 (Argus, 2026-12-10), findings T1 to T4, rows PP2, PP3, PP5, PP6:
+  // T1/PP5: the sign-in pages' import graph. The page HTML folders, their controllers and the shared modules they
+  // load (src/main.ts, src/i18n/*.ts, src/pages/_ui.ts). JSON string catalogs (src/i18n/*.json) stay allowed: data
+  // shown with textContent. A unit test walks the real import graph so this list cannot silently drift.
+  'auth/**', 'console/**',
+  'src/main.ts', 'src/i18n/*.ts', 'src/pages/_ui.ts',
+  'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
+  // T2/PP2/PP3: no script under public/ (served from the root: a root-scope service worker) and the worker source.
+  'public/**/*.{js,mjs,cjs}', 'src/pwa/**',
+  // T4/PP2: app-association files tie our origin to an app.
+  'public/.well-known/**',
+  // T3/PP6: the build's secret scan gate (scripts/** is already denied above).
+  'tests/secret-scan.mjs',
 ];
 
 export const LIMITS = {
@@ -52,18 +66,27 @@ export type PathError =
   | 'path is protected'
   | 'path is outside the allow-list';
 
+const esc = (t: string) => t.replace(/[.+^$()|[\]\\?]/g, '\\$&');
+
 function globToRegExp(glob: string, flags: string, underOnly = false): RegExp {
   const rooted = glob.startsWith('/');
   let g = rooted ? glob.slice(1) : glob;
-  const dirAll = g.endsWith('/**');
-  if (dirAll) g = g.slice(0, -3);
-  const anyDepth = g.startsWith('**/');
+  const anyDepth = g.startsWith('**/'); // "**/_headers"
   if (anyDepth) g = g.slice(3);
-  const bare = !rooted && !dirAll && !g.includes('/');
-  const body = g
-    .replace(/[.+^$()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\{([^}]*)\}/g, (_, alts: string) => `(${alts.split(',').join('|')})`);
+  const dirAll = g.endsWith('/**'); // "dir/**"
+  if (dirAll) g = g.slice(0, -3);
+  const bare = !rooted && !dirAll && !g.includes('/'); // bare name: a segment at any depth
+  let body = '';
+  for (let i = 0; i < g.length;) {
+    if (g.startsWith('/**/', i)) { body += '/(?:.*/)?'; i += 4; } // "public/**/*.js": any depth below
+    else if (g[i] === '*') { body += '[^/]*'; i++; }
+    else if (g[i] === '{') {
+      const j = g.indexOf('}', i);
+      if (j < 0) throw new Error(`bad glob ${glob}`);
+      body += `(${g.slice(i + 1, j).split(',').map(esc).join('|')})`;
+      i = j + 1;
+    } else { body += esc(g[i] as string); i++; }
+  }
   const re = bare || anyDepth
     ? `(^|/)${body}(/|$)`
     : dirAll ? `^${body}${underOnly ? '/.+' : '(/.*)?'}$` : `^${body}$`;
@@ -73,9 +96,13 @@ function globToRegExp(glob: string, flags: string, underOnly = false): RegExp {
 const ALLOW = ALLOW_GLOBS.map((g) => globToRegExp(g, '', true)); // allow: only files UNDER the directory
 const DENY = DENY_GLOBS.map((g) => globToRegExp(g, 'i'));
 
-/** null when the path may be written; otherwise the reason. */
-export function checkPath(path: unknown): PathError | null {
+/** Invisible and bidi characters ("Trojan Source", docs/06 X5 and T17): refused in paths, flagged in content. */
+export const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+
+/** The shape checks shared by the write and the read policy. */
+function checkShape(path: unknown): PathError | null {
   if (typeof path !== 'string' || path.length === 0 || path.length > LIMITS.maxPathChars) return 'invalid path';
+  if (INVISIBLE_RE.test(path) || /[?#]/.test(path)) return 'absolute or malformed path';
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(path) || path.includes('\\') || path.startsWith('/')) return 'absolute or malformed path';
   if (!isWellFormed(path) || path !== path.normalize('NFKC')) return 'absolute or malformed path'; // fullwidth dots, lone surrogates
@@ -83,9 +110,42 @@ export function checkPath(path: unknown): PathError | null {
   const segments = path.split('/');
   if (segments.some((s) => s === '' || s === '.' || s === '..')) return 'path traversal';
   if (segments.some((s) => /[. ]$/.test(s))) return 'absolute or malformed path'; // "x." and "x " alias "x" on Windows
-  if (DENY.some((re) => re.test(path))) return 'path is protected';
-  if (!ALLOW.some((re) => re.test(path))) return 'path is outside the allow-list';
   return null;
+}
+
+/** null when the path may be written (propose_change, Approve); otherwise the reason. */
+export function checkPath(path: unknown): PathError | null {
+  const shape = checkShape(path);
+  if (shape) return shape;
+  const p = path as string;
+  if (DENY.some((re) => re.test(p))) return 'path is protected';
+  if (!ALLOW.some((re) => re.test(p))) return 'path is outside the allow-list';
+  return null;
+}
+
+// Read policy for the read_file / list_files tools (docs/06 section 19, row P6): the write allow-list plus read-only
+// supabase/migrations/** and .env.example. Never other .env* files, node_modules, dist or .git. Denied-for-write
+// code such as src/auth/** stays readable: agents need to understand it to propose safe changes elsewhere.
+export const READ_ALLOW_GLOBS: readonly string[] = [...ALLOW_GLOBS, 'supabase/migrations/**', '/.env.example'];
+export const READ_DENY_GLOBS: readonly string[] = ['node_modules', '/dist/**', '.git', '.env', '.env.*'];
+const READ_ALLOW = READ_ALLOW_GLOBS.map((g) => globToRegExp(g, '', true));
+const READ_DENY = READ_DENY_GLOBS.map((g) => globToRegExp(g, 'i'));
+
+export const READ_LIMITS = { maxFileBytes: 100_000, maxJobBytes: 2_000_000 } as const;
+
+/** null when the path may be read by an agent tool; otherwise the reason. */
+export function checkReadPath(path: unknown): PathError | null {
+  const shape = checkShape(path);
+  if (shape) return shape;
+  const p = path as string;
+  if (p !== '.env.example' && READ_DENY.some((re) => re.test(p))) return 'path is protected';
+  if (!READ_ALLOW.some((re) => re.test(p))) return 'path is outside the allow-list';
+  return null;
+}
+
+/** Each segment URL-encoded, for a GitHub Contents API URL (row P6: "src/a b.ts" → "src/a%20b.ts"). */
+export function encodePathForUrl(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
 }
 
 /** True when the string has no lone UTF-16 surrogate, so it encodes to valid UTF-8 (String#isWellFormed is ES2024). */

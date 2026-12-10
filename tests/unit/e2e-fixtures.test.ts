@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
+// @ts-expect-error plain .mjs module
 import { scanText } from '../secret-scan.mjs';
 import * as S from '../e2e/fixtures/session';
 

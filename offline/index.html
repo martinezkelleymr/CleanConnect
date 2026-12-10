@@ -3,32 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title data-pwa-i18n="offline.meta.title">Offline | CleanConnect</title>
+  <title>Offline / Sin conexión | CleanConnect</title>
   <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
   <meta name="robots" content="noindex">
-  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles/main.css">
-  <script type="module" src="/src/pages/offline.ts"></script>
+  <!-- No script on purpose (docs/06 W5): the page is served for any failed navigation, works with no
+       network, and holds both languages, so it never reads storage to pick one. -->
 </head>
 <body data-page="offline">
-  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
   <header class="site-header">
     <div class="container cluster">
-      <a class="btn btn--ghost" href="/" data-i18n="common.appName">CleanConnect</a>
-      <div data-lang-toggle></div>
+      <a class="btn btn--ghost" href="/">CleanConnect</a>
     </div>
   </header>
   <main id="main" class="page container stack">
-    <h1 data-pwa-i18n="offline.title">You're offline</h1>
-    <p data-pwa-i18n="offline.body">CleanConnect can't reach the internet right now. Check your signal or Wi-Fi, then try again.</p>
-    <div class="cluster">
-      <button type="button" class="btn btn--primary" id="offline-retry" data-pwa-i18n="offline.retry">Try again</button>
-      <a class="btn btn--secondary" href="/" data-pwa-i18n="offline.home">Go to Home</a>
-    </div>
+    <h1><span lang="en">You're offline</span> / <span lang="es">Sin conexión</span></h1>
+    <section class="stack" lang="en" aria-label="English">
+      <p>CleanConnect can't reach the internet right now. Check your signal or Wi-Fi, then try again.</p>
+      <div class="cluster">
+        <a class="btn btn--primary" href="">Try again</a>
+        <a class="btn btn--secondary" href="/">Go to Home</a>
+      </div>
+    </section>
+    <section class="stack" lang="es" aria-label="Español">
+      <p>CleanConnect no puede conectarse a internet ahora. Revisa tu señal o el Wi-Fi e inténtalo de nuevo.</p>
+      <div class="cluster">
+        <a class="btn btn--primary" href="">Intentar de nuevo</a>
+        <a class="btn btn--secondary" href="/">Ir al inicio</a>
+      </div>
+    </section>
   </main>
 </body>
 </html>

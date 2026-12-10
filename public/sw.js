@@ -52,6 +52,7 @@ function isCacheableAsset(pathname) {
 // and the server did not forbid storing it.
 function isStorable(response) {
   if (!response || !response.ok || response.status !== 200 || response.type !== 'basic' || response.redirected) return false;
+  if (response.headers.has('Set-Cookie')) return false;
   const cc = (response.headers.get('Cache-Control') || '').toLowerCase();
   return !cc.includes('no-store') && !cc.includes('private');
 }
@@ -120,7 +121,7 @@ async function handleNavigation(request, url) {
   try {
     const response = await fetch(request);
     // Keep a fresh copy of the static home page only. Every other page is never stored.
-    if (isHome && isStorable(response)) {
+    if (isHome && !url.search && !request.headers.has('authorization') && isStorable(response)) {
       const copy = response.clone();
       (await caches.open(SHELL_CACHE)).put(HOME_URL, copy).catch(() => undefined);
     }
