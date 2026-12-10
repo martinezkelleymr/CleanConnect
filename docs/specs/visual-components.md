@@ -295,3 +295,12 @@ Env table (names and status only, never values). Cells wrap (`overflow-wrap: any
 <table class="env-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Variable</th><th role="columnheader">Scope</th><th role="columnheader">Status</th></tr></thead>
   <tbody role="rowgroup"><tr role="row"><td role="cell" data-label="Variable"><code>ANTHROPIC_API_KEY</code></td><td role="cell" data-label="Scope">Functions</td><td role="cell" data-label="Status"><span class="badge badge--success">Set</span></td></tr></tbody></table>
 ```
+
+## Wave 5 (small round): styled by the markup the pages emit
+Piper's markup is the contract; the CSS follows it ("Wave 5" block at the end of `components.css`). No renames needed.
+- **Tabs:** any `[role="tablist"]` is the segmented pill (3 equal columns) and any `[role="tab"]` child is a pill; `aria-selected="true"` = filled brand (a filled shape, not color alone; `Highlight` in forced colors). `.pro-tabs` / `.pro-tab` still work. A `.btn.btn--secondary` on a tab is overridden (no border or shadow). Focus ring sits inside the pill.
+- **Switch:** `button[role="switch"][aria-checked]` with only text inside (as `/pro/` has) gets a drawn track and thumb (`::after`, state text always visible, 44px high). `.switch` with `.switch__track` still works. Forced colors: `ButtonText` off, `Highlight` on. Reduced motion: no slide.
+- **Bottom sheet:** below 40rem, `dialog.dialog` and `dialog.sheet` dock to the bottom (grabber, safe-area padding, full-width stacked actions, a 250ms slide-up; none under reduced motion). From 40rem they stay centered. The confirm `dialog.card` (alertdialog) stays a centered card. `fieldset` inside `.dialog` has no native border.
+- **`.pro-bio`:** `white-space: pre-line` plus `overflow-wrap: anywhere`; works on a `<p>` or an inline `<span>`.
+- **ZIP groups:** `details.card > summary` + `label.choice` rows. The summary is a 44px target with a drawn chevron (`content` alt text empty). Open groups show a 2 to 3 column grid in browsers with `::details-content` (Chrome 131+, Safari 18.4+); others get one column. Closed groups have no stray gap.
+- **Checked:** reduced motion (tabs, switch, sheet), forced colors (tabs, switch, sheet border and grabber, chevron), `prefers-contrast: more` (2px borders on tabs, switch track, ZIP cards). Rendered `/pro/` and `/bookings/` from `dist/` at 390 and 1280 with injected state (no sign-in in the sandbox).

@@ -135,6 +135,16 @@ export async function assignPro(bookingId: string, proId: string): Promise<Resul
   return { ok: true, data: 'assigned' };
 }
 
+/** "Any available pro": sends a pending booking back to the lead's queue. Idempotent. Refusals arrive as data, like assign_pro. */
+export async function unassignPro(bookingId: string): Promise<Result<'unassigned'>> {
+  const sb = getSupabase();
+  if (!sb) return fail(NOT_CONFIGURED);
+  const { data, error } = await sb.rpc('unassign_pro', { p_booking_id: bookingId });
+  if (error) return failFrom('assign', error);
+  if (data !== 'unassigned') return failFrom('assign', { message: String(data) });
+  return { ok: true, data: 'unassigned' };
+}
+
 /** D11: true while payments are on (open-request cap 3), false while off (cap 10). Null if the call failed. */
 export async function paymentsEnabled(): Promise<boolean | null> {
   const sb = getSupabase();

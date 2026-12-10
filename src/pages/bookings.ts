@@ -4,7 +4,7 @@ import { getSessionUser } from '../auth/flows';
 import { saveNext } from '../auth/next';
 import { cancelBooking, listBookings, type Booking } from '../booking/api';
 import { money, when } from '../booking/format';
-import { assignPro, listAvailablePros, paymentsEnabled, type AvailablePro } from '../booking/market';
+import { assignPro, unassignPro, listAvailablePros, paymentsEnabled, type AvailablePro } from '../booking/market';
 import { CANCELLABLE, CAN_CHOOSE, countOpen, deriveBookingState, liveNote, sortBookings, type BookingState } from '../booking/state';
 import { openRequestCap } from '../booking/errors';
 import { $, setStatus, showPanel, t } from './_ui';
@@ -20,6 +20,8 @@ let pendingCancel: string | null = null;
 let cap: number | null = null;
 let isOffline: () => boolean = () => false;
 let lastLoad = 0;
+// Bookings that hit assignment_limit this visit: the card shows "Finding a pro" and offers no more choosing.
+const limitHit = new Set<string>();
 
 const nameOf = (id: string): string => bookings.find((b) => b.id === id)?.pro?.public_name ?? '';
 const stateOf = (b: Booking): BookingState => deriveBookingState(b, new Date());
@@ -44,9 +46,10 @@ function proCard(b: Booking): HTMLElement | null {
 
 function row(b: Booking): HTMLLIElement {
   const st = stateOf(b);
+  const limited = limitHit.has(b.id) && (st === 'pending' || st === 'pending_slow');
   const name = b.pro?.public_name ?? '';
   const li = h('li', { class: 'card stack booking', 'data-bid': b.id });
-  const badgeKey = { unassigned: 'bookings.badge.unassigned', declined: 'bookings.badge.unassigned', pending: 'bookings.badge.pending', pending_slow: 'bookings.badge.pending' }[st as string] ?? `bookings.status.${st}`;
+  const badgeKey = limited ? 'bookings.badge.unassigned' : { unassigned: 'bookings.badge.unassigned', declined: 'bookings.badge.unassigned', pending: 'bookings.badge.pending', pending_slow: 'bookings.badge.pending' }[st as string] ?? `bookings.status.${st}`;
   const title = h('h2', { class: 'booking__title', tabindex: '-1', 'data-fid': `h:${b.id}`, text: `${serviceName(b.service)}` });
   li.append(h('div', { class: 'booking__head' }, title, h('span', { class: `badge badge--${st === 'pending' || st === 'pending_slow' || st === 'unassigned' || st === 'declined' ? 'requested' : st}`, text: t(badgeKey) })));
 
@@ -78,8 +81,8 @@ function row(b: Booking): HTMLLIElement {
   const choose = (): void => void openChoose(b);
   if (st === 'unassigned') actions.append(action(t('bookings.action.choose'), 'btn--primary', `c:${b.id}`, choose));
   if (st === 'declined') actions.append(action(t('booking.pro.declined.action'), 'btn--primary', `c:${b.id}`, choose));
-  if (st === 'pending') actions.append(action(t('bookings.action.another'), 'btn--secondary', `c:${b.id}`, choose));
-  if (st === 'pending_slow') actions.append(action(t('bookings.action.another'), 'btn--primary', `c:${b.id}`, choose));
+  if (st === 'pending' && !limited) actions.append(action(t('bookings.action.another'), 'btn--secondary', `c:${b.id}`, choose));
+  if (st === 'pending_slow' && !limited) actions.append(action(t('bookings.action.another'), 'btn--primary', `c:${b.id}`, choose));
   if (st === 'completed' && b.pro_id && b.pro?.active) actions.append(h('a', { class: 'btn btn--primary', href: `/book/?pro=${b.pro_id}`, text: t('bookings.state.completed.again', { name }) }));
   if (st === 'expired') actions.append(h('a', { class: 'btn btn--primary', href: '/book/', text: t('nav.book') }));
   if (CANCELLABLE.has(st)) actions.append(action(t('bookings.cancel.action'), 'btn--secondary', `x:${b.id}`, () => { pendingCancel = b.id; dialog.showModal(); }));
@@ -124,6 +127,7 @@ async function load(quiet = false): Promise<void> {
 
 // ---------- choose a pro ----------
 let choosing: Booking | null = null;
+let anyOnly = false; // after assignment_limit the sheet offers only Any available pro
 const chooseList = $('#choose-list');
 const chooseConfirm = $<HTMLButtonElement>('#choose-confirm');
 const chooseError = $('#choose-error');
@@ -143,7 +147,11 @@ async function fillChoose(): Promise<void> {
   $('#choose-lead').textContent = t('bookings.choose.lead', { when: when(choosing.scheduled_at) });
   const res = await listAvailablePros(choosing.property_id, choosing.service, new Date(choosing.scheduled_at), 'assign');
   if (!res.ok) { chooseMsg('book.pro.error.load'); $('#choose-retry').hidden = false; return; }
+  const anyId = 'ch-any';
+  const anyIn = h('input', { type: 'radio', name: 'choose', value: '', id: anyId, 'aria-describedby': `${anyId}-d` });
+  chooseList.append(h('label', { class: 'choice', for: anyId }, anyIn, h('span', { class: 'choice__text' }, h('span', { class: 'choice__title', text: t('book.pro.any.title') }), h('span', { class: 'field__hint', id: `${anyId}-d`, text: t('book.pro.any.body') }))));
   if (res.data.length === 0) { chooseMsg('bookings.choose.empty'); return; }
+  if (anyOnly) return;
   res.data.forEach((p: AvailablePro) => {
     const id = `ch-${p.pro_id}`;
     const input = h('input', { type: 'radio', name: 'choose', value: p.pro_id, id, 'aria-describedby': `${id}-d` });
@@ -153,6 +161,7 @@ async function fillChoose(): Promise<void> {
 
 async function openChoose(b: Booking): Promise<void> {
   choosing = b;
+  anyOnly = false;
   chooseDlg.showModal();
   $('#choose-title').focus();
   await fillChoose();
@@ -160,24 +169,41 @@ async function openChoose(b: Booking): Promise<void> {
 chooseList.addEventListener('change', () => { chooseConfirm.disabled = !chooseList.querySelector('input:checked'); });
 $('#choose-retry').addEventListener('click', () => void fillChoose());
 $('#choose-cancel').addEventListener('click', () => chooseDlg.close());
-chooseDlg.addEventListener('close', () => { const id = choosing?.id; choosing = null; if (id) (list.querySelector<HTMLElement>(`[data-fid="c:${id}"]`) ?? list.querySelector<HTMLElement>(`[data-fid="h:${id}"]`))?.focus(); });
+chooseDlg.addEventListener('close', () => { const id = choosing?.id; choosing = null; render(); if (id) (list.querySelector<HTMLElement>(`[data-fid="c:${id}"]`) ?? list.querySelector<HTMLElement>(`[data-fid="h:${id}"]`))?.focus(); });
 $('#choose-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const b = choosing;
   const pick = chooseList.querySelector<HTMLInputElement>('input:checked')?.value;
-  if (!b || !pick) return;
+  if (!b || pick === undefined) return;
   chooseConfirm.setAttribute('aria-busy', 'true');
+  if (pick === '') {
+    const u = await unassignPro(b.id);
+    chooseConfirm.removeAttribute('aria-busy');
+    if (!u.ok) {
+      chooseMsg(u.messageKey);
+      if (u.word === 'invalid_transition' || u.word === 'not_found') { chooseDlg.close(); await load(true); }
+      return;
+    }
+    limitHit.delete(b.id);
+    chooseDlg.close();
+    await load(true);
+    setStatus('bookings.state.unassigned.body');
+    return;
+  }
   const res = await assignPro(b.id, pick);
   chooseConfirm.removeAttribute('aria-busy');
   if (!res.ok) {
     if (res.word === 'pro_unavailable') { chooseMsg('bookings.error.proUnavailable'); await fillChoose(); chooseMsg('bookings.error.proUnavailable'); return; }
     if (res.word === 'assignment_limit') {
-      // Shown in the flash (calm, above the list); the sheet closes.
-      chooseDlg.close();
+      // Calm message, and the sheet narrows to Any available pro. If the customer leaves it, the card shows
+      // "Finding a pro" and no longer offers another choice.
+      limitHit.add(b.id);
+      anyOnly = true;
+      await fillChoose();
+      chooseMsg(res.messageKey);
       const el = $('#flash');
       el.textContent = tx(res.messageKey);
       el.hidden = false;
-      el.focus();
       return;
     }
     chooseMsg(res.messageKey);
