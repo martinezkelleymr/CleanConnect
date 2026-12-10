@@ -2,7 +2,7 @@
 -- Roles: anon, customer (owner of the property), stranger, assigned pro, other pros, a plain user, the lead (owner role,
 -- no JWT claims). Times: a Monday is computed from now() so the file never goes stale; DST cases use fixed dates.
 begin;
-select plan(241);
+select plan(296);
 
 -- ---------------------------------------------------------------- fixtures (database owner, no service_role: D6)
 -- Fixed times as session settings, so a client-role statement can read them: next Monday 10:00 / 15:00 and Tuesday 10:00
@@ -774,6 +774,7 @@ select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a
             and actor = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and db_user = session_user), 1::bigint, 'W4-8: a name change by the pro is audited with old, new and actor');
 select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and new_name = 'Padmini K.'), 1::bigint, 'W4-8: an unchanged name writes no audit row');
 select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and old_name is null and new_name = 'Ana R.'), 1::bigint, 'W4-8: the first name (the insert) is audited too');
+select set_config('request.jwt.claims', '', true);
 update public.pros set public_name = 'Ana R.' where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1';
 select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and new_name = 'Ana R.' and old_name = 'Padmini K.' and actor is null), 1::bigint, 'W4-8: the lead''s change is audited with a null actor');
 select throws_ok($$insert into public.pros (id, public_name) values ('b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1', 'Admin')$$, '22023', 'invalid_input', 'W4-8: the lead cannot insert a reserved name by accident either');

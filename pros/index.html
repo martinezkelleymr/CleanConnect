@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Browse vetted cleaning pros in Miami-Dade, Broward and Palm Beach. This page is coming soon." data-i18n-attr="content:pros.meta.description">
+  <meta name="description" content="Browse vetted cleaning pros in Miami-Dade, Broward and Palm Beach. See ratings, languages and services, then book." data-i18n-attr="content:pros.list.meta.description">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
@@ -33,10 +33,25 @@
     </div>
   </header>
   <main id="main" class="page container stack">
-    <h1 data-i18n="pros.title">Find cleaning pros</h1>
-    <p class="note" data-i18n="pros.status">This page is coming soon.</p>
-    <p data-i18n="pros.body">Soon you will be able to browse vetted pros near you.</p>
-    <div class="cluster"><a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a></div>
+    <p class="banner" id="offline-banner" role="status" hidden></p>
+    <section id="list-view" class="stack">
+      <h1 data-i18n="pros.title">Find cleaning pros</h1>
+      <p data-i18n="pros.lead">Vetted cleaners in Miami-Dade, Broward and Palm Beach.</p>
+      <form id="filters" class="stack card" role="search" method="post" aria-labelledby="filters-title" novalidate>
+        <h2 id="filters-title" class="visually-hidden" data-i18n="pros.filter.title">Filter pros</h2>
+        <div class="field"><label class="field__label" for="f-county" data-i18n="pros.filter.county">County</label><select id="f-county" name="county"></select></div>
+        <div class="field"><label class="field__label" for="f-service" data-i18n="pros.filter.service">Service</label><select id="f-service" name="service"></select></div>
+        <div class="field"><label class="field__label" for="f-language" data-i18n="pros.filter.language">Language</label><select id="f-language" name="language"></select></div>
+        <button type="button" class="btn btn--ghost" id="clear" hidden data-i18n="pros.filter.clear">Clear filters</button>
+      </form>
+      <p role="status" aria-live="polite" id="status" class="visually-hidden"></p>
+      <div id="alert" hidden class="stack"><p class="alert alert--error" role="alert" id="alert-text"></p><button type="button" class="btn btn--secondary" id="retry" data-i18n="auth.common.tryAgain">Try again</button></div>
+      <div id="empty" class="empty-state" hidden></div>
+      <ul class="booking-list" id="results"></ul>
+      <button type="button" class="btn btn--secondary" id="more" hidden data-i18n="pros.more">Show more pros</button>
+      <div class="cluster"><a class="btn btn--primary" href="/book/" data-i18n="pros.cta">Get a price</a></div>
+    </section>
+    <section id="profile-view" class="stack" hidden></section>
   </main>
   <footer class="site-footer">
     <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>

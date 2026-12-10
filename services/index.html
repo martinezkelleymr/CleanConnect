@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="The cleaning services you can book on CleanConnect in South Florida. Details are coming soon." data-i18n-attr="content:svc.meta.description">
+  <meta name="description" content="The cleaning services you can book on CleanConnect in South Florida, with starting prices." data-i18n-attr="content:svc.list.meta.description">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
@@ -33,16 +33,15 @@
     </div>
   </header>
   <main id="main" class="page container stack">
+    <p class="banner" id="offline-banner" role="status" hidden></p>
     <h1 data-i18n="svc.title">Services</h1>
-    <p class="note" data-i18n="svc.status">Full details are coming soon.</p>
-    <p data-i18n="svc.body">These are the kinds of cleaning you can book. Prices and what is included will be listed here soon.</p>
-    <ul class="stack">
-      <li data-i18n="svc.type.standard">Standard clean</li>
-      <li data-i18n="svc.type.deep">Deep clean</li>
-      <li data-i18n="svc.type.moveOut">Move-out clean</li>
-      <li data-i18n="svc.type.turnover">Vacation rental turnover</li>
-    </ul>
-    <div class="cluster"><a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a></div>
+    <p data-i18n="svc.lead">Pick the clean that fits.</p>
+    <aside class="note stack" id="host-callout"><h2 data-i18n="svc.host.title">Hosting a vacation rental?</h2><p data-i18n="svc.host.body">Turnovers between guests are our specialty.</p><a href="/how-it-works/" data-i18n="svc.host.link">How it works</a></aside>
+    <p role="status" aria-live="polite" id="status" class="visually-hidden"></p>
+    <div id="alert" hidden class="stack"><p class="alert alert--error" role="alert" data-i18n="svc.error.load">We couldn't load the services.</p><button type="button" class="btn btn--secondary" id="retry" data-i18n="auth.common.tryAgain">Try again</button></div>
+    <div id="empty" class="empty-state" hidden><h2 class="empty-state__title" data-i18n="svc.empty.title">Services will be listed here soon</h2><p data-i18n="svc.empty.body">You can still ask for a price.</p><a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a></div>
+    <ul class="service-grid" id="services" aria-live="off"></ul>
+    <section id="addons-section" class="stack" hidden><h2 data-i18n="svc.addons.title">Extras</h2><p data-i18n="svc.addons.lead">Add these to any clean.</p><ul class="booking-list" id="addons"></ul></section>
   </main>
   <footer class="site-footer">
     <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>

@@ -635,10 +635,13 @@ body:has(dialog[open]) { overflow: hidden; }
 .footer-help a { display: inline-flex; align-items: center; min-height: var(--cc-target); color: var(--cc-accent); font-weight: 600; }
 
 /* ---------- Link cards: external marker ---------- */
-/* External: a drawn up-right arrow (head = top and right borders, shaft = diagonal gradient). The "opens in a new tab" text is real, visually-hidden text inside the card. */
+/* External: a drawn up-right arrow, all gradients (a diagonal shaft plus two short head arms at the top-right corner). The "opens in a new tab" text is real, visually-hidden text inside the card. */
 .link-card--external::after, .link-card[target="_blank"]::after {
-  width: .875rem; height: .875rem; margin-inline-end: 0; transform: none;
-  background: linear-gradient(to top right, transparent calc(50% - 1px), var(--cc-brand) calc(50% - 1px), var(--cc-brand) calc(50% + 1px), transparent calc(50% + 1px));
+  width: .875rem; height: .875rem; margin-inline-end: 0; transform: none; border: 0;
+  background:
+    linear-gradient(var(--cc-brand), var(--cc-brand)) top right / 60% 2px no-repeat,
+    linear-gradient(var(--cc-brand), var(--cc-brand)) top right / 2px 60% no-repeat,
+    linear-gradient(to bottom right, transparent calc(50% - 1px), var(--cc-brand) calc(50% - 1px), var(--cc-brand) calc(50% + 1px), transparent calc(50% + 1px));
 }
 [dir="rtl"] .link-card--external::after, [dir="rtl"] .link-card[target="_blank"]::after { transform: scaleX(-1); }
 
@@ -710,7 +713,7 @@ body:has(dialog[open]) { overflow: hidden; }
 /* ---------- Forced colors (Windows High Contrast): replace box-shadow cues, which are removed ---------- */
 @media (forced-colors: active) {
   .link-card::after { border-color: LinkText; }
-  .link-card--external::after, .link-card[target="_blank"]::after { background-image: linear-gradient(to top right, transparent calc(50% - 1px), LinkText calc(50% - 1px), LinkText calc(50% + 1px), transparent calc(50% + 1px)); }
+  .link-card--external::after, .link-card[target="_blank"]::after { background: linear-gradient(LinkText, LinkText) top right / 60% 2px no-repeat, linear-gradient(LinkText, LinkText) top right / 2px 60% no-repeat, linear-gradient(to bottom right, transparent calc(50% - 1px), LinkText calc(50% - 1px), LinkText calc(50% + 1px), transparent calc(50% + 1px)); }
   .site-nav a[aria-current="page"] { box-shadow: none; border-bottom: 3px solid currentColor; }
   .agent-row[aria-current="true"] { box-shadow: none; border-inline-start-width: 8px; }
   .diff__line--add .diff__ln:first-child, .diff__line--del .diff__ln:first-child { box-shadow: none; border-inline-start: 4px solid currentColor; }

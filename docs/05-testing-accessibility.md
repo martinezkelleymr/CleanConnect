@@ -75,6 +75,8 @@ Run each case as the named role with `set local role` plus `set local request.jw
 | P17 | `accept_job`, `start_job`: wrong role, stranger, wrong status | refused; an RPC that touches 0 rows raises, never returns success |
 | P18 | `service_prices`: `anon` and `authenticated` read active rows only; no write grant | `42501` on write |
 
+**Later pgTAP files (`supabase/tests/database/`):** `08_booking_expiry.test.sql` (D11: the payments flag, who can change it, release rule and cap, `accept_job` L-c, the go-live script and its F14 pre-flight of unpaid open work only, 61 assertions); `09_provider_model.test.sql` (ADR 0003: pros, services, availability, applications, eligibility, `list_available_pros`, `assign_pro`, the pro RPCs, `accept_job` step 6b cases 22 to 26, the rate limit (`rate_limited`, 60 per hour and 300 per day), the 5-assignment cap, reserved pro names, audit rows with `db_user`, and the scan that no public function takes a payments-flag argument, 296 assertions); `10_service_areas_seed.test.sql` (the Census ZIP seed, 9 assertions). Locally: `supabase/tests/run-local.sh` (592 assertions in 9 files).
+
 Run time target: under 60 s on `supabase start`. Until `supabase test db` runs in CI, the plain-SQL harness in `knowledge/supabase-auth-engineer/examples/run.sh` is the reference (it is "pgTAP-style", not real pgTAP).
 
 ### 3.2 Vitest: the function guard (D6), `netlify/functions/_lib/guard.ts`

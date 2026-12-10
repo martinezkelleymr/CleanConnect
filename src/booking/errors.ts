@@ -39,8 +39,8 @@ export function errorWord(e: unknown): ErrorWord {
 
 export type ErrorContext = 'book' | 'assign' | 'cancel' | 'job' | 'hours' | 'profile' | 'apply' | 'status' | 'generic';
 
-// Keys missing from the catalog today (listed in the Wave 4 hand-off); src/pages/_mk.ts carries a fallback for each.
-export const RATE_LIMITED_KEY = 'common.error.rateLimited';
+// Same wording as pros.error.rateLimited (Wren's catalog has one sentence for every page).
+export const RATE_LIMITED_KEY = 'book.error.rateLimited';
 
 const TABLE: Record<ErrorContext, Partial<Record<ErrorWord, string>> & { default: string }> = {
   book: {
