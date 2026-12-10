@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="bookings.meta.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/bookings.ts"></script>
+</head>
+<body data-page="bookings" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <nav class="cluster" aria-label="Main" data-i18n-attr="aria-label:home.nav.label">
+        <a class="btn btn--ghost" href="/account/" data-i18n="account.title">Your account</a>
+        <a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a>
+      </nav>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <p class="alert alert--success" role="status" id="flash" hidden></p>
+    <section data-panel="loading" class="stack">
+      <h1 data-i18n="bookings.title">My bookings</h1>
+      <p><span class="spinner" aria-hidden="true"></span> <span role="status" data-i18n="common.loading">Loading...</span></p>
+    </section>
+    <section data-panel="signedout" class="stack" hidden>
+      <h1 data-i18n="bookings.signedOut.title">Log in to see your bookings</h1>
+      <a class="btn btn--primary btn--block" href="/auth/login/" data-i18n="auth.login.submit">Log in</a>
+    </section>
+    <section data-panel="error" class="stack" hidden>
+      <h1 data-i18n="bookings.title">My bookings</h1>
+      <p class="alert alert--error" role="alert" data-i18n="bookings.error.load">We couldn't load your bookings. Try again in a moment.</p>
+      <button class="btn btn--secondary" type="button" id="reload" data-i18n="auth.common.tryAgain">Try again</button>
+    </section>
+    <section data-panel="empty" class="stack" hidden>
+      <h1 data-i18n="bookings.title">My bookings</h1>
+      <p data-i18n="bookings.empty">You have no bookings yet.</p>
+      <a class="btn btn--primary btn--block" href="/book/" data-i18n="nav.book">Book a cleaning</a>
+    </section>
+    <section data-panel="main" class="stack" hidden>
+      <h1 data-i18n="bookings.title">My bookings</h1>
+      <p role="status" aria-live="polite" data-status></p>
+      <ul class="booking-list" id="list"></ul>
+    </section>
+    <dialog id="confirm-cancel" role="alertdialog" aria-labelledby="cc-title" aria-describedby="cc-body" class="card stack">
+      <h2 id="cc-title" data-i18n="bookings.cancel.title">Cancel this booking?</h2>
+      <p id="cc-body" data-i18n="bookings.cancel.body">The time slot will be released. This can't be undone.</p>
+      <div class="cluster">
+        <button class="btn btn--secondary" type="button" id="cc-keep" autofocus data-i18n="bookings.cancel.keep">Keep booking</button>
+        <button class="btn btn--primary" type="button" id="cc-confirm" data-i18n="bookings.cancel.confirm">Cancel booking</button>
+      </div>
+    </dialog>
+  </main>
+</body>
+</html>

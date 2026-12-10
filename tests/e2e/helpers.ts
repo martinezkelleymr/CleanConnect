@@ -85,5 +85,7 @@ export const PAGES: PageSpec[] = [
   { path: '/auth/mfa/', name: 'mfa', banner: true },
   { path: '/auth/mfa/enroll/', name: 'mfa-enroll', banner: true },
   { path: '/account/', name: 'account', banner: true },
+  { path: '/book/', name: 'book', banner: true },
+  { path: '/bookings/', name: 'bookings', banner: true },
   { path: '/404.html', name: '404', banner: false },
 ];

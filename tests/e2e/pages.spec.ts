@@ -141,3 +141,11 @@ test('dark mode: login has no serious axe violations', async ({ page }) => {
   await open(page, '/auth/login/', 'en');
   expect((await axeSeriousOrCritical(page)).map((v) => v.id)).toEqual([]);
 });
+
+// Regression: a closed <dialog> with layout classes (.card .stack) was shown on page load.
+for (const path of ['/account/', '/bookings/']) {
+  test(`closed dialogs stay hidden on ${path}`, async ({ page }) => {
+    await open(page, path, 'en');
+    for (const d of await page.locator('dialog').all()) await expect(d).toBeHidden();
+  });
+}

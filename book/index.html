@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="book.meta.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/book.ts"></script>
+</head>
+<body data-page="book" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <nav class="cluster" aria-label="Main" data-i18n-attr="aria-label:home.nav.label">
+        <a class="btn btn--ghost" href="/bookings/" data-i18n="nav.bookings">My bookings</a>
+        <a class="btn btn--ghost" href="/account/" data-i18n="account.title">Your account</a>
+      </nav>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <section data-panel="loading" class="stack">
+      <h1 data-i18n="book.title">Book a cleaning</h1>
+      <p><span class="spinner" aria-hidden="true"></span> <span role="status" data-i18n="common.loading">Loading...</span></p>
+    </section>
+    <section data-panel="signedout" class="stack" hidden>
+      <h1 data-i18n="book.signedOut.title">Log in to book a cleaning</h1>
+      <p data-i18n="book.signedOut.body">You need an account to book. It's free.</p>
+      <a class="btn btn--primary btn--block" href="/auth/login/" data-i18n="auth.login.submit">Log in</a>
+      <a class="btn btn--secondary btn--block" href="/auth/signup/" data-i18n="home.cta.signup">Sign up</a>
+    </section>
+    <section data-panel="error" class="stack" hidden>
+      <h1 data-i18n="book.title">Book a cleaning</h1>
+      <p class="alert alert--error" role="alert" data-i18n="book.error.load">We couldn't load booking options. Try again in a moment.</p>
+      <button class="btn btn--secondary" type="button" id="reload" data-i18n="auth.common.tryAgain">Try again</button>
+    </section>
+    <section data-panel="main" class="stack" hidden>
+      <h1 data-i18n="book.title">Book a cleaning</h1>
+      <p data-i18n="book.lead">Tell us about the place and pick a time. You'll see the full price before you send the request.</p>
+      <form id="book-form" class="stack" novalidate>
+        <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+
+        <fieldset class="card stack">
+          <legend data-i18n="book.place.title">Your place</legend>
+          <div class="field" id="place-pick">
+            <label class="field__label" for="property" data-i18n="book.place.pick">Which place?</label>
+            <select id="property" name="property"></select>
+          </div>
+          <div class="stack" id="new-place">
+            <div class="field">
+              <label class="field__label" for="address" data-i18n="book.place.address">Street address</label>
+              <input class="input" id="address" name="address" type="text" autocomplete="street-address" maxlength="200" required aria-describedby="address-error">
+              <p class="field__error" id="address-error" hidden></p>
+            </div>
+            <div class="field">
+              <label class="field__label" for="zip" data-i18n="book.place.zip">ZIP code</label>
+              <input class="input" id="zip" name="zip" type="text" inputmode="numeric" autocomplete="postal-code" maxlength="5" required aria-describedby="zip-hint zip-error">
+              <p class="field__hint" id="zip-hint" data-i18n="book.place.zipHint">Miami-Dade, Broward or Palm Beach.</p>
+              <p class="field__error" id="zip-error" hidden></p>
+            </div>
+            <div class="field">
+              <label class="field__label" for="kind" data-i18n="book.place.kind">Type of place</label>
+              <select id="kind" name="kind">
+                <option value="home" data-i18n="book.kind.home">My home</option>
+                <option value="str" data-i18n="book.kind.str">Vacation rental (Airbnb)</option>
+                <option value="rental" data-i18n="book.kind.rental">Long-term rental</option>
+                <option value="investment" data-i18n="book.kind.investment">Investment property</option>
+              </select>
+            </div>
+          </div>
+          <div class="cluster">
+            <div class="field">
+              <label class="field__label" for="beds" data-i18n="book.place.beds">Bedrooms</label>
+              <select id="beds" name="beds"></select>
+            </div>
+            <div class="field">
+              <label class="field__label" for="baths" data-i18n="book.place.baths">Bathrooms</label>
+              <select id="baths" name="baths"></select>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card stack">
+          <legend data-i18n="book.service.title">Type of cleaning</legend>
+          <div class="stack" id="services"></div>
+        </fieldset>
+
+        <fieldset class="card stack">
+          <legend data-i18n="book.addons.title">Extras (optional)</legend>
+          <div class="stack" id="addons"></div>
+        </fieldset>
+
+        <fieldset class="card stack">
+          <legend data-i18n="book.when.title">When</legend>
+          <div class="field">
+            <label class="field__label" for="date" data-i18n="book.when.date">Date</label>
+            <input class="input" id="date" name="date" type="date" required aria-describedby="date-error">
+            <p class="field__error" id="date-error" hidden></p>
+          </div>
+          <div class="field">
+            <label class="field__label" for="time" data-i18n="book.when.time">Start time</label>
+            <select id="time" name="time"></select>
+            <p class="field__hint" data-i18n="book.when.tz">South Florida time.</p>
+          </div>
+        </fieldset>
+
+        <section class="card stack" aria-labelledby="price-title">
+          <h2 id="price-title" data-i18n="book.price.title">Your price</h2>
+          <dl class="price-summary">
+            <div><dt data-i18n="book.price.cleaning">Cleaning</dt><dd id="p-price">-</dd></div>
+            <div><dt data-i18n="book.price.fee">Booking fee</dt><dd id="p-fee">-</dd></div>
+            <div class="price-summary__total"><dt data-i18n="book.price.total">Total</dt><dd id="p-total">-</dd></div>
+          </dl>
+          <p role="status" aria-live="polite" id="price-status" class="visually-hidden"></p>
+          <p class="alert alert--error" role="alert" id="price-error" hidden></p>
+          <p class="alert alert--info" id="test-prices" data-i18n="book.price.test" hidden>These are test prices while we get ready to launch.</p>
+          <p class="field__hint" data-i18n="book.price.noCharge">You won't be charged now. We'll confirm your request first.</p>
+        </section>
+
+        <button class="btn btn--primary btn--block" type="submit" id="submit" data-requires-auth data-i18n="book.submit">Send booking request</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

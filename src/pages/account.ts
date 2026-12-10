@@ -1,8 +1,8 @@
 import '../main';
-import { getProfile, getSessionUser, logOut } from '../auth/flows';
+import { getProfile, getSessionUser, logOut, updateProfile } from '../auth/flows';
 import { saveNext } from '../auth/next';
 import { t } from '../i18n';
-import { $, FLASH, go, setStatus, showPanel } from './_ui';
+import { $, FLASH, go, isBusy, setBusy, setStatus, showPanel } from './_ui';
 
 const dialog = $<HTMLDialogElement>('#confirm-all');
 const logoutAll = $<HTMLButtonElement>('#logout-all');
@@ -25,7 +25,7 @@ async function load(): Promise<void> {
     if (!user) { saveNext('/account/'); return showPanel('signedout'); }
     const profile = await getProfile();
     $('#acc-email').textContent = user.email;
-    $('#acc-name').textContent = profile?.display_name || '-';
+    $<HTMLInputElement>('#acc-name').value = profile?.display_name ?? '';
     showPanel('main');
   } catch {
     showPanel('error');
@@ -51,4 +51,14 @@ $('#ca-confirm').addEventListener('click', async () => {
   if (!res.ok) return setStatus(res.messageKey);
   try { sessionStorage.setItem(FLASH, 'auth.logoutAll.done'); } catch { /* ignore */ }
   go('/');
+});
+
+const saveBtn = $<HTMLButtonElement>('#profile-save');
+$<HTMLFormElement>('#profile-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (isBusy(saveBtn)) return;
+  setBusy(saveBtn, true, 'account.saving', 'account.save');
+  const res = await updateProfile({ display_name: $<HTMLInputElement>('#acc-name').value });
+  setBusy(saveBtn, false, 'account.saving', 'account.save');
+  setStatus(res.ok ? 'account.saved' : res.messageKey, undefined, $('#profile-status'));
 });

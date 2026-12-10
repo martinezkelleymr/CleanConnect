@@ -18,9 +18,11 @@
   <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
   <header class="site-header">
     <div class="container cluster">
-      <a href="/" data-i18n="common.back">Back</a>
       <a href="/" data-i18n="common.appName">CleanConnect</a>
-      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <nav class="cluster" aria-label="Main" data-i18n-attr="aria-label:home.nav.label">
+        <a class="btn btn--ghost" href="/bookings/" data-i18n="nav.bookings">My bookings</a>
+        <a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a>
+      </nav>
       <div data-lang-toggle></div>
     </div>
   </header>
@@ -41,12 +43,25 @@
     </section>
     <section data-panel="main" class="stack" hidden>
       <h1 data-i18n="account.title">Your account</h1>
-      <div class="card stack">
-        <dl class="stack">
-          <div><dt data-i18n="account.email.label">Email</dt><dd id="acc-email"></dd></div>
-          <div><dt data-i18n="account.displayName.label">Display name</dt><dd id="acc-name"></dd></div>
-        </dl>
+      <p data-i18n="account.lead">Book a cleaning or check on the ones you've booked.</p>
+      <div class="cluster">
+        <a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a>
+        <a class="btn btn--secondary" href="/bookings/" data-i18n="nav.bookings">My bookings</a>
       </div>
+      <h2 data-i18n="account.profile.title">Profile</h2>
+      <form id="profile-form" class="card stack" novalidate>
+        <div class="field">
+          <span class="field__label" data-i18n="account.email.label">Email</span>
+          <p id="acc-email"></p>
+        </div>
+        <div class="field">
+          <label class="field__label" for="acc-name" data-i18n="account.displayName.label">Display name</label>
+          <input class="input" id="acc-name" name="display_name" type="text" autocomplete="name" maxlength="80" aria-describedby="acc-name-hint">
+          <p class="field__hint" id="acc-name-hint" data-i18n="account.displayName.hint"></p>
+        </div>
+        <p role="status" aria-live="polite" id="profile-status"></p>
+        <button class="btn btn--secondary" type="submit" id="profile-save" data-i18n="account.save">Save</button>
+      </form>
       <h2 data-i18n="account.security.title">Security</h2>
       <p role="status" aria-live="polite" data-status></p>
       <div class="stack">

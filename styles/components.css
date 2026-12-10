@@ -201,3 +201,36 @@ form .btn { width: 100%; }
 @media (prefers-reduced-transparency: reduce) {
   .site-header, .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+
+/* ---------- Booking ---------- */
+fieldset.card { margin: 0; min-width: 0; }
+fieldset.card > legend {
+  float: left; width: 100%; padding: 0; margin-bottom: var(--cc-space-2);
+  font-size: var(--cc-text-20); font-weight: 600;
+}
+fieldset.card > legend + * { clear: both; }
+.choice {
+  display: flex; gap: var(--cc-space-3); align-items: flex-start;
+  min-height: var(--cc-target); padding: var(--cc-space-3);
+  border: 1px solid var(--cc-separator); border-radius: var(--cc-radius-m); cursor: pointer;
+}
+.choice:has(input:checked) { border-color: var(--cc-brand); border-width: 2px; }
+.choice input { flex: none; margin-top: .15rem; }
+.choice__text { display: grid; gap: .125rem; }
+.choice__title { font-weight: 600; }
+.price-summary { display: grid; gap: var(--cc-space-2); margin: 0; }
+.price-summary > div { display: flex; justify-content: space-between; gap: var(--cc-space-3); }
+.price-summary dt { color: var(--cc-label-secondary); }
+.price-summary dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.price-summary__total { border-top: 1px solid var(--cc-separator); padding-top: var(--cc-space-2); font-weight: 700; }
+.price-summary__total dt { color: inherit; }
+.booking-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cc-space-4); }
+.booking__head { display: flex; justify-content: space-between; align-items: center; gap: var(--cc-space-3); flex-wrap: wrap; }
+.booking__title { margin: 0; font-size: var(--cc-text-20); }
+.badge {
+  display: inline-block; padding: .25rem .75rem; border-radius: var(--cc-radius-pill);
+  font-size: var(--cc-text-13); font-weight: 600; border: 1px solid currentColor;
+}
+.badge--accepted, .badge--in_progress, .badge--completed { color: var(--cc-success); background: var(--cc-success-bg); }
+.badge--requested { color: var(--cc-warning); background: var(--cc-warning-bg); }
+.badge--cancelled, .badge--expired, .badge--disputed { color: var(--cc-label-secondary); }

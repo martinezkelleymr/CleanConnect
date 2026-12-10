@@ -19,6 +19,6 @@ if (isAuthConfigured()) {
   void getSessionUser().then((user) => {
     if (!user) return;
     $$('[data-guest]').forEach((el) => { el.hidden = true; });
-    $('#nav-account').hidden = false;
+    $$('[data-member]').forEach((el) => { el.hidden = false; });
   }).catch(() => undefined);
 }

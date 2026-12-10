@@ -20,7 +20,8 @@
     <div class="container cluster">
       <a href="/" data-i18n="common.appName">CleanConnect</a>
       <nav class="cluster" aria-label="Main" data-i18n-attr="aria-label:home.nav.label">
-        <a class="btn btn--ghost" href="/account/" id="nav-account" data-i18n="account.title" hidden>Your account</a>
+        <a class="btn btn--ghost" href="/account/" id="nav-account" data-member data-i18n="account.title" hidden>Your account</a>
+        <a class="btn btn--primary" href="/book/" data-member data-i18n="nav.book" hidden>Book a cleaning</a>
         <a class="btn btn--ghost" href="/auth/login/" data-guest data-i18n="home.cta.login">Log in</a>
         <a class="btn btn--primary" href="/auth/signup/" data-guest data-i18n="home.cta.signup">Sign up</a>
       </nav>
@@ -35,6 +36,8 @@
       <div class="cluster">
         <a class="btn btn--primary" href="/auth/signup/" data-guest data-i18n="home.cta.signup">Sign up</a>
         <a class="btn btn--secondary" href="/auth/login/" data-guest data-i18n="home.cta.login">Log in</a>
+        <a class="btn btn--primary" href="/book/" data-member data-i18n="nav.book" hidden>Book a cleaning</a>
+        <a class="btn btn--secondary" href="/bookings/" data-member data-i18n="nav.bookings" hidden>My bookings</a>
       </div>
       <p class="field__hint" data-i18n="home.hero.note"></p>
     </section>
