@@ -2,7 +2,7 @@
 // CI secret scan (docs/03 section 4, decision D6). Usage: node tests/secret-scan.mjs [dir ...]
 // With no arguments it scans the tracked files of the repository (git ls-files) and dist/ if present.
 // Rule 1: secret VALUE shapes fail everywhere, with no path exceptions.
-// Rule 2: the bare names SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY fail outside the allow-list.
+// Rule 2: the bare names of the Supabase secret and service-role keys fail outside the allow-list.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import path from 'node:path';
@@ -45,7 +45,7 @@ export function scanText(relPath, text) {
       if (re.test(line)) findings.push({ file: relPath, line: i + 1, rule });
     }
     if (NAME_RE.test(line) && !nameAllowed(relPath, line)) {
-      findings.push({ file: relPath, line: i + 1, rule: 'forbidden name SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY outside allow-list (D6)' });
+      findings.push({ file: relPath, line: i + 1, rule: 'forbidden Supabase secret/service-role key name outside allow-list (D6)' });
     }
   });
   return findings;
