@@ -39,13 +39,18 @@ export class ConsoleError extends Error {
   readonly retryAfterSeconds: number | undefined;
   /** Validation details for the model (tool_result) or the audit log. Never sent to the browser as-is. */
   readonly details: string[] | undefined;
-  constructor(status: number, code: string, opts: { retryAfterSeconds?: number; details?: string[] } = {}) {
+  /** Extra fields that ARE safe for the browser (e.g. the commit SHA on already_committed). Our own values only. */
+  readonly data: Readonly<Record<string, string | number | boolean | null>> | undefined;
+  constructor(status: number, code: string, opts: {
+    retryAfterSeconds?: number; details?: string[]; data?: Record<string, string | number | boolean | null>;
+  } = {}) {
     super(code);
     this.name = 'ConsoleError';
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = opts.retryAfterSeconds;
     this.details = opts.details;
+    this.data = opts.data;
   }
 }
 
