@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.checkEmail.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/check-email.ts"></script>
+</head>
+<body data-page="check-email">
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/auth/signup/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 id="ce-title" data-i18n="auth.checkEmail.title">Check your email</h1>
+    <p id="ce-body"></p>
+    <section data-panel="code" class="stack">
+      <p class="alert alert--info" id="standalone-tip" data-i18n="auth.checkEmail.tip.standalone" hidden></p>
+      <form id="code-form" class="stack" novalidate>
+    <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+        <div class="field">
+          <label class="field__label" for="code" data-i18n="auth.checkEmail.code.label">Code from the email</label>
+          <input class="input input--code" id="code" name="code" type="text" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" maxlength="14" autocapitalize="none" spellcheck="false" aria-describedby="code-help code-error">
+          <p class="field__hint" id="code-help" data-i18n="auth.checkEmail.codeHelp">It works for 15 minutes.</p>
+          <p class="field__error" id="code-error" hidden></p>
+        </div>
+        <button class="btn btn--primary btn--block" type="submit" id="submit" data-i18n="auth.checkEmail.submit">Confirm email</button>
+      </form>
+      <!-- TODO(Argus): Turnstile region for "Send again" when approved -->
+      <p role="status" aria-live="polite" id="resend-status"></p>
+      <button class="btn btn--secondary btn--block" type="button" id="resend" data-i18n="auth.checkEmail.resend">Send again</button>
+      <p><a href="/auth/signup/" data-i18n="auth.checkEmail.wrongAddress">Wrong address? Use a different email</a></p>
+      <p class="field__hint" data-i18n="auth.checkEmail.noEmail">No email yet?</p>
+    </section>
+    <section data-panel="done" class="stack" hidden>
+      <p role="status" data-i18n="auth.confirmed.body">You're signed in.</p>
+      <a class="btn btn--primary btn--block" id="done-link" href="/" data-i18n="auth.confirmed.goHome">Go to Home</a>
+    </section>
+  </main>
+</body>
+</html>

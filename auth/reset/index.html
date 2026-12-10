@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.reset.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/reset.ts"></script>
+</head>
+<body data-page="reset" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/auth/login/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <section data-panel="loading" class="stack">
+      <h1 data-i18n="auth.callback.title">Signing you in...</h1>
+      <p><span class="spinner" aria-hidden="true"></span> <span role="status" data-i18n="auth.callback.status">Please wait.</span></p>
+    </section>
+    <section data-panel="form" class="stack" hidden>
+      <h1 data-i18n="auth.reset.title">Choose a new password</h1>
+      <form id="reset-form" class="stack" novalidate>
+    <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+    <div class="field">
+      <label class="field__label" for="password" data-i18n="auth.reset.label">Password</label>
+      <input class="input" id="password" name="password" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" required aria-describedby="password-hint password-error">
+      <button class="btn btn--ghost" type="button" id="password-toggle" aria-controls="password" aria-pressed="false">Show password</button>
+      <span class="visually-hidden" role="status" id="password-live"></span>
+      <p class="field__hint" id="password-hint" data-i18n="auth.password.hint">At least 12 characters.</p>
+      <ul class="password-rules" id="password-rules" data-password-rules></ul>
+      <p class="field__error" id="password-error" hidden></p>
+    </div>
+        <button class="btn btn--primary btn--block" type="submit" id="submit" data-requires-auth data-i18n="auth.reset.submit">Save new password</button>
+      </form>
+    </section>
+    <section data-panel="success" class="stack" hidden>
+      <h1 data-i18n="auth.reset.success.title">Password updated</h1>
+      <p role="status" data-i18n="auth.reset.success.body">Your new password is saved.</p>
+      <p id="others-note" data-i18n="auth.reset.success.others"></p>
+      <a class="btn btn--primary btn--block" id="success-link" href="/" data-i18n="auth.common.continue">Continue</a>
+    </section>
+    <section data-panel="browser" class="stack" hidden>
+      <h1 data-i18n="auth.reset.browser.title">Password updated</h1>
+      <p role="status" data-i18n="auth.reset.browser.signedIn">You're signed in on this browser.</p>
+      <p data-i18n="auth.reset.browser.appIntro"></p>
+      <ol>
+        <li data-i18n="auth.reset.browser.step1"></li>
+        <li data-i18n="auth.reset.browser.step2"></li>
+      </ol>
+      <p class="field__hint" data-i18n="auth.reset.browser.draftNote"></p>
+      <a class="btn btn--primary btn--block" href="/" data-i18n="auth.reset.browser.continue">Continue in this browser</a>
+    </section>
+    <section data-panel="error" class="stack" hidden>
+      <h1 id="err-title"></h1>
+      <p id="err-body"></p>
+      <a class="btn btn--primary btn--block" href="/auth/forgot/" data-i18n="auth.error.linkExpired.action">Send a new link</a>
+      <p><a href="/auth/login/" data-i18n="auth.forgot.back">Back to log in</a></p>
+    </section>
+  </main>
+</body>
+</html>

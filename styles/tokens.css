@@ -1,0 +1,140 @@
+/* CleanConnect design tokens (Apple-inspired liquid glass; our own brand).
+   Contrast checked with knowledge/ui-designer-apple-liquid-glass/examples/02-contrast.mjs.
+   Light: label 15.2:1, label-secondary 6.7:1, brand on white 6.3:1.
+   Dark:  label 16.9:1, label-secondary 8.1:1, brand on bg 10.1:1. */
+:root {
+  color-scheme: light dark;
+
+  /* Color (light) */
+  --cc-brand: #0a6b6f;            /* teal; 6.28:1 on white, white text on it 6.28:1 */
+  --cc-brand-strong: #07565a;     /* pressed */
+  --cc-on-brand: #ffffff;
+  --cc-accent: #0a5c8f;           /* links/info blue; 7.1:1 on white */
+  --cc-bg: #eef3f4;
+  --cc-bg-grad-a: #dff1f0;
+  --cc-bg-grad-b: #eef3f4;
+  --cc-surface: #ffffff;
+  --cc-surface-2: #f6f9fa;
+  --cc-label: #1c1c1e;
+  --cc-label-secondary: #4f565c;  /* 6.66:1 on bg */
+  --cc-separator: #c9d2d6;
+  --cc-control-border: #7d878e;   /* 3.28:1+ on bg, UI part >= 3:1 */
+  --cc-success: #1b6b3a;
+  --cc-warning: #8a5300;
+  --cc-danger: #b3261e;
+  --cc-info: #0a5c8f;
+  --cc-success-bg: #e6f4ea;
+  --cc-warning-bg: #fff3df;
+  --cc-danger-bg: #fdeceb;
+  --cc-info-bg: #e5f1fa;
+  --cc-focus: #0a5c8f;
+
+  /* Type */
+  --cc-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --cc-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --cc-text-34: 2.125rem;
+  --cc-text-28: 1.75rem;
+  --cc-text-22: 1.375rem;
+  --cc-text-20: 1.25rem;
+  --cc-text-17: 1.0625rem;
+  --cc-text-15: .9375rem;
+  --cc-text-13: .8125rem;
+  --cc-text-12: .75rem;
+
+  /* Spacing (4px base), radius */
+  --cc-space-1: .25rem;
+  --cc-space-2: .5rem;
+  --cc-space-3: .75rem;
+  --cc-space-4: 1rem;
+  --cc-space-5: 1.25rem;
+  --cc-space-6: 1.5rem;
+  --cc-space-8: 2rem;
+  --cc-space-11: 2.75rem;
+  --cc-radius-s: 10px;
+  --cc-radius-m: 14px;
+  --cc-radius-l: 20px;
+  --cc-radius-xl: 28px;
+  --cc-radius-pill: 999px;
+  --cc-target: 44px;
+
+  /* Materials. Bars stay >= 88% opaque so text keeps 4.5:1 over any backdrop. */
+  --cc-glass-thin: color-mix(in srgb, var(--cc-surface) 78%, transparent);
+  --cc-glass-regular: color-mix(in srgb, var(--cc-surface) 88%, transparent);
+  --cc-glass-thick: color-mix(in srgb, var(--cc-surface) 94%, transparent);
+  --cc-glass-blur: blur(20px) saturate(1.6);
+  --cc-glass-border: color-mix(in srgb, #ffffff 55%, transparent);
+  --cc-glass-highlight: inset 0 1px 0 rgb(255 255 255 / .6);
+  --cc-shadow-1: 0 1px 2px rgb(16 32 40 / .06), 0 4px 14px rgb(16 32 40 / .06);
+  --cc-shadow-2: 0 8px 28px rgb(16 32 40 / .14);
+
+  /* Motion */
+  --cc-ease: cubic-bezier(.2, .8, .2, 1);
+  --cc-dur-1: 150ms;
+  --cc-dur-2: 250ms;
+  --cc-dur-3: 400ms;
+
+  /* Layout */
+  --cc-max: 68rem;
+  --cc-measure: 38rem;
+  --cc-header-h: 3.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cc-brand: #4fd1c5;          /* 10.1:1 on bg */
+    --cc-brand-strong: #7fe3da;
+    --cc-on-brand: #04201f;       /* 9.1:1 on brand */
+    --cc-accent: #7cc4ff;
+    --cc-bg: #0d1214;
+    --cc-bg-grad-a: #11262a;
+    --cc-bg-grad-b: #0d1214;
+    --cc-surface: #1a2125;
+    --cc-surface-2: #222a2f;
+    --cc-label: #f2f2f7;
+    --cc-label-secondary: #a3abb1; /* 8.1:1 on bg, 7.0:1 on surface */
+    --cc-separator: #2f393f;
+    --cc-control-border: #6b767d;  /* 3.5:1 on surface */
+    --cc-success: #6fdc8c;
+    --cc-warning: #ffc266;
+    --cc-danger: #ff8a80;
+    --cc-info: #7cc4ff;
+    --cc-success-bg: #12291a;
+    --cc-warning-bg: #2d2210;
+    --cc-danger-bg: #2f1715;
+    --cc-info-bg: #102334;
+    --cc-focus: #7cc4ff;
+    --cc-glass-border: color-mix(in srgb, #ffffff 14%, transparent);
+    --cc-glass-highlight: inset 0 1px 0 rgb(255 255 255 / .1);
+    --cc-shadow-1: 0 1px 2px rgb(0 0 0 / .4), 0 4px 14px rgb(0 0 0 / .3);
+    --cc-shadow-2: 0 8px 28px rgb(0 0 0 / .55);
+  }
+}
+
+/* Increased contrast: stronger borders and text, opaque materials. */
+@media (prefers-contrast: more) {
+  :root {
+    --cc-label-secondary: var(--cc-label);
+    --cc-separator: var(--cc-control-border);
+    --cc-glass-regular: var(--cc-surface);
+    --cc-glass-thin: var(--cc-surface);
+    --cc-glass-thick: var(--cc-surface);
+    --cc-glass-border: var(--cc-label);
+  }
+}
+
+/* Reduced transparency: solid surfaces everywhere. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --cc-glass-thin: var(--cc-surface);
+    --cc-glass-regular: var(--cc-surface);
+    --cc-glass-thick: var(--cc-surface);
+    --cc-glass-blur: none;
+    --cc-glass-border: var(--cc-separator);
+    --cc-glass-highlight: none;
+  }
+}
+
+/* Reduced motion: no transitions or animation (spinner becomes a static ring + label). */
+@media (prefers-reduced-motion: reduce) {
+  :root { --cc-dur-1: 0ms; --cc-dur-2: 0ms; --cc-dur-3: 0ms; }
+}

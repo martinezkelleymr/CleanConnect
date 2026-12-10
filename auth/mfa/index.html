@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.mfa.challenge.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/mfa.ts"></script>
+</head>
+<body data-page="mfa" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 data-i18n="auth.mfa.challenge.title">Enter your authenticator code</h1>
+    <p data-i18n="auth.mfa.challenge.body">Open your authenticator app.</p>
+    <form id="mfa-form" class="stack" novalidate>
+    <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+        <div class="field">
+          <label class="field__label" for="code" data-i18n="auth.mfa.common.codeLabel">6-digit code from your app</label>
+          <input class="input input--code" id="code" name="code" type="text" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" maxlength="7" autocapitalize="none" spellcheck="false" aria-describedby="code-hint code-error">
+          <p class="field__hint" id="code-hint" data-i18n="auth.mfa.common.codeHint">The code changes every 30 seconds.</p>
+          <p class="field__error" id="code-error" hidden></p>
+        </div>
+        <button class="btn btn--primary btn--block" type="submit" id="submit" disabled data-i18n="auth.mfa.challenge.submit">Verify</button>
+    </form>
+    <p role="status" aria-live="polite" data-status></p>
+    <p data-i18n="auth.mfa.common.lost">Lost your authenticator? Contact the project lead.</p>
+    <button class="btn btn--ghost" type="button" id="logout" data-i18n="auth.logout.action">Log out</button>
+  </main>
+</body>
+</html>

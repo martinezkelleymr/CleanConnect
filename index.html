@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="home.meta.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Book vetted cleaning pros in Miami-Dade, Broward and Palm Beach." data-i18n-attr="content:home.meta.description">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/home.ts"></script>
+</head>
+<body data-page="home">
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <nav class="cluster" aria-label="Main" data-i18n-attr="aria-label:home.nav.label">
+        <a class="btn btn--ghost" href="/account/" id="nav-account" data-i18n="account.title" hidden>Your account</a>
+        <a class="btn btn--ghost" href="/auth/login/" data-guest data-i18n="home.cta.login">Log in</a>
+        <a class="btn btn--primary" href="/auth/signup/" data-guest data-i18n="home.cta.signup">Sign up</a>
+      </nav>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main">
+    <p class="alert alert--info" role="status" id="flash" hidden></p>
+    <section class="hero container stack">
+      <h1 class="hero__title" data-i18n="home.hero.title">A clean place, without the chasing.</h1>
+      <p class="hero__lead" data-i18n="home.hero.body"></p>
+      <div class="cluster">
+        <a class="btn btn--primary" href="/auth/signup/" data-guest data-i18n="home.cta.signup">Sign up</a>
+        <a class="btn btn--secondary" href="/auth/login/" data-guest data-i18n="home.cta.login">Log in</a>
+      </div>
+      <p class="field__hint" data-i18n="home.hero.note"></p>
+    </section>
+    <section class="page container stack" aria-labelledby="who-title">
+      <h2 id="who-title" data-i18n="home.audience.title"></h2>
+      <p data-i18n="home.audience.intro"></p>
+      <div class="feature-grid">
+        <article class="feature">
+          <h3 data-i18n="home.audience.homeowners.title"></h3>
+          <p data-i18n="home.audience.homeowners.body"></p>
+        </article>
+        <article class="feature">
+          <h3 data-i18n="home.audience.hosts.title"></h3>
+          <p data-i18n="home.audience.hosts.body"></p>
+        </article>
+        <article class="feature">
+          <h3 data-i18n="home.audience.landlords.title"></h3>
+          <p data-i18n="home.audience.landlords.body"></p>
+        </article>
+        <article class="feature">
+          <h3 data-i18n="home.audience.managers.title"></h3>
+          <p data-i18n="home.audience.managers.body"></p>
+        </article>
+        <article class="feature">
+          <h3 data-i18n="home.audience.investors.title"></h3>
+          <p data-i18n="home.audience.investors.body"></p>
+        </article>
+      </div>
+    </section>
+    <section class="page container stack" aria-labelledby="area-title">
+      <h2 id="area-title" data-i18n="home.area.title"></h2>
+      <p data-i18n="home.area.body"></p>
+      <ul class="cluster">
+        <li data-i18n="home.area.miamiDade"></li>
+        <li data-i18n="home.area.broward"></li>
+        <li data-i18n="home.area.palmBeach"></li>
+      </ul>
+    </section>
+    <section class="page container stack" aria-labelledby="close-title">
+      <h2 id="close-title" data-i18n="home.closing.title"></h2>
+      <p data-i18n="home.closing.body"></p>
+      <div class="cluster">
+        <a class="btn btn--primary" href="/auth/signup/" data-guest data-i18n="home.cta.signup">Sign up</a>
+        <a class="btn btn--secondary" href="/auth/login/" data-guest data-i18n="home.cta.login">Log in</a>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="container stack">
+      <p data-i18n="home.footer.tagline"></p>
+      <p><a href="mailto:support@cleanconnect.com" data-i18n="home.footer.email">support@cleanconnect.com</a></p>
+      <p data-i18n="home.footer.copyright"></p>
+    </div>
+  </footer>
+</body>
+</html>

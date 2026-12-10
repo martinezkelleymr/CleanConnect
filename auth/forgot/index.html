@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.forgot.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/forgot.ts"></script>
+</head>
+<body data-page="forgot" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/auth/login/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <section data-panel="form" class="stack">
+      <h1 data-i18n="auth.forgot.title">Forgot your password?</h1>
+      <p data-i18n="auth.forgot.body">Enter your email and we'll send you a link.</p>
+      <form id="forgot-form" class="stack" novalidate>
+    <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+    <div class="field">
+      <label class="field__label" for="email" data-i18n="auth.common.email.label">Email</label>
+      <input class="input" id="email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" required aria-describedby="email-error">
+      <p class="field__error" id="email-error" hidden></p>
+    </div>
+        <button class="btn btn--primary btn--block" type="submit" id="submit" data-requires-auth data-i18n="auth.forgot.submit">Send reset link</button>
+      </form>
+      <p><a href="/auth/login/" data-i18n="auth.forgot.back">Back to log in</a></p>
+    </section>
+    <section data-panel="sent" class="stack" hidden>
+      <h1 data-i18n="auth.forgot.sent.title">Check your email</h1>
+      <p role="status" id="sent-body"></p>
+      <p data-i18n="auth.forgot.sameDevice">Open the link on this same device.</p>
+      <p id="ios-note" data-i18n="auth.forgot.iosNote" hidden>iPhone note</p>
+      <p role="status" aria-live="polite" id="resend-status"></p>
+      <button class="btn btn--secondary btn--block" type="button" id="resend" data-requires-auth data-i18n="auth.checkEmail.resend">Send again</button>
+      <p><a href="/auth/login/" data-i18n="auth.forgot.back">Back to log in</a></p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.mfa.enroll.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/mfa-enroll.ts"></script>
+</head>
+<body data-page="mfa-enroll" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/auth/login/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 data-i18n="auth.mfa.enroll.title">Set up your authenticator</h1>
+    <p data-i18n="auth.mfa.enroll.intro">The console needs a code from an authenticator app.</p>
+    <section class="stack" id="enroll-loading">
+      <p><span class="spinner" aria-hidden="true"></span> <span role="status" aria-busy="true" data-i18n="auth.mfa.enroll.loading">Preparing your code...</span></p>
+    </section>
+    <div class="alert alert--error" role="alert" id="enroll-error" hidden>
+      <span data-i18n="auth.mfa.error.setupFailed">We couldn't start the setup.</span>
+      <button class="btn btn--secondary" type="button" id="enroll-retry" data-i18n="auth.common.tryAgain">Try again</button>
+    </div>
+    <form id="mfa-form" class="stack" novalidate hidden>
+    <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+      <h2 data-i18n="auth.mfa.enroll.step1.title">Step 1</h2>
+      <p data-i18n="auth.mfa.enroll.step1.body">Scan this code.</p>
+      <div class="qr"><img id="qr" width="200" height="200" alt="" data-i18n-attr="alt:auth.mfa.enroll.qr.alt"></div>
+      <p data-i18n="auth.mfa.enroll.key.intro">Can't scan the code?</p>
+      <p class="secret-key" id="secret" translate="no"></p>
+      <button class="btn btn--secondary" type="button" id="copy" data-i18n="auth.mfa.enroll.key.copy">Copy key</button>
+      <a class="btn btn--ghost" id="open-app" href="#" hidden data-i18n="auth.mfa.enroll.openApp">Open in your authenticator app</a>
+      <p role="status" aria-live="polite" data-status></p>
+      <h2 data-i18n="auth.mfa.enroll.step2.title">Step 2</h2>
+        <div class="field">
+          <label class="field__label" for="code" data-i18n="auth.mfa.common.codeLabel">6-digit code from your app</label>
+          <input class="input input--code" id="code" name="code" type="text" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" maxlength="7" autocapitalize="none" spellcheck="false" aria-describedby="code-hint code-error">
+          <p class="field__hint" id="code-hint" data-i18n="auth.mfa.common.codeHint">The code changes every 30 seconds.</p>
+          <p class="field__error" id="code-error" hidden></p>
+        </div>
+      <p data-i18n="auth.mfa.enroll.recovery"></p>
+      <button class="btn btn--primary btn--block" type="submit" id="submit" disabled data-i18n="auth.mfa.enroll.submit">Turn on and continue</button>
+    </form>
+  </main>
+</body>
+</html>

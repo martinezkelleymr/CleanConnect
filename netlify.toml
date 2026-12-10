@@ -1,0 +1,56 @@
+# CleanConnect Netlify config (Free plan). Owner: Nell (netlify-engineer). Reviewed by Argus (security-expert).
+# No secrets here. Browser values come from the Netlify UI at build time (see vite.config.ts allow-list).
+# The Content-Security-Policy is NOT here: scripts/build-headers.mjs writes it per context to dist/_headers.
+# Keep every header name in only one place per path, so no two rules fight over the same header.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+  # Exit 0 skips the build (saves deploy credits). Exclusion form: anything new builds by default.
+  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)docs' ':(exclude)knowledge' ':(exclude).claude' ':(exclude)CLAUDE.md' ':(exclude)README.md' ':(exclude).env.example' ':(exclude)tests' ':(exclude)supabase'"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Strict-Transport-Security = "max-age=63072000; includeSubDomains; preload"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(self)"
+
+# Reset and OAuth codes must not leak in the Referer header (docs/06 §6).
+[[headers]]
+  for = "/auth/*"
+  [headers.values]
+    Referrer-Policy = "no-referrer"
+    Cache-Control = "no-store"
+
+# Signed-in pages must not be cached (back-forward and shared devices).
+[[headers]]
+  for = "/account/*"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"
+
+# Agent Console (not in this wave): noindex, never cached. Its tighter CSP is added with the console.
+[[headers]]
+  for = "/console/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+    Cache-Control = "no-store"

@@ -1,0 +1,66 @@
+// Shared boot for every page: locale, language toggle, "not configured" banner.
+import { applyTranslations, getLocale, setLocale, t, type Locale } from './i18n';
+import { isAuthConfigured } from './auth/config';
+
+const listeners = new Set<() => void>();
+
+/** Run `cb` after the language changes, to re-render text that was set from script. */
+export function onLocaleChange(cb: () => void): void {
+  listeners.add(cb);
+}
+
+function renderToggle(): void {
+  document.querySelectorAll<HTMLElement>('[data-lang-toggle]').forEach((host) => {
+    host.replaceChildren();
+    host.setAttribute('role', 'group');
+    host.setAttribute('aria-label', t('common.language.label'));
+    host.classList.add('lang-toggle');
+    const current = getLocale();
+    (['en', 'es'] as Locale[]).forEach((l) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn--ghost';
+      b.lang = l;
+      b.textContent = t(l === 'en' ? 'common.language.enShort' : 'common.language.esShort');
+      b.setAttribute('aria-label', t(l === 'en' ? 'common.language.en' : 'common.language.es'));
+      b.setAttribute('aria-pressed', String(l === current));
+      b.addEventListener('click', () => {
+        if (l === getLocale()) return;
+        setLocale(l);
+        refresh();
+        document.querySelector<HTMLButtonElement>(`[data-lang-toggle] [lang="${l}"]`)?.focus();
+      });
+      host.append(b);
+    });
+  });
+}
+
+function renderBanner(): void {
+  if (!document.body.hasAttribute('data-auth') || isAuthConfigured()) return;
+  document.body.dataset.authConfigured = 'false';
+  document.querySelectorAll<HTMLButtonElement>('[data-requires-auth]').forEach((b) => {
+    b.disabled = true;
+  });
+  if (document.getElementById('cc-not-configured')) return;
+  const box = document.createElement('div');
+  box.id = 'cc-not-configured';
+  box.className = 'banner';
+  box.setAttribute('role', 'status');
+  const h = document.createElement('p');
+  h.className = 'banner__title';
+  h.dataset.i18n = 'auth.notConfigured.title';
+  const p = document.createElement('p');
+  p.className = 'banner__body';
+  p.dataset.i18n = 'auth.notConfigured.body';
+  box.append(h, p);
+  document.querySelector('main')?.prepend(box);
+}
+
+function refresh(): void {
+  applyTranslations();
+  renderToggle();
+  listeners.forEach((cb) => cb());
+}
+
+renderBanner();
+refresh();

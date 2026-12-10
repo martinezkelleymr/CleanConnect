@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="account.meta.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/account.ts"></script>
+</head>
+<body data-page="account" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <section data-panel="loading" class="stack">
+      <h1 data-i18n="account.title">Your account</h1>
+      <p><span class="spinner" aria-hidden="true"></span> <span role="status" data-i18n="account.loading">Loading your account...</span></p>
+    </section>
+    <section data-panel="signedout" class="stack" hidden>
+      <h1 data-i18n="account.signedOut.title">Log in to see your account</h1>
+      <p data-i18n="account.signedOut.body"></p>
+      <a class="btn btn--primary btn--block" href="/auth/login/" data-i18n="auth.login.submit">Log in</a>
+    </section>
+    <section data-panel="error" class="stack" hidden>
+      <h1 data-i18n="account.title">Your account</h1>
+      <p class="alert alert--error" role="alert" data-i18n="account.error.load"></p>
+      <button class="btn btn--secondary" type="button" id="reload" data-i18n="auth.common.tryAgain">Try again</button>
+    </section>
+    <section data-panel="main" class="stack" hidden>
+      <h1 data-i18n="account.title">Your account</h1>
+      <div class="card stack">
+        <dl class="stack">
+          <div><dt data-i18n="account.email.label">Email</dt><dd id="acc-email"></dd></div>
+          <div><dt data-i18n="account.displayName.label">Display name</dt><dd id="acc-name"></dd></div>
+        </dl>
+      </div>
+      <h2 data-i18n="account.security.title">Security</h2>
+      <p role="status" aria-live="polite" data-status></p>
+      <div class="stack">
+        <button class="btn btn--secondary btn--block" type="button" id="logout" data-i18n="account.logout.action">Log out</button>
+        <p class="field__hint" data-i18n="account.logout.hint"></p>
+        <button class="btn btn--secondary btn--block" type="button" id="logout-all" data-i18n="account.logoutAll.action">Log out of all devices</button>
+        <p class="field__hint" id="logout-all-hint" data-i18n="account.logoutAll.hint"></p>
+      </div>
+    </section>
+    <dialog id="confirm-all" role="alertdialog" aria-labelledby="ca-title" aria-describedby="ca-body" class="card stack">
+      <h2 id="ca-title" data-i18n="auth.logoutAll.title">Log out everywhere?</h2>
+      <p id="ca-body" data-i18n="auth.logoutAll.body"></p>
+      <div class="cluster">
+        <button class="btn btn--secondary" type="button" id="ca-cancel" autofocus data-i18n="auth.common.cancel">Cancel</button>
+        <button class="btn btn--primary" type="button" id="ca-confirm" data-i18n="auth.logoutAll.confirm">Log out everywhere</button>
+      </div>
+    </dialog>
+  </main>
+</body>
+</html>

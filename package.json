@@ -1,0 +1,33 @@
+{
+  "name": "cleanconnect",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CleanConnect: South Florida cleaning marketplace (PWA on Netlify, Supabase backend)",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/build-headers.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "scan": "node tests/secret-scan.mjs dist ."
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.0.0",
+    "@types/qrcode": "^1.5.5",
+    "jsdom": "^26.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.4.2",
+    "vitest": "^3.2.0"
+  }
+}

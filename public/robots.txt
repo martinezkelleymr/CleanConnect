@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /auth/
+Disallow: /account/
+Disallow: /console/
+
+# Sitemap added once the production domain is final.

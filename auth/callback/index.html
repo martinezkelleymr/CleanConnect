@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.callback.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/callback.ts"></script>
+</head>
+<body data-page="callback">
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <section data-panel="loading" class="stack">
+      <h1 data-i18n="auth.callback.title">Signing you in...</h1>
+      <p><span class="spinner" aria-hidden="true"></span> <span role="status" id="cb-status" data-i18n="auth.callback.status">Finishing sign-in.</span></p>
+      <p role="status" id="cb-slow" hidden></p>
+    </section>
+    <section data-panel="confirmed" class="stack" hidden>
+      <h1 data-i18n="auth.confirmed.title">Email confirmed</h1>
+      <p role="status" data-i18n="auth.confirmed.body">You're signed in.</p>
+      <a class="btn btn--primary btn--block" id="confirmed-link" href="/" data-i18n="auth.confirmed.goHome">Go to Home</a>
+    </section>
+    <section data-panel="error" class="stack" hidden>
+      <h1 id="cb-error-title"></h1>
+      <p id="cb-error-body"></p>
+      <a class="btn btn--primary btn--block" id="cb-error-action" href="/auth/login/"></a>
+      <p><a href="/auth/login/" data-i18n="auth.forgot.back">Back to log in</a></p>
+    </section>
+  </main>
+</body>
+</html>

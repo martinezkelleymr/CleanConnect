@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="auth.signup.title">CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/signup.ts"></script>
+</head>
+<body data-page="signup" data-auth>
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <div class="container cluster">
+      <a href="/" data-i18n="common.back">Back</a>
+      <a href="/" data-i18n="common.appName">CleanConnect</a>
+      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
+      <div data-lang-toggle></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 data-i18n="auth.signup.title">Create your account</h1>
+    <p data-i18n="auth.signup.subtitle.default">Book vetted cleaning pros in South Florida.</p>
+    <button class="btn btn--google btn--block" type="button" id="google" data-requires-auth data-i18n="auth.common.google">Continue with Google</button>
+    <p class="cluster" aria-hidden="true">&mdash; <span data-i18n="auth.common.or">or</span> &mdash;</p>
+    <form id="signup-form" class="stack" novalidate>
+    <div class="alert alert--error" role="alert" id="form-error" data-form-error hidden></div>
+    <div class="field">
+      <label class="field__label" for="email" data-i18n="auth.common.email.label">Email</label>
+      <input class="input" id="email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" required aria-describedby="email-error">
+      <p class="field__error" id="email-error" hidden></p>
+    </div>
+    <div class="field">
+      <label class="field__label" for="password" data-i18n="auth.common.password.label">Password</label>
+      <input class="input" id="password" name="password" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" required aria-describedby="password-hint password-error">
+      <button class="btn btn--ghost" type="button" id="password-toggle" aria-controls="password" aria-pressed="false">Show password</button>
+      <span class="visually-hidden" role="status" id="password-live"></span>
+      <p class="field__hint" id="password-hint" data-i18n="auth.password.hint">At least 12 characters.</p>
+      <ul class="password-rules" id="password-rules" data-password-rules></ul>
+      <p class="field__error" id="password-error" hidden></p>
+    </div>
+      <!-- TODO(Argus): Turnstile widget region goes here when approved -->
+      <button class="btn btn--primary btn--block" type="submit" id="submit" data-requires-auth data-i18n="auth.signup.submit">Create account</button>
+    </form>
+    <p id="legal" data-legal></p>
+    <p><span data-i18n="auth.signup.hasAccount">Already have an account?</span> <a href="/auth/login/" data-i18n="auth.signup.loginLink">Log in</a></p>
+  </main>
+</body>
+</html>
