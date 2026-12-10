@@ -36,7 +36,7 @@ beforeAll(async () => {
   // SDK 1.19 authenticates with `Authorization: Bearer`; the mock checks `x-api-key` (reported to Tessa).
   // A test-only subclass adds that header; production code is unchanged.
   class MockKeyAnthropic extends Anthropic {
-    constructor(o: ConstructorParameters<typeof Anthropic>[0]) { super({ ...o, defaultHeaders: { 'x-api-key': o?.apiKey ?? '' } }); }
+    constructor(o: ConstructorParameters<typeof Anthropic>[0]) { super({ ...o, defaultHeaders: { 'x-api-key': typeof o?.apiKey === 'string' ? o.apiKey : '' } }); }
   }
   const r = createClaudeClient(testEnv(mock.url), MockKeyAnthropic);
   if (!r.ok) throw new Error('client');

@@ -2,7 +2,7 @@
 // iPhone and iPad (Safari): there is no prompt event, so show "Share, then Add to Home Screen".
 // Never nags: shown only on the home page (or where a [data-install-slot] exists), once after a short wait,
 // and a dismissal is remembered for 90 days. Nothing is shown inside the installed app.
-import { tt } from './text';
+import { t } from '../i18n';
 import { removeToast, showToast } from './toast';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -63,18 +63,18 @@ function mayShowHere(): boolean {
 
 function show(): void {
   if (isStandalone() || snoozed() || !mayShowHere() || document.getElementById(TOAST_ID)) return;
-  const title = tt('install.title', 'Install CleanConnect');
+  const title = t('install.title');
   if (deferred) {
     const event = deferred;
     showToast({
       id: TOAST_ID,
       role: 'region',
-      label: tt('install.region', 'Install the app'),
+      label: t('install.region'),
       title,
-      body: tt('install.body', 'Add CleanConnect to your home screen to open it faster.'),
+      body: t('install.body'),
       actions: [
         {
-          label: tt('install.button', 'Install'),
+          label: t('install.action'),
           primary: true,
           onClick: () => {
             deferred = null;
@@ -87,17 +87,17 @@ function show(): void {
               .catch(() => dismiss());
           },
         },
-        { label: tt('install.dismiss', 'Not now'), onClick: dismiss },
+        { label: t('install.dismiss'), onClick: dismiss },
       ],
     });
   } else if (isIos()) {
     showToast({
       id: TOAST_ID,
       role: 'region',
-      label: tt('install.region', 'Install the app'),
+      label: t('install.region'),
       title,
-      body: tt('install.ios.body', 'Tap the Share button, then choose Add to Home Screen.'),
-      actions: [{ label: tt('install.dismiss', 'Not now'), onClick: dismiss }],
+      body: t('install.ios.body'),
+      actions: [{ label: t('install.dismiss'), onClick: dismiss }],
     });
   }
 }

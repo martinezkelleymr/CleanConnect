@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="how.meta.title">How CleanConnect works</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="See how booking a cleaning works, and how cleaning pros get jobs, on CleanConnect." data-i18n-attr="content:how.meta.description">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/how-it-works.ts"></script>
+</head>
+<body data-page="how-it-works">
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="CleanConnect home" data-i18n-attr="aria-label:nav.home"><span class="brand__mark" aria-hidden="true">C</span><span data-i18n="common.appName">CleanConnect</span></a>
+    <button type="button" class="nav-toggle" hidden data-i18n="nav.menu.open">Menu</button>
+    <div class="nav-panel" id="nav-panel">
+      <nav class="site-nav" aria-label="Main navigation" data-i18n-attr="aria-label:nav.primary.label">
+        <ul role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+        </ul>
+      </nav>
+      <div class="header-auth"><a class="btn btn--ghost" href="/auth/login/" data-i18n="nav.login">Log in</a></div>
+      <div class="nav-panel__lang"><div data-lang-toggle></div></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 data-i18n="how.title">How CleanConnect works</h1>
+    <p data-i18n="how.lead">Booking a clean takes a few minutes. Here is what happens, for customers and for pros.</p>
+    <div class="split">
+      <section class="split__col stack" aria-labelledby="how-customers">
+        <h2 id="how-customers" data-i18n="how.customers.title">For customers</h2>
+        <p data-i18n="how.customers.lead">Homeowners, hosts, landlords and property managers book the same way.</p>
+        <ol class="steps" role="list">
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="1">Step 1: </span><span data-i18n="how.customers.step1.title">Tell us about your place</span></h3>
+            <p data-i18n="how.customers.step1.body">Add your ZIP code, the size of your home and the kind of clean you need.</p>
+          </li>
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="2">Step 2: </span><span data-i18n="how.customers.step2.title">See the price first</span></h3>
+            <p data-i18n="how.customers.step2.body">You see the full price, fees included, before you pay.</p>
+          </li>
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="3">Step 3: </span><span data-i18n="how.customers.step3.title">Pick a time</span></h3>
+            <p data-i18n="how.customers.step3.body">Choose a day and a time window that works for you.</p>
+          </li>
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="4">Step 4: </span><span data-i18n="how.customers.step4.title">Your pro arrives</span></h3>
+            <p data-i18n="how.customers.step4.body">A vetted pro comes at the time you picked. Follow the booking in My bookings.</p>
+          </li>
+        </ol>
+        <div class="cluster"><a class="btn btn--primary" href="/book/" data-i18n="nav.book">Book a cleaning</a></div>
+      </section>
+      <section class="split__col stack" aria-labelledby="how-pros">
+        <h2 id="how-pros" data-i18n="how.pros.title">For pros</h2>
+        <p data-i18n="how.pros.lead">Cleaners and small cleaning companies: get booked without paying for leads.</p>
+        <ol class="steps" role="list">
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="1">Step 1: </span><span data-i18n="how.pros.step1.title">Apply and get checked</span></h3>
+            <p data-i18n="how.pros.step1.body">We check your ID and background, and you set up your payouts with Stripe.</p>
+          </li>
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="2">Step 2: </span><span data-i18n="how.pros.step2.title">Choose where and when you work</span></h3>
+            <p data-i18n="how.pros.step2.body">Set your areas in Miami-Dade, Broward and Palm Beach and the hours you are free.</p>
+          </li>
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="3">Step 3: </span><span data-i18n="how.pros.step3.title">Accept jobs</span></h3>
+            <p data-i18n="how.pros.step3.body">See the job, the area and your pay before you say yes.</p>
+          </li>
+          <li class="steps__item">
+            <h3 class="steps__title"><span class="visually-hidden" data-step-n="4">Step 4: </span><span data-i18n="how.pros.step4.title">Do the job and get paid</span></h3>
+            <p data-i18n="how.pros.step4.body">Follow the checklist, add your photos, and get paid through Stripe after the job.</p>
+          </li>
+        </ol>
+        <p class="note" data-i18n="how.pros.note">There are no lead fees. CleanConnect earns a share of each completed booking.</p>
+        <p data-mailto-i18n="how.pros.notOpen">Pro applications are not open on this page yet. Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a> and we will tell you the next step.</p>
+      </section>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>
+    <div class="footer-grid">
+      <div class="stack">
+        <p data-i18n="home.footer.tagline">Vetted cleaning pros in South Florida.</p>
+        <p data-i18n="footer.areas">Serving Miami-Dade, Broward and Palm Beach.</p>
+      </div>
+      <nav aria-labelledby="footer-explore">
+        <p class="footer-col__title" id="footer-explore" data-i18n="footer.explore.title">Explore</p>
+        <ul class="footer-links" role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+          <li><a href="/guide/" data-i18n="nav.guide">Guide</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-project">
+        <p class="footer-col__title" id="footer-project" data-i18n="res.group.project.title">This project</p>
+        <ul class="footer-links" role="list">
+          <li><a href="https://github.com/martinezkelleymr/CleanConnect" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.repo.label">CleanConnect on GitHub</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+          <li><a href="https://mcp-api.netlify.app/" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.mcp.label">MCP API</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="footer-legal" data-i18n="home.footer.copyright">&copy; CleanConnect. All rights reserved.</p>
+  </footer>
+</body>
+</html>

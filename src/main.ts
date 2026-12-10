@@ -2,6 +2,7 @@
 import { applyTranslations, getLocale, setLocale, t, type Locale } from './i18n';
 import { isAuthConfigured } from './auth/config';
 import { initPwa } from './pwa';
+import { initShell } from './pages/shell';
 
 const listeners = new Set<() => void>();
 
@@ -71,4 +72,5 @@ function refresh(): void {
 
 renderBanner();
 refresh();
+initShell(onLocaleChange);
 initPwa();

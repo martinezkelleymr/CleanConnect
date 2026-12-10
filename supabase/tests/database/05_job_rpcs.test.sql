@@ -1,6 +1,6 @@
 -- Phase 1: accept_job, start_job, cancel_booking. Roles: anon, customer (owner), stranger, assigned pro, other pro.
 begin;
-select plan(43);
+select plan(45);
 
 -- A = customer, B = stranger customer, P = assigned pro, Q = other pro, R = a profile with role 'user' that someone
 -- wrongly assigned as a pro (the role check must still refuse it).
@@ -11,16 +11,16 @@ insert into auth.users (id, email) values
   ('44444444-4444-4444-4444-444444444444', 'q@example.test'),
   ('55555555-5555-5555-5555-555555555555', 'r@example.test');
 update public.profiles set role = 'pro' where id in ('33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444');
-insert into public.pros (id, active) values
-  ('33333333-3333-3333-3333-333333333333', true), ('44444444-4444-4444-4444-444444444444', true),
-  ('55555555-5555-5555-5555-555555555555', true);
+insert into public.pros (id, active, background_check_status) values   -- R3: active needs a passed check
+  ('33333333-3333-3333-3333-333333333333', true, 'passed'), ('44444444-4444-4444-4444-444444444444', true, 'passed'),
+  ('55555555-5555-5555-5555-555555555555', true, 'passed');
 insert into public.properties (id, owner_id, beds, baths) values
   ('a0000000-0000-0000-0000-00000000000a', '11111111-1111-1111-1111-111111111111', 3, 2),
   ('b0000000-0000-0000-0000-00000000000b', '22222222-2222-2222-2222-222222222222', 1, 1);
 -- 1 requested (P), 2 cancelled (P), 3 requested for B (no pro), 4 accepted (P), 5 in_progress (P), 6 expired (P),
 -- 7 requested for R (role user), 8 secured and inside 24 h (accepted, P), 9 secured and 5 days away (accepted, P)
 insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, payment_secured_at) values
-  ('c0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'a0000000-0000-0000-0000-00000000000a', 'standard', now() + interval '2 days',  'requested',   14500, 1015, 1885, null),
+  ('c0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'a0000000-0000-0000-0000-00000000000a', 'standard', now() + interval '1 hour',  'requested',   14500, 1015, 1885, null),
   ('c0000000-0000-0000-0000-000000000002', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'a0000000-0000-0000-0000-00000000000a', 'standard', now() + interval '3 days',  'cancelled',   14500, 1015, 1885, null),
   ('c0000000-0000-0000-0000-000000000003', '22222222-2222-2222-2222-222222222222', null,                                   'b0000000-0000-0000-0000-00000000000b', 'standard', now() + interval '4 days',  'requested',    9500,  665, 1235, null),
   ('c0000000-0000-0000-0000-000000000004', '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'a0000000-0000-0000-0000-00000000000a', 'standard', now() + interval '5 days',  'accepted',    14500, 1015, 1885, null),
@@ -39,6 +39,10 @@ select is(public.accept_job('c0000000-0000-0000-0000-000000000001'), 'accepted',
 select throws_ok($$select public.accept_job('c0000000-0000-0000-0000-000000000001')$$, '55000', 'invalid_transition', 'accept is not repeatable');
 select is(public.start_job('c0000000-0000-0000-0000-000000000001'), 'in_progress', 'the assigned pro starts an accepted booking');
 select throws_ok($$select public.start_job('c0000000-0000-0000-0000-000000000001')$$, '55000', 'invalid_transition', 'start is not repeatable');
+select throws_ok($$select public.start_job('c0000000-0000-0000-0000-000000000004')$$, 'P0001', 'outside_job_window',
+  'start_job refuses an accepted job whose start is 5 days away (outside the start window)');
+select throws_ok($$select public.start_job('c0000000-0000-0000-0000-000000000008')$$, 'P0001', 'outside_job_window',
+  'start_job refuses an accepted job that starts in 10 hours (more than 2 hours early)');
 select throws_ok($$select public.accept_job('c0000000-0000-0000-0000-000000000001')$$, '55000', 'invalid_transition', 'no move backwards');
 select throws_ok($$select public.accept_job('c0000000-0000-0000-0000-000000000002')$$, '55000', 'invalid_transition', 'a cancelled booking cannot be accepted');
 select throws_ok($$select public.start_job('c0000000-0000-0000-0000-000000000002')$$, '55000', 'invalid_transition', 'a cancelled booking cannot be started');

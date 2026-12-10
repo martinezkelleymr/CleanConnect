@@ -186,7 +186,7 @@ export function buildAgentsBundle(root, { strict = false, warn = (m) => console.
     } catch (err) {
       // docs/06 row A5: an agent with an unknown model is skipped (not served), unless --strict.
       if (strict) throw err;
-      warn(`build-agents-json: skipped ${where}: ${err.message}`);
+      warn(`build-agents-json: skipped ${err.message}`);
       continue;
     }
     const prompt = body.trim();

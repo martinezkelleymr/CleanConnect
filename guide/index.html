@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="guide.meta.title">Setup guide: CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Step-by-step setup for the project lead." data-i18n-attr="content:guide.meta.description">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/guide.ts"></script>
+</head>
+<body data-page="guide">
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="CleanConnect home" data-i18n-attr="aria-label:nav.home"><span class="brand__mark" aria-hidden="true">C</span><span data-i18n="common.appName">CleanConnect</span></a>
+    <button type="button" class="nav-toggle" hidden data-i18n="nav.menu.open">Menu</button>
+    <div class="nav-panel" id="nav-panel">
+      <nav class="site-nav" aria-label="Main navigation" data-i18n-attr="aria-label:nav.primary.label">
+        <ul role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+        </ul>
+      </nav>
+      <div class="header-auth"><a class="btn btn--ghost" href="/auth/login/" data-i18n="nav.login">Log in</a></div>
+      <div class="nav-panel__lang"><div data-lang-toggle></div></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 data-i18n="guide.title">Setup guide</h1>
+    <p data-i18n="guide.lead">For the project lead. Follow these steps once, in order, to turn on the Agent Console.</p>
+    <p class="note" data-i18n="guide.secretsNote">Names are safe to share. Values are not.</p>
+    <nav aria-labelledby="guide-toc-title">
+      <p class="steps__title" id="guide-toc-title" data-i18n="guide.toc.title">Steps</p>
+      <ol role="list" class="stack">
+          <li><a href="#guide-step-1" data-i18n="guide.step1.title">Add the variables in Netlify</a></li>
+          <li><a href="#guide-step-2" data-i18n="guide.step2.title">Redeploy the site</a></li>
+          <li><a href="#guide-step-3" data-i18n="guide.step3.title">Set the Supabase URLs</a></li>
+          <li><a href="#guide-step-4" data-i18n="guide.step4.title">Turn on Google sign-in</a></li>
+          <li><a href="#guide-step-5" data-i18n="guide.step5.title">Create your account and set up the authenticator</a></li>
+          <li><a href="#guide-step-6" data-i18n="guide.step6.title">Give yourself the super_admin role</a></li>
+          <li><a href="#guide-step-7" data-i18n="guide.step7.title">Open the console</a></li>
+      </ol>
+    </nav>
+    <ol class="steps" role="list">
+      <li>
+        <section class="guide-step" id="guide-step-1" aria-labelledby="guide-step-1-title">
+          <p class="guide-step__eyebrow" data-progress-n="1">Step 1 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-1-title" tabindex="-1" data-i18n="guide.step1.title">Add the variables in Netlify</h2>
+          <p data-i18n="guide.step1.body">In Netlify, open your site, then Site configuration, then Environment variables.</p>
+          <p data-i18n="guide.step1.scopes">Scopes decide who can read a value.</p>
+          <table class="env-table" role="table">
+            <caption class="visually-hidden" data-i18n="guide.step1.title">Add the variables in Netlify</caption>
+            <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col" data-i18n="guide.env.header.name">Name</th><th role="columnheader" scope="col" data-i18n="guide.env.header.scopes">Scopes</th><th role="columnheader" scope="col" data-i18n="guide.env.header.what">What it is</th></tr></thead>
+            <tbody role="rowgroup">
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">SUPABASE_URL</code></td><td role="cell" data-label="Scopes"><span lang="en">Builds, Functions; All contexts</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.supabaseUrl">Your Supabase project address.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">SUPABASE_PUBLISHABLE_KEY</code></td><td role="cell" data-label="Scopes"><span lang="en">Builds, Functions; All contexts</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.supabaseKey">The publishable key from the same page.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">CONSOLE_ENABLED</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.consoleEnabled">Type true to turn the console on.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">CONSOLE_COOKIE_SECRET</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.consoleSecret">A long random value that signs your console session.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">CONSOLE_PASSWORD_HASH</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.consolePassword">A hash of your console password.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">ANTHROPIC_API_KEY</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.anthropic">Optional. Your Claude API key.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">GITHUB_TOKEN</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.githubToken">Optional. A fine-grained GitHub token.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">GITHUB_REPO</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.githubRepo">Needed with the token.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">JOB_SIGNING_SECRET</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.jobSecret">Optional. A long random value that signs background jobs.</td></tr>
+            <tr role="row"><td role="cell" data-label="Name"><code lang="en">CONSOLE_DAILY_BUDGET_CENTS</code></td><td role="cell" data-label="Scopes"><span lang="en">Functions; Production only</span></td><td role="cell" data-label="What it is" data-i18n="guide.env.budget">Optional. The daily limit for AI spend, in US cents.</td></tr>
+            </tbody>
+          </table>
+          <p class="alert alert--warning" data-i18n="guide.step1.noSecretKey">Do not add any other Supabase key, such as a secret or service key. This project does not use one.</p>
+        </section>
+      </li>
+      <li>
+        <section class="guide-step" id="guide-step-2" aria-labelledby="guide-step-2-title">
+          <p class="guide-step__eyebrow" data-progress-n="2">Step 2 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-2-title" tabindex="-1" data-i18n="guide.step2.title">Redeploy the site</h2>
+          <p data-i18n="guide.step2.body">New values only reach the site after a new deploy.</p>
+          <p class="note" data-i18n="guide.step2.credits">Do this once, after every value is in.</p>
+        </section>
+      </li>
+      <li>
+        <section class="guide-step" id="guide-step-3" aria-labelledby="guide-step-3-title">
+          <p class="guide-step__eyebrow" data-progress-n="3">Step 3 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-3-title" tabindex="-1" data-i18n="guide.step3.title">Set the Supabase URLs</h2>
+          <p data-i18n="guide.step3.body">In Supabase, open Authentication, then URL Configuration.</p>
+          <p><strong data-i18n="guide.step3.siteUrl">Site URL</strong></p>
+        <div class="code-block">
+          <pre><code id="code-site-url" lang="en">https://cleanconnectsf.netlify.app</code></pre>
+          <div class="code-block__bar">
+            <button class="btn btn--secondary code-block__copy" type="button" data-copy="code-site-url"><span data-i18n="guide.copy.action">Copy</span><span class="visually-hidden"> <span data-i18n="guide.step3.siteUrl">Site URL</span></span></button>
+            <p class="code-block__status" role="status"></p>
+          </div>
+        </div>
+          <p><strong data-i18n="guide.step3.redirectUrls">Redirect URLs</strong></p>
+        <div class="code-block">
+          <pre><code id="code-redirect-callback" lang="en">https://cleanconnectsf.netlify.app/auth/callback</code></pre>
+          <div class="code-block__bar">
+            <button class="btn btn--secondary code-block__copy" type="button" data-copy="code-redirect-callback"><span data-i18n="guide.copy.action">Copy</span><span class="visually-hidden"> <span data-i18n="guide.step3.redirectUrls">Redirect URLs</span></span></button>
+            <p class="code-block__status" role="status"></p>
+          </div>
+        </div>
+        <div class="code-block">
+          <pre><code id="code-redirect-reset" lang="en">https://cleanconnectsf.netlify.app/auth/reset</code></pre>
+          <div class="code-block__bar">
+            <button class="btn btn--secondary code-block__copy" type="button" data-copy="code-redirect-reset"><span data-i18n="guide.copy.action">Copy</span><span class="visually-hidden"> <span data-i18n="guide.step3.redirectUrls">Redirect URLs</span></span></button>
+            <p class="code-block__status" role="status"></p>
+          </div>
+        </div>
+          <p class="note" data-i18n="guide.step3.lowercase">Type them in lowercase, exactly as shown.</p>
+        </section>
+      </li>
+      <li>
+        <section class="guide-step" id="guide-step-4" aria-labelledby="guide-step-4-title">
+          <p class="guide-step__eyebrow" data-progress-n="4">Step 4 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-4-title" tabindex="-1" data-i18n="guide.step4.title">Turn on Google sign-in</h2>
+          <p data-i18n="guide.step4.body">In Supabase, open Authentication, then Sign In / Providers, then Google.</p>
+          <p data-i18n="guide.step4.redirect">In Google Cloud, add the callback address that Supabase shows on that page as an authorized redirect URI.</p>
+          <p><a href="https://supabase.com/docs/guides/auth/social-sign-in/auth-google" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.supabaseAuth.label">Supabase Auth</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></p>
+        </section>
+      </li>
+      <li>
+        <section class="guide-step" id="guide-step-5" aria-labelledby="guide-step-5-title">
+          <p class="guide-step__eyebrow" data-progress-n="5">Step 5 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-5-title" tabindex="-1" data-i18n="guide.step5.title">Create your account and set up the authenticator</h2>
+          <p data-i18n="guide.step5.body">Sign up with your email and confirm it. Then open /auth/mfa/enroll/.</p>
+          <p class="cluster"><a class="btn btn--secondary" href="/auth/signup/" data-i18n="auth.signup.title">Sign up</a><a class="btn btn--secondary" href="/auth/mfa/enroll/" data-i18n="auth.mfa.enroll.title">Set up authenticator</a></p>
+          <p data-i18n="guide.step5.backup">Then add a second authenticator on another device.</p>
+          <p class="note" data-i18n="guide.step5.order">Do this before step 6.</p>
+        </section>
+      </li>
+      <li>
+        <section class="guide-step" id="guide-step-6" aria-labelledby="guide-step-6-title">
+          <p class="guide-step__eyebrow" data-progress-n="6">Step 6 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-6-title" tabindex="-1" data-i18n="guide.step6.title">Give yourself the super_admin role</h2>
+          <p data-i18n="guide.step6.body">Only you can do this, in Supabase, never in the app.</p>
+        <div class="code-block">
+          <pre><code id="code-sql" lang="en">update public.profiles set role = 'super_admin'
+where id = 'YOUR-USER-ID'
+  and exists (select 1 from auth.mfa_factors f
+              where f.user_id = 'YOUR-USER-ID'
+                and f.factor_type = 'totp' and f.status = 'verified');</code></pre>
+          <div class="code-block__bar">
+            <button class="btn btn--secondary code-block__copy" type="button" data-copy="code-sql"><span data-i18n="guide.copy.action">Copy</span><span class="visually-hidden"> <span data-i18n="guide.step6.title">Give yourself the super_admin role</span></span></button>
+            <p class="code-block__status" role="status"></p>
+          </div>
+        </div>
+          <p class="note" data-i18n="guide.step6.result">UPDATE 1 means it worked. UPDATE 0 means no authenticator was found.</p>
+        </section>
+      </li>
+      <li>
+        <section class="guide-step" id="guide-step-7" aria-labelledby="guide-step-7-title">
+          <p class="guide-step__eyebrow" data-progress-n="7">Step 7 of 7</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-7-title" tabindex="-1" data-i18n="guide.step7.title">Open the console</h2>
+          <p data-i18n="guide.step7.body">Go to /console/. Log in, enter your 6-digit authenticator code, then your console password.</p>
+          <div class="guide-step__actions"><a class="btn btn--primary" href="/console/" data-i18n="guide.step7.open">Open the console</a></div>
+        </section>
+      </li>
+    </ol>
+    <p data-mailto-i18n="guide.stuck">Stuck on a step? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</p>
+  </main>
+  <footer class="site-footer">
+    <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>
+    <div class="footer-grid">
+      <div class="stack">
+        <p data-i18n="home.footer.tagline">Vetted cleaning pros in South Florida.</p>
+        <p data-i18n="footer.areas">Serving Miami-Dade, Broward and Palm Beach.</p>
+      </div>
+      <nav aria-labelledby="footer-explore">
+        <p class="footer-col__title" id="footer-explore" data-i18n="footer.explore.title">Explore</p>
+        <ul class="footer-links" role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+          <li><a href="/guide/" data-i18n="nav.guide">Guide</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-project">
+        <p class="footer-col__title" id="footer-project" data-i18n="res.group.project.title">This project</p>
+        <ul class="footer-links" role="list">
+          <li><a href="https://github.com/martinezkelleymr/CleanConnect" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.repo.label">CleanConnect on GitHub</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+          <li><a href="https://mcp-api.netlify.app/" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.mcp.label">MCP API</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="footer-legal" data-i18n="home.footer.copyright">&copy; CleanConnect. All rights reserved.</p>
+  </footer>
+</body>
+</html>

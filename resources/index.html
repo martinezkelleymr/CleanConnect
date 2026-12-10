@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title data-i18n="res.meta.title">Resources: CleanConnect</title>
+  <meta name="theme-color" content="#0d9488" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1a19" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Documentation and references behind CleanConnect: hosting, sign-in, payments, design and accessibility." data-i18n-attr="content:res.meta.description">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles/main.css">
+  <script type="module" src="/src/pages/resources.ts"></script>
+</head>
+<body data-page="resources">
+  <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="CleanConnect home" data-i18n-attr="aria-label:nav.home"><span class="brand__mark" aria-hidden="true">C</span><span data-i18n="common.appName">CleanConnect</span></a>
+    <button type="button" class="nav-toggle" hidden data-i18n="nav.menu.open">Menu</button>
+    <div class="nav-panel" id="nav-panel">
+      <nav class="site-nav" aria-label="Main navigation" data-i18n-attr="aria-label:nav.primary.label">
+        <ul role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+        </ul>
+      </nav>
+      <div class="header-auth"><a class="btn btn--ghost" href="/auth/login/" data-i18n="nav.login">Log in</a></div>
+      <div class="nav-panel__lang"><div data-lang-toggle></div></div>
+    </div>
+  </header>
+  <main id="main" class="page container stack">
+    <h1 data-i18n="res.title">Resources</h1>
+    <p data-i18n="res.lead">The tools and standards we build on. Handy if you run the site or want to see how it is made.</p>
+    <section class="stack" aria-labelledby="res-g-platform">
+      <h2 id="res-g-platform" data-i18n="res.group.platform.title">Hosting and data</h2>
+      <ul class="link-list" role="list">
+          <li><a class="link-card link-card--external" href="https://docs.netlify.com/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-netlifyDocs-t" aria-describedby="res-netlifyDocs-d"><span class="link-card__title" id="res-netlifyDocs-t" data-i18n="res.link.netlifyDocs.label">Netlify docs</span><span class="link-card__desc" id="res-netlifyDocs-d"><span data-i18n="res.link.netlifyDocs.desc">Hosting, builds and deploys.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://docs.netlify.com/build/functions/overview/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-netlifyFunctions-t" aria-describedby="res-netlifyFunctions-d"><span class="link-card__title" id="res-netlifyFunctions-t" data-i18n="res.link.netlifyFunctions.label">Netlify Functions</span><span class="link-card__desc" id="res-netlifyFunctions-d"><span data-i18n="res.link.netlifyFunctions.desc">How our server-side code runs.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://docs.netlify.com/build/environment-variables/overview/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-netlifyEnv-t" aria-describedby="res-netlifyEnv-d"><span class="link-card__title" id="res-netlifyEnv-t" data-i18n="res.link.netlifyEnv.label">Netlify environment variables</span><span class="link-card__desc" id="res-netlifyEnv-d"><span data-i18n="res.link.netlifyEnv.desc">Where keys and settings live, and who can read them.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://docs.netlify.com/build/data-and-storage/netlify-blobs/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-netlifyBlobs-t" aria-describedby="res-netlifyBlobs-d"><span class="link-card__title" id="res-netlifyBlobs-t" data-i18n="res.link.netlifyBlobs.label">Netlify Blobs</span><span class="link-card__desc" id="res-netlifyBlobs-d"><span data-i18n="res.link.netlifyBlobs.desc">Small stored data the console uses for counters and progress.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://supabase.com/docs/guides/auth" target="_blank" rel="noopener noreferrer" aria-labelledby="res-supabaseAuth-t" aria-describedby="res-supabaseAuth-d"><span class="link-card__title" id="res-supabaseAuth-t" data-i18n="res.link.supabaseAuth.label">Supabase Auth</span><span class="link-card__desc" id="res-supabaseAuth-d"><span data-i18n="res.link.supabaseAuth.desc">Sign-in, Google, and the authenticator step.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://supabase.com/docs/guides/database/postgres/row-level-security" target="_blank" rel="noopener noreferrer" aria-labelledby="res-supabaseRls-t" aria-describedby="res-supabaseRls-d"><span class="link-card__title" id="res-supabaseRls-t" data-i18n="res.link.supabaseRls.label">Supabase row level security</span><span class="link-card__desc" id="res-supabaseRls-d"><span data-i18n="res.link.supabaseRls.desc">How each person sees only their own data.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+      </ul>
+    </section>
+    <section class="stack" aria-labelledby="res-g-ai">
+      <h2 id="res-g-ai" data-i18n="res.group.ai.title">AI and code</h2>
+      <ul class="link-list" role="list">
+          <li><a class="link-card link-card--external" href="https://docs.anthropic.com/en/api/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-claudeApi-t" aria-describedby="res-claudeApi-d"><span class="link-card__title" id="res-claudeApi-t" data-i18n="res.link.claudeApi.label">Claude API docs</span><span class="link-card__desc" id="res-claudeApi-d"><span data-i18n="res.link.claudeApi.desc">How the agents talk to Claude.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://docs.github.com/en/rest/git" target="_blank" rel="noopener noreferrer" aria-labelledby="res-githubGitData-t" aria-describedby="res-githubGitData-d"><span class="link-card__title" id="res-githubGitData-t" data-i18n="res.link.githubGitData.label">GitHub Git Data API</span><span class="link-card__desc" id="res-githubGitData-d"><span data-i18n="res.link.githubGitData.desc">How an approved change becomes one commit.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+      </ul>
+    </section>
+    <section class="stack" aria-labelledby="res-g-build">
+      <h2 id="res-g-build" data-i18n="res.group.build.title">Build and test</h2>
+      <ul class="link-list" role="list">
+          <li><a class="link-card link-card--external" href="https://vite.dev/guide/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-vite-t" aria-describedby="res-vite-d"><span class="link-card__title" id="res-vite-t" data-i18n="res.link.vite.label">Vite</span><span class="link-card__desc" id="res-vite-d"><span data-i18n="res.link.vite.desc">The build tool that bundles the site.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://playwright.dev/docs/intro" target="_blank" rel="noopener noreferrer" aria-labelledby="res-playwright-t" aria-describedby="res-playwright-d"><span class="link-card__title" id="res-playwright-t" data-i18n="res.link.playwright.label">Playwright</span><span class="link-card__desc" id="res-playwright-d"><span data-i18n="res.link.playwright.desc">Browser tests on phone and desktop sizes.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://vitest.dev/guide/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-vitest-t" aria-describedby="res-vitest-d"><span class="link-card__title" id="res-vitest-t" data-i18n="res.link.vitest.label">Vitest</span><span class="link-card__desc" id="res-vitest-d"><span data-i18n="res.link.vitest.desc">Fast unit tests for our code.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+      </ul>
+    </section>
+    <section class="stack" aria-labelledby="res-g-payments">
+      <h2 id="res-g-payments" data-i18n="res.group.payments.title">Payments</h2>
+      <ul class="link-list" role="list">
+          <li><a class="link-card link-card--external" href="https://docs.stripe.com/connect" target="_blank" rel="noopener noreferrer" aria-labelledby="res-stripeConnect-t" aria-describedby="res-stripeConnect-d"><span class="link-card__title" id="res-stripeConnect-t" data-i18n="res.link.stripeConnect.label">Stripe Connect</span><span class="link-card__desc" id="res-stripeConnect-d"><span data-i18n="res.link.stripeConnect.desc">How customers pay and pros get paid.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+      </ul>
+    </section>
+    <section class="stack" aria-labelledby="res-g-design">
+      <h2 id="res-g-design" data-i18n="res.group.design.title">Design and accessibility</h2>
+      <ul class="link-list" role="list">
+          <li><a class="link-card link-card--external" href="https://developer.apple.com/design/human-interface-guidelines/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-appleHig-t" aria-describedby="res-appleHig-d"><span class="link-card__title" id="res-appleHig-t" data-i18n="res.link.appleHig.label">Apple Human Interface Guidelines</span><span class="link-card__desc" id="res-appleHig-d"><span data-i18n="res.link.appleHig.desc">The design principles behind our screens.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://www.w3.org/TR/WCAG22/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-wcag-t" aria-describedby="res-wcag-d"><span class="link-card__title" id="res-wcag-t" data-i18n="res.link.wcag.label">WCAG 2.2</span><span class="link-card__desc" id="res-wcag-d"><span data-i18n="res.link.wcag.desc">The accessibility standard we aim for, level AA.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://web.dev/learn/pwa/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-webdevPwa-t" aria-describedby="res-webdevPwa-d"><span class="link-card__title" id="res-webdevPwa-t" data-i18n="res.link.webdevPwa.label">web.dev: Progressive web apps</span><span class="link-card__desc" id="res-webdevPwa-d"><span data-i18n="res.link.webdevPwa.desc">Installing, working offline and updating the app.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps" target="_blank" rel="noopener noreferrer" aria-labelledby="res-mdnPwa-t" aria-describedby="res-mdnPwa-d"><span class="link-card__title" id="res-mdnPwa-t" data-i18n="res.link.mdnPwa.label">MDN: Progressive web apps</span><span class="link-card__desc" id="res-mdnPwa-d"><span data-i18n="res.link.mdnPwa.desc">Reference for manifests, service workers and installing.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+      </ul>
+    </section>
+    <section class="stack" aria-labelledby="res-g-project">
+      <h2 id="res-g-project" data-i18n="res.group.project.title">This project</h2>
+      <ul class="link-list" role="list">
+          <li><a class="link-card link-card--external" href="https://github.com/martinezkelleymr/CleanConnect" target="_blank" rel="noopener noreferrer" aria-labelledby="res-repo-t" aria-describedby="res-repo-d"><span class="link-card__title" id="res-repo-t" data-i18n="res.link.repo.label">CleanConnect on GitHub</span><span class="link-card__desc" id="res-repo-d"><span data-i18n="res.link.repo.desc">The source code and its history.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card link-card--external" href="https://mcp-api.netlify.app/" target="_blank" rel="noopener noreferrer" aria-labelledby="res-mcp-t" aria-describedby="res-mcp-d"><span class="link-card__title" id="res-mcp-t" data-i18n="res.link.mcp.label">MCP API</span><span class="link-card__desc" id="res-mcp-d"><span data-i18n="res.link.mcp.desc">The project's MCP endpoint, hosted on Netlify.</span> <span class="visually-hidden"> <span data-i18n="res.external">Opens in a new tab</span></span></span></a></li>
+          <li><a class="link-card" href="/guide/" aria-labelledby="res-guide-t" aria-describedby="res-guide-d"><span class="link-card__title" id="res-guide-t" data-i18n="res.link.guide.label">Setup guide</span><span class="link-card__desc" id="res-guide-d"><span data-i18n="res.link.guide.desc">Step-by-step setup for the Agent Console.</span></span></a></li>
+      </ul>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>
+    <div class="footer-grid">
+      <div class="stack">
+        <p data-i18n="home.footer.tagline">Vetted cleaning pros in South Florida.</p>
+        <p data-i18n="footer.areas">Serving Miami-Dade, Broward and Palm Beach.</p>
+      </div>
+      <nav aria-labelledby="footer-explore">
+        <p class="footer-col__title" id="footer-explore" data-i18n="footer.explore.title">Explore</p>
+        <ul class="footer-links" role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+          <li><a href="/guide/" data-i18n="nav.guide">Guide</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-project">
+        <p class="footer-col__title" id="footer-project" data-i18n="res.group.project.title">This project</p>
+        <ul class="footer-links" role="list">
+          <li><a href="https://github.com/martinezkelleymr/CleanConnect" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.repo.label">CleanConnect on GitHub</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+          <li><a href="https://mcp-api.netlify.app/" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.mcp.label">MCP API</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="footer-legal" data-i18n="home.footer.copyright">&copy; CleanConnect. All rights reserved.</p>
+  </footer>
+</body>
+</html>

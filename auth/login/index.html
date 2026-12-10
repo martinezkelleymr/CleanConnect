@@ -18,11 +18,19 @@
 <body data-page="login" data-auth>
   <a class="skip-link" href="#main" data-i18n="common.skipToContent">Skip to main content</a>
   <header class="site-header">
-    <div class="container cluster">
-      <a href="/" data-i18n="common.back">Back</a>
-      <a href="/" data-i18n="common.appName">CleanConnect</a>
-      <a href="mailto:support@cleanconnect.com" data-i18n="auth.common.help">Help</a>
-      <div data-lang-toggle></div>
+    <a class="brand" href="/" aria-label="CleanConnect home" data-i18n-attr="aria-label:nav.home"><span class="brand__mark" aria-hidden="true">C</span><span data-i18n="common.appName">CleanConnect</span></a>
+    <button type="button" class="nav-toggle" hidden data-i18n="nav.menu.open">Menu</button>
+    <div class="nav-panel" id="nav-panel">
+      <nav class="site-nav" aria-label="Main navigation" data-i18n-attr="aria-label:nav.primary.label">
+        <ul role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+        </ul>
+      </nav>
+      <div class="header-auth"><a class="btn btn--ghost" href="/auth/login/" data-i18n="nav.login">Log in</a></div>
+      <div class="nav-panel__lang"><div data-lang-toggle></div></div>
     </div>
   </header>
   <main id="main" class="page container stack">
@@ -50,5 +58,32 @@
     </form>
     <p><span data-i18n="auth.login.noAccount">New to CleanConnect?</span> <a href="/auth/signup/" data-i18n="auth.login.signupLink">Create account</a></p>
   </main>
+  <footer class="site-footer">
+    <p class="footer-help"><strong data-i18n="footer.help.title">Help</strong> <span data-mailto-i18n="home.footer.support">Questions? Write to <a href="mailto:support@cleanconnect.com">support@cleanconnect.com</a>.</span></p>
+    <div class="footer-grid">
+      <div class="stack">
+        <p data-i18n="home.footer.tagline">Vetted cleaning pros in South Florida.</p>
+        <p data-i18n="footer.areas">Serving Miami-Dade, Broward and Palm Beach.</p>
+      </div>
+      <nav aria-labelledby="footer-explore">
+        <p class="footer-col__title" id="footer-explore" data-i18n="footer.explore.title">Explore</p>
+        <ul class="footer-links" role="list">
+          <li><a href="/pros/" data-i18n="nav.pros">Find pros</a></li>
+          <li><a href="/services/" data-i18n="nav.services">Services</a></li>
+          <li><a href="/how-it-works/" data-i18n="nav.howItWorks">How it works</a></li>
+          <li><a href="/resources/" data-i18n="nav.resources">Resources</a></li>
+          <li><a href="/guide/" data-i18n="nav.guide">Guide</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-project">
+        <p class="footer-col__title" id="footer-project" data-i18n="res.group.project.title">This project</p>
+        <ul class="footer-links" role="list">
+          <li><a href="https://github.com/martinezkelleymr/CleanConnect" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.repo.label">CleanConnect on GitHub</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+          <li><a href="https://mcp-api.netlify.app/" target="_blank" rel="noopener noreferrer"><span data-i18n="res.link.mcp.label">MCP API</span><span class="visually-hidden"> (<span data-i18n="res.external">Opens in a new tab</span>)</span></a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="footer-legal" data-i18n="home.footer.copyright">&copy; CleanConnect. All rights reserved.</p>
+  </footer>
 </body>
 </html>

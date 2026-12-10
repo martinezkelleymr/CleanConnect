@@ -50,6 +50,7 @@ const CANONICAL_DENY: Record<string, string[]> = {
   'src/main.ts': ['src/main.ts'],
   'src/i18n/*.ts': ['src/i18n/index.ts', 'src/i18n/plural.ts'],
   'src/pages/_ui.ts': ['src/pages/_ui.ts'],
+  'src/pages/shell.ts': ['src/pages/shell.ts', 'src/pages/Shell.ts'],
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts': [
     'src/pages/login.ts', 'src/pages/signup.ts', 'src/pages/forgot.ts', 'src/pages/reset.ts', 'src/pages/callback.ts',
     'src/pages/check-email.ts', 'src/pages/mfa.ts', 'src/pages/mfa-enroll.ts'],
@@ -72,7 +73,7 @@ describe('console path policy: lists', () => {
     const added = DENY_GLOBS.filter((g) => !(knowledge.DENY_GLOBS as string[]).includes(g)).sort();
     expect(added).toEqual([
       'auth/**', 'console/**', 'docs/06-security.md', 'offline/**', 'public/**/*.{js,mjs,cjs}', 'public/.well-known/**',
-      'src/i18n/*.ts', 'src/main.ts', 'src/pages/_ui.ts', 'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
+      'src/i18n/*.ts', 'src/main.ts', 'src/pages/_ui.ts', 'src/pages/shell.ts', 'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
       'src/pwa/**', 'tests/secret-scan.mjs',
     ].sort());
   });

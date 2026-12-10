@@ -38,10 +38,11 @@ export const DENY_GLOBS: readonly string[] = [
   'docs/06-security.md',
   // docs/06 section 19 (Argus, 2026-12-10), findings T1 to T4, rows PP2, PP3, PP5, PP6:
   // T1/PP5: the sign-in pages' import graph. The page HTML folders, their controllers and the shared modules they
-  // load (src/main.ts, src/i18n/*.ts, src/pages/_ui.ts). JSON string catalogs (src/i18n/*.json) stay allowed: data
+  // load (src/main.ts, src/i18n/*.ts, src/pages/_ui.ts, src/pages/shell.ts: the header loaded on every page from
+  // src/main.ts, which reads the session key and imports the auth flows). JSON string catalogs (src/i18n/*.json) stay allowed: data
   // shown with textContent. A unit test walks the real import graph so this list cannot silently drift.
   'auth/**', 'console/**',
-  'src/main.ts', 'src/i18n/*.ts', 'src/pages/_ui.ts',
+  'src/main.ts', 'src/i18n/*.ts', 'src/pages/_ui.ts', 'src/pages/shell.ts',
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
   // T2/PP2/PP3: no script under public/ (served from the root: a root-scope service worker) and the worker source.
   'public/**/*.{js,mjs,cjs}', 'src/pwa/**',

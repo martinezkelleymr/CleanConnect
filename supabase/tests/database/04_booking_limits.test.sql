@@ -3,6 +3,10 @@
 begin;
 select plan(16);
 
+-- These are the payments-ON rules (cap of 3, 30-minute release). The flag defaults to off (D11), so turn it on here.
+-- The payments-off rules are proved in 08_booking_expiry.test.sql.
+update private.feature_flags set enabled = true where name = 'payments_enabled';
+
 insert into auth.users (id, email) values
   ('11111111-1111-1111-1111-111111111111', 'a@example.test'),
   ('22222222-2222-2222-2222-222222222222', 'b@example.test');

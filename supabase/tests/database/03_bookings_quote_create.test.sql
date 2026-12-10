@@ -9,8 +9,8 @@ insert into auth.users (id, email) values
   ('33333333-3333-3333-3333-333333333333', 'p@example.test'),
   ('44444444-4444-4444-4444-444444444444', 'q@example.test');
 update public.profiles set role = 'pro' where id in ('33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444');
-insert into public.pros (id, active) values
-  ('33333333-3333-3333-3333-333333333333', true), ('44444444-4444-4444-4444-444444444444', true);
+insert into public.pros (id, active, background_check_status) values   -- R3: active needs a passed check
+  ('33333333-3333-3333-3333-333333333333', true, 'passed'), ('44444444-4444-4444-4444-444444444444', true, 'passed');
 insert into public.properties (id, owner_id, beds, baths) values
   ('a0000000-0000-0000-0000-00000000000a', '11111111-1111-1111-1111-111111111111', 3, 2),
   ('b0000000-0000-0000-0000-00000000000b', '22222222-2222-2222-2222-222222222222', 1, 1);

@@ -1,7 +1,7 @@
 // Service worker registration and the update flow.
 // A new version waits until the person taps "Reload": code is never swapped in the middle of a form.
 import './pwa.css';
-import { tt } from './text';
+import { t } from '../i18n';
 import { showToast } from './toast';
 
 let reloading = false;
@@ -16,18 +16,18 @@ function offerUpdate(worker: ServiceWorker): void {
   showToast({
     id: 'pwa-update',
     role: 'status',
-    title: tt('pwa.update.title', 'A new version is available'),
-    body: tt('pwa.update.body', 'Reload to get the latest CleanConnect. Finish what you are doing first.'),
+    title: t('pwa.update.title'),
+    body: t('pwa.update.body'),
     actions: [
       {
-        label: tt('pwa.update.reload', 'Reload'),
+        label: t('install.update.action'),
         primary: true,
         onClick: () => {
           userAskedForUpdate = true;
           worker.postMessage({ type: 'SKIP_WAITING' });
         },
       },
-      { label: tt('pwa.update.later', 'Later'), onClick: () => undefined },
+      { label: t('install.update.later'), onClick: () => undefined },
     ],
   });
 }

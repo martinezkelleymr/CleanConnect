@@ -281,39 +281,29 @@ supabase-js keeps the session (access **and refresh** token) in `localStorage`. 
 
 ### 11.2 The guard, in this order, on every request
 
-```ts
-// netlify/functions/_lib/guard.ts (shape only; Linus builds it)
-export async function guard(req: Request, opts: { role?: "super_admin"; admin?: boolean; limit?: Limit }) {
-  if (await consoleDisabled(opts)) return json(503, "disabled");          // 1 kill switch
-  const token = bearer(req);                                                // 2 auth
-  if (!token) return json(401, "no_token");
-  const sb = createClient(URL, PUBLISHABLE_KEY, {                           //   new client per request
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const who = opts.admin ? await sb.auth.getUser(token) : await sb.auth.getClaims(token);
-  if (who.error) return json(401, "invalid_token");
-  const { data: p } = await sb.from("profiles").select("role").single();    // 3 role, fresh, under RLS
-  if (!p || (opts.role && p.role !== opts.role)) return json(403, "forbidden");
-  if (opts.limit && !(await take(opts.limit, userId(who)))) return json(429, "rate_limited"); // 4
-  return { sb, userId: userId(who), role: p.role };                         // 5 the handler validates input next
-}
-```
+The code is `netlify/functions/_lib/guard.ts` (Vera; re-reviewed in section 20). The earlier sketch here had `opts.admin`, `.single()` and "any Auth error is 401"; the code below replaces it. The guard returns a typed result `{ ok, status, code }` and builds no HTTP response; the handler wraps it.
 
-- **getClaims vs getUser:**
-  - `getClaims()` checks the token's ES256 signature against the project's public keys (JWKS). It is fast and needs no Auth round trip, but it **cannot know** that the user signed out, was deleted or banned; the token stays valid until `exp` (up to 1 hour).
-  - `getUser()` asks Supabase Auth. Verified in the Auth source: it rejects tokens whose session no longer exists (`session_not_found`), whose user is gone, or who is banned.
-  - **Rule:** `getUser()` for every `super_admin` action (Agents page data, chat, jobs, Approve, console login). `getClaims()` for ordinary user requests. With either, also assert `aud = authenticated` and `iss = https://<project-ref>.supabase.co/auth/v1`.
-- **Role read fresh under RLS** from `public.profiles` with the user's own client, on **every** request. Fail closed: no row means 403.
-- **Never cache role decisions.** Netlify reuses warm function instances across different users. So **no module-level Supabase client, no module-level map of users or roles, no memoised `guard()`**. Caching the public JWKS keys is fine; caching *decisions* is not.
-- **401 vs 403:**
-  - **401** `{error:"no_token" | "invalid_token" | "console_session_required"}` with `WWW-Authenticate: Bearer`: we do not know who you are, or the console second factor is missing or expired. The client refreshes or signs in again.
-  - **403** `{error:"forbidden"}`: we know who you are and you may not do this. The client must not retry.
-- **Why this order:**
-  - The kill switch goes first so a disabled console does no work at all.
-  - Rate limits come after auth so they are counted per **verified user**. An attacker cannot burn someone else's budget, and unauthenticated floods are already stopped by the Netlify IP rules (9.2).
-  - Input validation comes last, so unauthenticated callers learn nothing from validation errors.
-- **Console routes** add one step between 3 and 4: verify the `__Host-cc_console` cookie (signature, `exp`, idle time, not revoked, and `cookie.sub === userId`) plus the CSRF checks for POSTs.
+| Step | What runs | Failure |
+|---|---|---|
+| 0 | The handler's own kill switch (console routes only), before the guard | `503 disabled` |
+| 1 | `readConfig`: `SUPABASE_URL` and an `sb_publishable_` key are set; **no variable named `SUPABASE_SECRET*` or `SUPABASE_SERVICE_ROLE*`**, and **no variable whose value starts with `sb_secret_` or is a JWT with `role: service_role`**, whatever its name (D6 as code). Logs one fixed line, `guard_config_invalid request_id=<id> variable=<NAME>`, never a value | `500 internal` |
+| 2 | Token only from `Authorization: Bearer`, JWT-shaped, at most 16 KB. Never a cookie or the query string | `401 no_token` / `invalid_token` |
+| 3 | **Header pre-check before supabase-js sees the token:** `alg` exactly `ES256`, `kid` a string matching `^[A-Za-z0-9_-]{1,128}$`, header and payload decode to JSON objects. So `none`, `HS*`, RS/PS/EdDSA, a missing `kid` and garbage cost **no** Supabase call | `401 invalid_token` |
+| 4 | A new client per request (publishable key + the caller's token; `persistSession`, `autoRefreshToken`, `detectSessionInUrl` all false). `getClaims(token)` verifies the ES256 signature against the JWKS | Auth refusal `401 invalid_token`; network, JWKS, 5xx, 408, 429 or anything unreadable `503 auth_unavailable` (fail closed) |
+| 5 | Claims: `aud = "authenticated"` (a string), `iss = <SUPABASE_URL>/auth/v1`, `role = "authenticated"`, `sub` a UUID, `is_anonymous !== true`, `exp` in the future | `401 invalid_token` |
+| 6 | Mode `user` (forced for any route that allows `super_admin`): `getUser(token)` asks Auth (catches signed-out, deleted and banned users); its `id` must equal `sub`, `aud` must be `authenticated`, not anonymous | `401` / `503` as in step 4 |
+| 7 | Role read **fresh** from `public.profiles` as the caller under RLS. Query error, more than one row or a non-string role is `503 auth_unavailable` (never "no role"); no row, an unknown role or a role not allowed is `403 forbidden` | `503` / `403` |
+| 8 | Only if the role is `super_admin` (D10.3), after step 7 so a non-admin never learns about MFA: `aal` exactly `aal2`, an `amr` entry with `method: "totp"` (anywhere in the list: `amr[0]` may be another method such as a token refresh), and a verified `totp` factor on the `getUser()` answer. Then a UUID `session_id` must be present (the console cookie binds to it) | `403 mfa_required`; no `session_id` `401 invalid_token` |
+| 9 | Console routes: the `__Host-cc_console` cookie (signature, `exp`, idle, not revoked, `sub` and `session_id` match), then CSRF on POST (11.1) | `401 console_session_required` / `403 csrf_failed` |
+| 10 | Rate limits and budgets, keyed by the verified user id | `429` + `Retry-After` |
+| 11 | Input validation, then work | `400` |
+
+- **getClaims vs getUser:** `getClaims()` is local (JWKS) and cannot know about a sign-out, deletion or ban until `exp` (up to 1 hour). `getUser()` asks Auth. **Rule:** `getUser()` for every `super_admin` action (the `guard()` helper forces it); `getClaims()` for ordinary requests.
+- **Never cache decisions.** No module-level client, user, role or `guard()` result: warm instances serve different users. Caching the **public** JWKS keys is fine (auth-js keeps one per project for 10 minutes).
+- **Accepted limit (section 20, W2-1):** an ES256 token with a well-shaped but **unknown** `kid` passes step 3. auth-js 2.120.0 then fetches the JWKS **on every such request** (a cache miss always refetches; there is no negative cache) and falls back to one `GET /auth/v1/user`, which answers 401. The result is `401 invalid_token` with no access, but each forged request costs two upstream calls from our shared egress IP. Pinned by the "ACCEPTED LIMIT" test in `tests/unit/guard-real-lib.test.ts`.
+- **401 vs 403:** 401 (`no_token`, `invalid_token`, `console_session_required`, with `WWW-Authenticate: Bearer`) means we do not know who you are or the console factor is missing: refresh or sign in again. 403 (`forbidden`, `mfa_required`, `csrf_failed`) means we know who you are and you may not do this yet. 503 means we could not check: never treated as allowed.
+- **Why this order:** the kill switch first, so a disabled console does no work; config before anything, so a forbidden key stops every request; the header pre-check before supabase-js, so forged tokens cost nothing; rate limits after auth, so they count per verified user (unauthenticated floods hit the Netlify IP rules, 9.2); validation last, so unauthenticated callers learn nothing from it.
+- **Signing key:** the project's current key is ECC P-256. Rotating to another algorithm needs the guard change first: `docs/runbooks/jwt-signing-keys.md` (Vera; the lead runs it).
 
 ### 11.3 Documented exceptions (no user token)
 
@@ -972,6 +962,76 @@ These are gaps in the current design or repository that the rows above fix. Seve
 | Agent Console | P1–P10, PP1–PP10 (PP8 when the lead decides O6), X1–X8, C1–C8, S1–S7, K1–K9, G1–G7, A1–A7, B7; plus the existing gates F18 and F19 (section 15) and O4 for the daily budget |
 
 **Verdict:** this is a design-stage model, so there is no code to sign off. The **High** rows (T1, T2, T6) and every row above **block** the wave that ships them until met. Medium rows need a fix or a dated owner before that wave goes live. I review each wave's code and tests against this table.
+
+---
+
+## 20. Wave 2 re-review: the guard fix and Nell's build checks (2026-12-10)
+
+Scope: (A) Vera's fix of my guard findings #1, #2, #4 and #5 (`netlify/functions/_lib/guard.ts`, `tests/unit/guard.test.ts`, `tests/unit/guard-real-lib.test.ts`, `docs/runbooks/jwt-signing-keys.md`), with #3, #6, #7, #8 and #9; (B) Nell's commit 89a6fcc (`scripts/check-module-graph.mjs`, `scripts/stamp-sw.mjs`, the console block in `scripts/build-headers.mjs`, `netlify.toml`, `tests/unit/build-checks.test.ts`).
+
+**What I ran:**
+- Vitest: the two guard files, 92 tests, pass. With `build-checks` and `function-inventory`: 128 pass and 4 fail, all four on `zz-probe.mts` and `zz-flat.mts` (expected until they are deleted).
+- `npm run build` on a clean export of `HEAD`: passes (stamp, headers, module graph, secret scan). The working tree does not build right now because of another expert's unfinished `guide/` page; that is not part of this review.
+- Probe: on the clean export I added `import './home'` to `src/pages/login.ts`. **The module-graph check still passed** (W2-3).
+- I read auth-js 2.120.0 `getClaims` and `fetchJwk` to check the unknown-`kid` path (W2-1). I read Netlify's custom-headers page: it does not say how two matching path rules combine. `netlify dev` lets the later rule overwrite the earlier one (`Object.assign`).
+
+### 20.1 Part A: the guard
+
+| Item | Verdict |
+|---|---|
+| #1 forged and odd headers reach Supabase | **Fixed.** `alg` must be exactly `ES256` with a shaped `kid`, checked before supabase-js. The real-library tests show no fetch at all for `none`, `HS256` with or without a `kid`, a missing or odd `kid`, RS/PS/EdDSA/ES384, lower-case `es256` and malformed segments, in both modes |
+| #2 a secret key under another name | **Fixed.** Names `SUPABASE_SECRET*` and `SUPABASE_SERVICE_ROLE*`, and any value that starts with `sb_secret_` or is a `service_role` JWT, stop the guard with `500 internal`. The error carries a name, never a value |
+| #4 config failures are silent | **Fixed.** One fixed log line with a shape-checked request id and the variable name |
+| #5 RS256 and EdDSA answered 503 | **Fixed.** Now `401 invalid_token` with no fetch |
+| #3 legacy JWT secret and legacy API keys (lead action) | **Runbook accepted**, with one change (W2-6). The lead still has to run it on both projects; until then a holder of the legacy secret can call the Data API directly and skip the guard |
+| #7 pin supabase-js | **Done:** exactly 2.120.0 in `package.json` and the lock file. The pin matters because W2-1 depends on auth-js internals |
+| #8 function inventory | **Test accepted.** It fails only on `zz-probe.mts` and `zz-flat.mts`, which are waiting for the user's approval to delete. Those two are unguarded routes (`/api/probe/:action`, and `zz-flat` through the `/api/*` rewrite). They echo only the path as JSON, so the risk is small, but **they must be deleted before any push to `main`** |
+| #9 section 11.2 is stale | **Done** (11.2 above) |
+| #6 TOTP freshness | **Still a lead decision.** Vera's note changes how it must be built: `amr` may list a token refresh before `totp`, so freshness must use the `timestamp` of the `totp` entry (the newest one, if there are several), never `amr[0]`. The guard already checks `totp` anywhere in the list. My suggestion for the lead: console login needs a `totp` timestamp under 12 hours old; Approve needs one under 1 hour old, or a new TOTP challenge |
+
+**The accepted limit (unknown `kid`, two upstream calls): accepted for the console go-live, not for public launch as is.** See W2-1.
+
+### 20.2 Part B: Nell's build checks, and rulings on her four open risks
+
+1. **`/*` and `/console/*` both set a CSP for `/console/`.** This is safe, so long as the console policy only ever adds restrictions to the site policy:
+   - If Netlify joins the two values with a comma, the browser enforces both policies, and the stricter one wins on each directive.
+   - If the later rule wins (what `netlify dev` does), the console gets its own policy.
+   - Only "the first rule wins" would lose anything, and that loss would be Trusted Types, not a wider policy.
+   - Do not try to exclude the console from `/*`: Netlify paths have no negation, and the site policy is a useful floor.
+   - **Fixes (W2-4):** build the console policy as a complete list of its own; repeat it as `<meta http-equiv="Content-Security-Policy">` in `console/index.html` (meta CSP supports the Trusted Types directives, and it applies whatever Netlify does with the headers); check the real `/console/` response on the first deploy preview.
+2. **X3: yes.** The console uses `base-uri 'none'` and the tighter list (W2-4). Also add `form-action 'none'` (the console submits nothing natively) and `worker-src 'none'` (the console registers no worker).
+3. **PP4, strict for the console.** The console graph may contain only:
+   - `src/console/**`, `src/auth/**`, `src/i18n/*.json` (and `src/i18n/index.ts`, which is denied), npm packages, and CSS;
+   - **no** `src/main.ts`, `src/pages/**` or `src/pwa/**`. The console needs neither the site shell nor the worker registration.
+
+   The sign-in pages may use the looser set, but only if "denied" means **denied by the real path policy** (`DENY_GLOBS` in `_lib/console/paths.ts`). Today the check treats all of `src/pages/**` as denied, and the policy does not (W2-3).
+4. **PP3, "at most one `dist/` file registers the worker": keep it as a smoke check, but it is not the gate.** A text search is easy to dodge (`navigator['serviceWorker']`). The real gate is structural. A worker's scope can be no wider than its script's folder (we set no `Service-Worker-Allowed`), so the gate is: **the only file in `dist/` served as JavaScript outside `assets/` is `sw.js`**, and no HTML sits under `assets/`. Today that holds: `dist/sw.js` is the only script outside `assets/` (W2-5).
+
+`stamp-sw.mjs` is fine: the build id is shape-checked before it is written into JavaScript, and an unstamped or missing worker fails the build. The `/sw.js` and `/offline/*` `no-cache` rules and the Service-Worker-Allowed ban are correct, and the check enforces them.
+
+### 20.3 Findings
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| W2-1 | Low | An ES256 token with a made-up `kid` costs one JWKS fetch **and** one `/auth/v1/user` call on **every** request. auth-js never caches a miss, so the runbook's "JWKS cached for a short time" is wrong for this case. All functions share one egress IP, so a flood on an ordinary route (no Netlify rate rule) could drain Auth's per-IP bucket and make `super_admin` requests fail closed (503). No access is gained | `guard.ts` (`hasAcceptableHeader` comment), runbook "Known limit" | **Console go-live:** fix the wording in the comment and the runbook. **Before an ordinary claims-mode route ships** (bookings and the like): keep the **public** JWKS at module level (allowed by 11.2), refetch it on an unknown `kid` at most once per 60 s per instance, answer `401` locally when the `kid` is still unknown, and pass `{ jwks }` to `getClaims`. Rotation still works, because a new key is published as Standby at least 20 minutes before it signs anything (runbook). Then re-pin the test at **0** `/user` calls | Vera; test Tessa |
+| W2-2 | Medium | **Same-origin code can reach the console without being imported into it.** Any agent-editable page (for example `src/pages/home.ts`, after one approved change) can open `/console/` in a popup and script it (read the password field, wrap `fetch` to catch `X-Console-CSRF`). Or it can call the console's `GET` routes directly with the session from `localStorage` and the `SameSite=Strict` cookie, which same-origin requests carry. Import isolation (PP4, PP5) does not stop this. The server-side path policy still limits what Approve can commit | `netlify.toml`, the console router, `src/console/**` | (a) `Cross-Origin-Opener-Policy: same-origin` on `/console/*` and `/auth/*` **only**. A popup opened from a page without that exact value lands in a new browsing context group, and the opener's handle reads `closed`. The `/*` rule must never set COOP `same-origin`; add this to `check-module-graph`. (b) The console refuses to start when `window.opener !== null`. (c) **Amend C4:** `X-Console-CSRF` is required on **every** console route, `GET` included (not only POST), and only the password `login` response returns it. (d) Playwright: from `/`, `window.open('/console/')` gives a handle that is `closed`; a console `GET` without the header gets `403 csrf_failed` | Nell (a), Linus (b, c), Tessa (d) |
+| W2-3 | Medium | The build gate's "denied" set is wider than the path policy. All of `src/pages/**` counts as denied, but only `_ui.ts` and the eight sign-in controllers are denied. **Proven:** `login.ts` importing the agent-editable `home.ts` passes the build. `src/pages/account.ts` is an entry of the check and is agent-editable. Linus's drift test (`console-paths.test.ts`) uses the real list but is not in the build, and it lives under the allowed `tests/**` | `scripts/check-module-graph.mjs` | Use the real `DENY_GLOBS` and the same matcher as `paths.ts`. Move the matcher to a plain `.mjs` in a denied path that both import, or run the check with Node's type stripping. A module is fine only when `checkPath(rel) === 'path is protected'`, or it is `src/i18n/*.json` or CSS. Use a separate, strict console set (B3). Add a test: an auth entry importing `src/pages/home.ts` fails. Deny `src/pages/account.ts` (it will hold password change and factor management), or drop it from the entries | Nell, Linus; deny-list sync agent-builder |
+| W2-4 | Low | The console policy is the site policy plus Trusted Types. It keeps `base-uri 'self'`, `form-action 'self'`, `worker-src 'self'`, `wss:` and `blob:`/Supabase images, which X3 does not list | `scripts/build-headers.mjs` | Write the console policy in full: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://<ref>.supabase.co; manifest-src 'self'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'`. Without `SUPABASE_URL`, `connect-src 'self'`. The same policy goes in a meta tag in `console/index.html`, minus `frame-ancestors`, which meta ignores. Check every directive in `check-module-graph`. Playwright on the preview: the `/console/` response carries the policy, and `innerHTML` throws | Nell; meta tag Linus; Tessa |
+| W2-5 | Low | The service-worker gate relies on text searches and on `public/**` denying only `.js/.mjs/.cjs`. A worker served as JavaScript under another extension, if Netlify maps one, would not be caught | `check-module-graph.mjs`, path policy | In `dist/`, fail on any file outside `assets/` whose extension is not on a static allow-list (html, css, png, jpg, webp, avif, svg, ico, json, webmanifest, txt, xml, woff2), except `sw.js` and `_headers`. Fail on any HTML under `assets/`. In the path policy, turn `public/**` into an allow-list of the same static types | Nell; Linus, agent-builder |
+| W2-6 | Low | The runbook revokes the legacy JWT secret (step 2) before it disables the legacy API keys (step 3). The legacy `service_role` key is the D6 risk, and disabling it does not need to wait a token lifetime | `docs/runbooks/jwt-signing-keys.md` | Disable the legacy `anon` and `service_role` keys first, then wait, then revoke the legacy secret. If the dashboard asks for another order, follow it and note it | Vera |
+| W2-7 | Medium | **Passwords can end up in the URL.** The sign-in forms have no `method`, and their inputs carry `name="password"`. If someone submits before the module script attaches its handler (a slow phone, autofill and Enter, or a script error), the browser sends `GET /auth/login/?email=…&password=…`. That puts the password in browser history (and synced history). `form-action 'self'` allows it | `auth/**/index.html`, `account/index.html`, `build-headers.mjs` | Set `form-action 'none'` in the site policy once Piper confirms that no page submits a form natively. Add `method="post"` to every form as a second layer. Playwright: submit the login form with JavaScript blocked; no navigation carries `password=` | Nell (CSP), Vera and Piper (HTML, through Git: `auth/**` is denied) |
+
+Not a finding: `included_files` takes in `knowledge/**`, but `knowledge/node_modules/` is git-ignored and no build step installs it, so T16 does not apply to the deployed bundle. A1 still governs what goes into the prompts.
+
+### 20.4 Verdict
+
+- **A, the guard: SIGN-OFF.** #1, #2, #4 and #5 are fixed and tested against the real library. The unknown-`kid` limit (W2-1) is **accepted for the console go-live**, on two conditions: the comment and runbook wording is fixed now, and the local JWKS check lands before the first ordinary claims-mode route ships. W2-6 goes in the next runbook edit, before the lead runs it.
+- **#8: SIGN-OFF, on one condition:** `zz-probe.mts` and `zz-flat.mts` are deleted (user approval pending) before any push to `main`. Until then the inventory test stays red on purpose, and nothing goes to `main`.
+- **B, Nell's build checks: SIGN-OFF with conditions.** No Critical or High finding, so this does not block the commit. The checks do what they say for the service worker, the stamp and the headers. The conditions below, though, are gates for the **Agent Console** wave (they extend T1, T2 and X3 in 19.5):
+  - W2-2, W2-3 and W2-4 must be met before the console page ships.
+  - W2-5 before the service worker leaves visitor protection.
+  - W2-7 before public launch.
+
 
 ---
 
