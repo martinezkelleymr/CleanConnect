@@ -139,6 +139,19 @@ describe('anthropic mock: recording', () => {
     expect(m.calls[0]).toMatchObject({ stream: true, model: 'claude-opus-5-5', toolNames: ['list_files', 'read_file', 'propose_change'], toolChoice: { type: 'auto' }, maxTokens: 1024, hasApiKey: true, anthropicVersion: '2023-06-01' });
     expect(JSON.stringify(m.calls)).not.toContain(A.MOCK_API_KEY);
   });
+  it('accepts the key as x-api-key or as Authorization: Bearer, and rejects neither or an empty one', async () => {
+    const send = (headers: Record<string, string>) =>
+      fetch(`${m.url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(req({ stream: false })) });
+    expect((await send({ 'x-api-key': A.MOCK_API_KEY })).status).toBe(200);
+    expect((await send({ authorization: `Bearer ${A.MOCK_API_KEY}` })).status).toBe(200);
+    for (const h of [{}, { 'x-api-key': '' }, { authorization: 'Bearer ' }, { authorization: 'Basic abc' }]) {
+      const r = await send(h);
+      expect(r.status).toBe(401);
+      expect(await r.text()).not.toContain(A.MOCK_API_KEY);
+    }
+    expect(m.calls.map((c) => c.hasApiKey)).toEqual([true, true, false, false, false, false]);
+    expect(JSON.stringify(m.calls)).not.toContain(A.MOCK_API_KEY);
+  });
   it('reset clears calls and the queue', async () => {
     m.enqueue(A.refusal());
     await (await post(req())).text();

@@ -19,6 +19,14 @@ import type { AddressInfo } from 'node:net';
 
 export const MOCK_API_KEY = 'mock-anthropic-key-for-tests'; // not a real key shape
 
+/** The mock accepts the key in either `x-api-key` or `Authorization: Bearer <key>` (SDK 1.19 sends Bearer). Presence check only; the value is never stored or echoed. */
+export function hasCredential(headers: IncomingMessage['headers']): boolean {
+  const apiKey = headers['x-api-key'];
+  if (typeof apiKey === 'string' && apiKey.trim() !== '') return true;
+  const auth = headers.authorization;
+  return typeof auth === 'string' && /^Bearer\s+\S+/i.test(auth);
+}
+
 export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'stop_sequence' | 'pause_turn';
 
 export interface ToolUseSpec { name: string; input: unknown; id?: string; /** Split the JSON into this many deltas (default 3). */ chunks?: number }
@@ -230,11 +238,11 @@ export async function start(port = 0): Promise<AnthropicMock> {
     calls.push({
       n, path: url.pathname, stream: body?.stream === true, model: typeof body?.model === 'string' ? body.model : null,
       toolNames: tools, toolChoice: body?.tool_choice ?? null, maxTokens: typeof body?.max_tokens === 'number' ? body.max_tokens : null,
-      hasApiKey: !!req.headers['x-api-key'], anthropicVersion: (req.headers['anthropic-version'] as string) ?? null,
+      hasApiKey: hasCredential(req.headers), anthropicVersion: (req.headers['anthropic-version'] as string) ?? null,
       betas: (req.headers['anthropic-beta'] as string) ?? null, body,
     });
 
-    if (!req.headers['x-api-key']) {
+    if (!hasCredential(req.headers)) {
       res.writeHead(401, { 'content-type': 'application/json' });
       return void res.end(JSON.stringify(errorBody(unauthorized401())));
     }

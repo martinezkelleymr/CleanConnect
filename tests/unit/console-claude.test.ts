@@ -2,7 +2,6 @@
 // Claude calls from the console (docs/04 section 4; docs/06 rows P1, P3, P4, P5, P9, K4). Runs the real SDK against
 // Tessa's local SSE mock: no real Claude call.
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import Anthropic from '@anthropic-ai/sdk';
 import {
   CHAT_LIMITS, buildParams, createClaudeClient, extractToolUses, isBudgetError, agentErrorCode, streamChat, toolResultsMessage,
   toolsFor, validateChatBody, validateProposeChange, wrapFileContent, PROPOSE_CHANGE_TOOL, type ClaudeClient,
@@ -33,12 +32,7 @@ beforeAll(async () => {
   process.env.CC_SENTINEL = SENTINEL; // row P9: must never reach a request body
   registry = createAgentRegistry(bundle);
   mock = await start(0);
-  // SDK 1.19 authenticates with `Authorization: Bearer`; the mock checks `x-api-key` (reported to Tessa).
-  // A test-only subclass adds that header; production code is unchanged.
-  class MockKeyAnthropic extends Anthropic {
-    constructor(o: ConstructorParameters<typeof Anthropic>[0]) { super({ ...o, defaultHeaders: { 'x-api-key': typeof o?.apiKey === 'string' ? o.apiKey : '' } }); }
-  }
-  const r = createClaudeClient(testEnv(mock.url), MockKeyAnthropic);
+  const r = createClaudeClient(testEnv(mock.url));
   if (!r.ok) throw new Error('client');
   client = r.client;
 });
