@@ -60,5 +60,15 @@ How CleanConnect closes it (proposed default; the lead may override):
 
 ## Lost authenticator
 - The docs point to a knowledge-base article that was not read. The Auth server source has recovery-code routes under `/factors/recovery-codes`, but **no docs page was found**, so do not plan on recovery codes.
-- Planned break-glass path (not verified against Supabase docs): the lead removes the factor in the Supabase dashboard (SQL editor) and deletes the user's sessions so no aal2 token outlives it, then the admin enrolls again. There is no app or API path (no secret key, D6). Argus and the lead decide the exact steps before launch.
+- **Both authenticators lost: one runbook, in this order** (`docs/06-security.md` §16 item 4b, finding F19). The lead runs it in the dashboard SQL editor. There is no app or API path (no secret key, D6).
+  1. **Confirm identity out of band** (voice or in person), never by email alone.
+  2. **Demote first:** `update public.profiles set role = 'user' where id = '<uuid>';`. While the account has no factor, anyone with the password could enroll one (the first factor needs only `aal1`); without the role it reaches nothing. `private.role_changes` records it.
+  3. **Remove the factors** (dashboard Authentication > Users if it offers it, else `delete from auth.mfa_factors where user_id = '<uuid>';`).
+  4. **Delete the sessions:** `delete from auth.sessions where user_id = '<uuid>';`, so no `aal2` token and no console cookie (bound to `session_id`) outlives the reset.
+  5. **Open enrollment** (TOTP to "Enabled" for the minutes needed), and the person **enrolls two authenticators** on two devices.
+  6. **Check:** the user has exactly two verified TOTP factors, created minutes ago (`select id, friendly_name, factor_type, status, created_at from auth.mfa_factors where user_id = '<uuid>';`).
+  7. **Re-grant** with the factor-checked `update` (it changes nothing without a verified factor; `UPDATE 0` means do not grant).
+  8. **Lock enrollment again** ("Verify Enabled"; never "Disabled").
+  Write it in the weekly review; `private.role_changes` shows the demote and the re-grant. The dashboard's factor-removal button and whether deleting the row cleans up its challenges are not verified: test the path on the preview project first.
+- With one authenticator lost and one left: sign in with the other (`aal2`), remove the lost one, and the lead opens enrollment briefly for a new backup (whether a user can unenroll while enrollment is locked is not verified; if not, use the runbook above).
 - Prevention: enroll a second authenticator (another device) right after the first.

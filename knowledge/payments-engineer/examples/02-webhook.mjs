@@ -10,15 +10,24 @@
 //   3. stripe.webhooks.constructEvent(raw, header, secret, 300) -> 400 on any failure. constructEvent rejects only OLD
 //      timestamps, so we also refuse a header timestamp more than 300 s in the FUTURE (|now - t| > 300 -> 400).
 //      Nothing is parsed or written before this succeeds.
-//   4. event.livemode must match the deploy context (the mode is read from the restricted key's prefix) -> else 200, no DB call.
+//   4. event.livemode must match the mode -> else 200, no DB call. The mode comes from stripeMode(): STRIPE_RESTRICTED_KEY must
+//      start with rk_live_ or rk_test_ (anything else throws), and a LIVE key is allowed only in the Production deploy
+//      context (a live key anywhere else, or with an unknown context, throws). So it is not just a prefix read. A throw, or a
+//      STRIPE_DB_SECRET that is not 64 lowercase hex characters, is 500 misconfigured plus the alert stripe_config_invalid.
 //   5. Type not on THIS route's allow-list -> 200, no Stripe call, no DB call. Two routes share this module:
 //      payments (/api/stripe-webhook) and Connect (/api/stripe-webhook-connect), each with its own secret and allow-list.
 //   6. Re-fetch the object from Stripe with a READ-ONLY restricted key. What is written comes from this retrieved
 //      object, never from the event body, so a forged or reordered event cannot set state. The retrieved STATUS
 //      decides what the amount means (ADR section 4.1), not the event type.
+//      Three outcomes that are NOT errors, so Stripe must not retry them (ADR section 8.8): a PaymentIntent with no valid
+//      metadata.booking_id is not ours (a Stripe Billing invoice, say): 200, a log line, no RPC call. A dispute with no
+//      booking: 200 plus the alert dispute_without_booking. An event.account that is not the retrieved account: 200 plus the
+//      alert account_mismatch.
 //   7. Call public.apply_stripe_event as `anon` (publishable key, no user token, no secret key: D6) with typed fields,
-//      a timestamp and HMAC-SHA256(STRIPE_DB_SECRET) over a canonical string. The RPC keeps the ledger (each event id
-//      once, in the database), so this function holds NO state: a cold start or a failed attempt loses nothing.
+//      a timestamp and an HMAC-SHA256 over a canonical string. STRIPE_DB_SECRET is 64 lowercase hex characters and the
+//      HMAC key is the DECODED 32 bytes, never the hex text (ADR section 3); the pattern is checked first because
+//      Buffer.from('zz', 'hex') silently gives an empty key. The RPC keeps the ledger (each event id once, in the
+//      database), so this function holds NO state: a cold start or a failed attempt loses nothing.
 //   8. Answer 2xx only after the RPC has returned (the database has committed). Any failure that a retry could fix is
 //      5xx, so Stripe redelivers for up to 3 days. An event is never "marked seen" before it is applied.
 //
@@ -31,6 +40,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 export const MAX_BODY_BYTES = 64 * 1024;
 export const TOLERANCE_SECONDS = 300;
 export const MAX_PAYMENT_CENTS = 500_000;          // ADR section 8.5: one number shared with create_booking and the RPC
+const DB_SECRET_PATTERN = /^[0-9a-f]{64}$/;        // 32 random bytes as lowercase hex (ADR section 3)
 
 // Allow-lists per route (ADR section 4). Keep in step with the SQL allow-list inside apply_stripe_event.
 export const PAYMENT_TYPES = new Set([
@@ -57,15 +67,28 @@ const FORMAT = {
 const RPC_OUTCOMES = new Set(['applied', 'stale', 'duplicate', 'rejected_not_found', 'rejected_mismatch', 'needs_cancel']);
 const ALERT_OUTCOMES = new Set(['rejected_not_found', 'rejected_mismatch', 'needs_cancel']);
 const BAD_CALL_CODES = new Set(['CS401', 'CS408', 'CS422']);   // bad signature, stale call, bad input: 500
+const DB_SECRET_CODE = 'CS401';
 const NOT_READY_CODE = 'CS409';                                // stored PaymentIntent id still null, or a dispute before its capture: 503
 const TRANSIENT_CODE = /^(40001|40P01|55P03|57014|08.{3}|53.{3})$/;
 
-// One builder, one test vector shared with the pgTAP test, so TypeScript and SQL cannot drift. Nulls become ''.
+// One builder, one test vector shared with the pgTAP test (ADR section 3), so TypeScript and SQL cannot drift. Nulls become ''.
 export function canonicalString(f) {
   return ['cc-stripe-v1', f.event_id, f.type, f.object_id, f.intent_id ?? '', f.booking_id ?? '',
     f.amount_cents ?? '', f.currency ?? '', f.status, f.ts].join('|');
 }
-export const signFields = (dbSecret, f) => createHmac('sha256', dbSecret).update(canonicalString(f)).digest('hex');
+// The HMAC key is the 32 DECODED bytes of the 64-hex secret. Pattern first: a typo must throw, not sign with a short key.
+function dbKey(secretHex) {
+  if (typeof secretHex !== 'string' || !DB_SECRET_PATTERN.test(secretHex)) throw new Error('STRIPE_DB_SECRET must be 64 lowercase hex characters');
+  return Buffer.from(secretHex, 'hex');
+}
+const hmacHex = (secretHex, canonical) => createHmac('sha256', dbKey(secretHex)).update(canonical, 'utf8').digest('hex');
+export const signFields = (secretHex, f) => hmacHex(secretHex, canonicalString(f));
+
+// The proof bookings-create sends to public.attach_payment (ADR section 8.7): the same key and a different prefix, bound to
+// the booking, the PaymentIntent the function just created, the verified user and the call time. The webhook never uses it;
+// it lives here so one file shows both signatures and the tests pin both vectors.
+export const attachCanonical = (a) => ['cc-attach-v1', a.booking_id, a.intent_id, a.customer_id, a.ts].join('|');
+export const signAttach = (secretHex, a) => hmacHex(secretHex, attachCanonical(a));
 
 function validFields(f) {
   const ok = (name, value, optional) => (value == null ? optional : FORMAT[name].test(String(value)));
@@ -110,13 +133,21 @@ const isMissingObject = (e) => e?.statusCode === 404 || e?.code === 'resource_mi
 
 // Thrown when the retrieved object does not have the shape we map. Our mapping is wrong: 500, Stripe retries while we fix it.
 class BadShape extends Error {}
+// Thrown when event.account is not the retrieved account's id: recorded and alerted, 200 (a retry would give the same answer).
+class AccountMismatch extends Error {}
+
+// A booking id is ours only if it is a canonical UUID in metadata.booking_id; anything else is treated as absent.
+const bookingIdOf = (metadata) => {
+  const v = metadata?.booking_id;
+  return typeof v === 'string' && FORMAT.booking_id.test(v) ? v : null;
+};
 
 // Map the retrieved Stripe object to the RPC fields. Money is integer cents from the RETRIEVED object. The retrieved
 // status picks which Stripe field "amount_cents" means (ADR section 4.1), so the one signed number is the one compared.
 function intentFields(event, pi) {
   const amount = { requires_capture: pi.amount_capturable, succeeded: pi.amount_received }[pi.status] ?? pi.amount;
   return { event_id: event.id, type: event.type, object_id: pi.id, intent_id: pi.id,
-    booking_id: pi.metadata?.booking_id ?? null, amount_cents: amount, currency: pi.currency, status: pi.status };
+    booking_id: bookingIdOf(pi.metadata), amount_cents: amount, currency: pi.currency, status: pi.status };
 }
 
 async function retrieveFields(stripeRead, event) {
@@ -126,11 +157,11 @@ async function retrieveFields(stripeRead, event) {
     const dp = await stripeRead.disputes.retrieve(ref.id, { expand: ['payment_intent'] });
     if (typeof dp.payment_intent !== 'object' || dp.payment_intent === null) throw new BadShape('payment_intent not expanded');
     return { event_id: event.id, type: event.type, object_id: dp.id, intent_id: dp.payment_intent.id,
-      booking_id: dp.payment_intent.metadata?.booking_id ?? null, amount_cents: dp.amount, currency: dp.currency, status: dp.status };
+      booking_id: bookingIdOf(dp.payment_intent.metadata), amount_cents: dp.amount, currency: dp.currency, status: dp.status };
   }
   if (event.type === 'account.updated') {
     const acct = await stripeRead.accounts.retrieve(ref.id);
-    if (event.account !== acct.id) throw new BadShape('event.account does not match the account');
+    if (event.account !== acct.id) throw new AccountMismatch('event.account does not match the account');
     // ADR section 4.2: enabled | restricted | pending.
     const status = acct.charges_enabled && acct.payouts_enabled ? 'enabled' : acct.details_submitted ? 'restricted' : 'pending';
     return { event_id: event.id, type: event.type, object_id: acct.id, intent_id: null, booking_id: null,
@@ -166,18 +197,46 @@ async function callApplyStripeEvent({ db, doFetch }, fields, ts) {
   return { status: 500, code };
 }
 
-// `allowed`: the route's event types. `mode`: 'live' or 'test', from the restricted key's prefix (Production context only for live).
-export function makeWebhook({ allowed = PAYMENT_TYPES, mode = 'test', stripe, webhookSecret, stripeRead, db,
-  fetch: doFetch = globalThis.fetch, now = Date.now, log = () => {} }) {
-  return async (req) => {
+// The mode, failing closed (ADR section 6.1, S3). STRIPE_RESTRICTED_KEY must start with exactly rk_live_ or rk_test_; any
+// other value (sk_, whsec_, a typo, empty, missing) throws. A test key is allowed everywhere. A live key is allowed only in
+// the Production deploy context, so a live key on a preview or branch deploy, or with an unknown context, throws.
+// `deployContext` is context.deploy.context from the Netlify Functions context [A: Nell confirms the property name and
+// that it is set at run time].
+export function stripeMode(restrictedKey, deployContext) {
+  if (typeof restrictedKey === 'string' && restrictedKey.startsWith('rk_test_')) return 'test';
+  if (typeof restrictedKey === 'string' && restrictedKey.startsWith('rk_live_')) {
+    if (deployContext !== 'production') throw new Error('a live Stripe key is allowed only in the Production deploy context');
+    return 'live';
+  }
+  throw new Error('STRIPE_RESTRICTED_KEY must start with rk_live_ or rk_test_');
+}
+
+// The default alert sink only logs the kind and a few ids. In the app raiseAlert writes the audit Blobs store (ADR
+// section 8.8) and the console shows it. The context never carries a body, a header, a secret, an amount or a PaymentIntent id.
+// Not shown here: retry_persistent (a signal that the same event keeps failing) needs state, which this function does not keep.
+const defaultRaiseAlert = async (alert) => console.log(JSON.stringify({ alert: alert.kind, ...alert }));
+
+// `allowed`: the route's event types. `restrictedKey`: decides the mode per request through stripeMode (the app passes it);
+// `mode` ('live' or 'test') is only a fixed fallback for tests that have no key.
+export function makeWebhook({ allowed = PAYMENT_TYPES, route = 'payments', restrictedKey, mode: fixedMode, stripe, webhookSecret,
+  stripeRead, db, fetch: doFetch = globalThis.fetch, now = Date.now, log = () => {}, raiseAlert = defaultRaiseAlert }) {
+  return async (req, context) => {
     const requestId = randomUUID();
     // Logs carry the event id, type, outcome and a request id. Never the body, the signature header, or a secret.
     const note = (fields) => log({ request_id: requestId, ...fields });
+    // An alert that cannot be raised must never change the answer to Stripe.
+    const alert = async (kind, extra = {}) => {
+      try { await raiseAlert({ kind, route, request_id: requestId, ...extra }); } catch { /* the log line is still written */ }
+    };
 
     if (req.method !== 'POST') return json(405, { error: 'method_not_allowed' });
 
     const raw = await readCapped(req, MAX_BODY_BYTES);
-    if (raw === null) { note({ code: 'payload_too_large' }); return json(413, { error: 'payload_too_large' }); }
+    if (raw === null) {
+      note({ code: 'payload_too_large' });
+      await alert('payload_too_large', { code: 'payload_too_large' });
+      return json(413, { error: 'payload_too_large' });
+    }
 
     const sigHeader = req.headers.get('stripe-signature') ?? '';
     let event;
@@ -192,6 +251,19 @@ export function makeWebhook({ allowed = PAYMENT_TYPES, mode = 'test', stripe, we
     if (t === null || Math.abs(now() / 1000 - t) > TOLERANCE_SECONDS) {
       note({ code: 'invalid_signature', reason: 'timestamp_out_of_range' });
       return json(400, { error: 'invalid_signature' });
+    }
+
+    // Configuration is checked after the signature, so only Stripe can trigger this alert. Fail closed: 500, Stripe retries.
+    let mode;
+    try {
+      if (!DB_SECRET_PATTERN.test(db?.secret ?? '')) throw new Error('STRIPE_DB_SECRET must be 64 lowercase hex characters');
+      if (restrictedKey !== undefined) mode = stripeMode(restrictedKey, context?.deploy?.context);
+      else if (fixedMode === 'live' || fixedMode === 'test') mode = fixedMode;
+      else throw new Error('no Stripe mode configured');
+    } catch {
+      note({ event_id: event.id, type: event.type, code: 'stripe_config_invalid' });
+      await alert('stripe_config_invalid', { event_id: event.id, code: 'stripe_config_invalid' });
+      return json(500, { error: 'misconfigured' });
     }
 
     // A test event reaching the live context (production Connect endpoints can receive both) or the reverse: ignore, no DB.
@@ -209,13 +281,21 @@ export function makeWebhook({ allowed = PAYMENT_TYPES, mode = 'test', stripe, we
     try {
       fields = await retrieveFields(stripeRead, event);
     } catch (e) {
+      if (e instanceof AccountMismatch) {
+        // The event names one account and the retrieved account is another: 200 plus an alert, never 500 (a retry gives the same answer).
+        note({ event_id: event.id, type: event.type, outcome: 'account_mismatch' });
+        await alert('account_mismatch', { event_id: event.id, code: 'account_mismatch' });
+        return json(200, { received: true });
+      }
       if (e instanceof BadShape) {
-        note({ event_id: event.id, type: event.type, outcome: 'bad_shape', alert: true });
+        note({ event_id: event.id, type: event.type, outcome: 'bad_shape' });
+        await alert('db_bad_input', { event_id: event.id, code: 'bad_shape' });
         return json(500, { error: 'internal' });
       }
       if (isMissingObject(e)) {
         // A signed event for an object that does not exist: a config error or a leaked webhook secret. A retry cannot help.
-        note({ event_id: event.id, type: event.type, outcome: 'stripe_object_not_found', alert: true });
+        note({ event_id: event.id, type: event.type, outcome: 'stripe_object_not_found' });
+        await alert('stripe_object_not_found', { event_id: event.id, code: 'stripe_object_not_found' });
         return json(200, { received: true });
       }
       const transient = isTransientStripe(e);
@@ -223,35 +303,43 @@ export function makeWebhook({ allowed = PAYMENT_TYPES, mode = 'test', stripe, we
       return transient ? json(503, { error: 'retry_later' }) : json(500, { error: 'internal' });
     }
 
-    // A PaymentIntent without our booking id is not ours (for example an invoice intent from Stripe Billing, which
-    // fires the same event types). Ignore it. Not in ADR 0002 yet: Penny and Lloyd confirm.
-    if (fields.object_id.startsWith('acct_') === false && !fields.booking_id) {
-      note({ event_id: event.id, type: event.type, outcome: 'no_booking_metadata' });
+    // No valid metadata.booking_id: not ours. A PaymentIntent (an invoice intent from Stripe Billing fires the same event
+    // types) is ignored with a log line and no RPC call. A dispute with no booking is a real problem to look at: alert.
+    // Either way 200: a retry cannot add the missing booking (ADR section 8.8).
+    if (!fields.object_id.startsWith('acct_') && !fields.booking_id) {
+      if (event.type === 'charge.dispute.created') {
+        note({ event_id: event.id, type: event.type, outcome: 'dispute_without_booking' });
+        await alert('dispute_without_booking', { event_id: event.id, code: 'dispute_without_booking' });
+      } else {
+        note({ event_id: event.id, type: event.type, outcome: 'ignored_no_booking' });
+      }
       return json(200, { received: true });
     }
 
     const ts = Math.floor(now() / 1000);                 // set after the Stripe GET returned
     if (!validFields({ ...fields, ts })) {
-      note({ event_id: event.id, type: event.type, outcome: 'bad_fields', alert: true });
+      note({ event_id: event.id, type: event.type, outcome: 'bad_fields' });
+      await alert('db_bad_input', { event_id: event.id, booking_id: fields.booking_id ?? undefined, code: 'bad_fields' });
       return json(500, { error: 'internal' });           // our mapping is wrong: Stripe retries while we fix it
     }
 
     const result = await callApplyStripeEvent({ db, doFetch }, fields, ts);   // the answer waits for the commit
     if (result.outcome) {
-      note({ event_id: event.id, type: event.type, outcome: result.outcome, alert: ALERT_OUTCOMES.has(result.outcome) });
+      note({ event_id: event.id, type: event.type, outcome: result.outcome });
+      if (ALERT_OUTCOMES.has(result.outcome)) {
+        const kind = result.outcome === 'needs_cancel' ? 'stripe_hold_unreleased' : result.outcome;
+        await alert(kind, { event_id: event.id, booking_id: fields.booking_id ?? undefined, code: result.outcome });
+      }
       return json(200, { received: true });
     }
-    note({ event_id: event.id, type: event.type, outcome: 'db_error', code: result.code, alert: result.status === 500 });
+    note({ event_id: event.id, type: event.type, outcome: 'db_error', code: result.code });
+    if (result.status === 500) {
+      await alert(result.code === DB_SECRET_CODE ? 'db_secret_mismatch' : 'db_bad_input',
+        { event_id: event.id, booking_id: fields.booking_id ?? undefined, code: result.code });
+    }
     return result.status === 503 ? json(503, { error: 'retry_later' }) : json(500, { error: 'internal' });
   };
 }
-
-// The mode comes from the restricted key's prefix and fails closed: anything else refuses to start (06 section 14.1, S3).
-export const modeOfKey = (key) => {
-  if (typeof key === 'string' && key.startsWith('rk_live_')) return 'live';
-  if (typeof key === 'string' && key.startsWith('rk_test_')) return 'test';
-  throw new Error('STRIPE_RESTRICTED_KEY must start with rk_live_ or rk_test_');
-};
 
 // Wiring from Netlify env vars (Functions scope). `route` is 'payments' or 'connect'.
 // D6: refuses to run if any Supabase secret or service-role variable exists. STRIPE_SECRET_KEY is never read here:
@@ -265,19 +353,36 @@ export function fromEnv(env, { route = 'payments', StripeClient = Stripe } = {})
   if (!key.startsWith('sb_publishable_')) throw new Error('SUPABASE_PUBLISHABLE_KEY must be a publishable key');
   if (route !== 'payments' && route !== 'connect') throw new Error(`unknown route ${route}`);
   const restricted = need('STRIPE_RESTRICTED_KEY');
+  const dbSecret = need('STRIPE_DB_SECRET');
+  if (!DB_SECRET_PATTERN.test(dbSecret)) throw new Error('STRIPE_DB_SECRET must be 64 lowercase hex characters');
+  if (!/^rk_(live|test)_/.test(restricted)) throw new Error('STRIPE_RESTRICTED_KEY must start with rk_live_ or rk_test_');
   return {
     allowed: route === 'connect' ? CONNECT_TYPES : PAYMENT_TYPES,
-    mode: modeOfKey(restricted),
+    route,
+    restrictedKey: restricted,                                          // the mode is decided per request: stripeMode(key, context.deploy.context)
     stripe: Stripe,                                                     // the static Stripe.webhooks.constructEvent
     webhookSecret: need(route === 'connect' ? 'STRIPE_CONNECT_WEBHOOK_SECRET' : 'STRIPE_WEBHOOK_SECRET'),
     stripeRead: new StripeClient(restricted),                           // read-only restricted key, used for the re-fetch only
-    db: { url: need('SUPABASE_URL').replace(/\/+$/, ''), key, secret: need('STRIPE_DB_SECRET') },
+    db: { url: need('SUPABASE_URL').replace(/\/+$/, ''), key, secret: dbSecret },
     log: (entry) => console.log(JSON.stringify(entry)),
   };
 }
 
-// Built on the first request, so importing this module needs no env vars (tests, build).
-const lazy = (route) => { let h; return (req) => (h ??= makeWebhook(fromEnv(process.env, { route })))(req); };
+// Built on the first request, so importing this module needs no env vars (tests, build). A configuration error is 500
+// misconfigured plus the alert stripe_config_invalid (Stripe retries while we fix it), never a crash.
+const lazy = (route) => {
+  let h;
+  return async (req, context) => {
+    try {
+      h ??= makeWebhook(fromEnv(process.env, { route }));
+    } catch {
+      console.log(JSON.stringify({ code: 'stripe_config_invalid', route }));
+      await defaultRaiseAlert({ kind: 'stripe_config_invalid', route, code: 'stripe_config_invalid' });
+      return json(500, { error: 'misconfigured' });
+    }
+    return h(req, context);
+  };
+};
 export default lazy('payments');                                        // netlify/functions/stripe-webhook.ts
 export const config = { path: '/api/stripe-webhook', method: 'POST' };
 export const connect = lazy('connect');                                 // netlify/functions/stripe-webhook-connect.ts

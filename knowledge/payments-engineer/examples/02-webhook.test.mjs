@@ -4,11 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import Stripe from 'stripe';
-import { makeWebhook, fromEnv, modeOfKey, canonicalString, signFields, ALLOWED_TYPES, PAYMENT_TYPES, CONNECT_TYPES, MAX_BODY_BYTES, MAX_PAYMENT_CENTS } from './02-webhook.mjs';
+import { makeWebhook, fromEnv, stripeMode, canonicalString, signFields, attachCanonical, signAttach, ALLOWED_TYPES, PAYMENT_TYPES, CONNECT_TYPES, MAX_BODY_BYTES, MAX_PAYMENT_CENTS } from './02-webhook.mjs';
 
 // Test-only values, built at run time so no secret-shaped literal is committed.
 const WEBHOOK_SECRET = ['whsec', 'unit', 'test', 'only'].join('_');
-const DB_SECRET = '0123456789abcdef'.repeat(4);
+// ADR 0002 section 3 test key: 32 bytes 00..1f as 64 lowercase hex characters. The HMAC key is the DECODED bytes.
+const DB_SECRET = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0')).join('');
 const URL_ = 'https://proj.supabase.test';
 const PUBLISHABLE = 'sb_publishable_test';
 const BOOKING = '0b7e6c5a-1d2f-4a3b-8c9d-0e1f2a3b4c5d';
@@ -50,7 +51,7 @@ function makeDb({ now = Date.now } = {}) {
       amount_cents: b.p_amount_cents, currency: b.p_currency, status: b.p_status, ts: b.p_ts };
     const fail = (code) => new Response(JSON.stringify({ code, message: 'x' }), { status: 400 });
     if (Math.abs(now() / 1000 - b.p_ts) > 60) return fail('CS408');
-    const expected = createHmac('sha256', DB_SECRET).update(canonicalString(f)).digest('hex');
+    const expected = createHmac('sha256', Buffer.from(DB_SECRET, 'hex')).update(canonicalString(f)).digest('hex');
     if (b.p_sig !== expected) return fail('CS401');
     if (!ALLOWED_TYPES.has(b.p_type)) return fail('CS422');
     if (ledger.has(b.p_event_id)) return Response.json('duplicate');
@@ -60,30 +61,55 @@ function makeDb({ now = Date.now } = {}) {
   return { rpc, ledger, received, script };
 }
 
-function setup({ stripeRead = makeStripeRead(), db = makeDb(), logs = [], route = 'payments', mode = 'test' } = {}) {
+function setup({ stripeRead = makeStripeRead(), db = makeDb(), logs = [], route = 'payments', mode = 'test', secret = DB_SECRET } = {}) {
   const fetchCalls = [];
+  const alerts = [];
   const doFetch = async (url, init) => { fetchCalls.push(String(url)); return db.rpc(url, init); };
   const hook = makeWebhook({
-    allowed: route === 'connect' ? CONNECT_TYPES : PAYMENT_TYPES, mode,
+    allowed: route === 'connect' ? CONNECT_TYPES : PAYMENT_TYPES, route, mode,
     stripe: Stripe, webhookSecret: WEBHOOK_SECRET, stripeRead,
-    db: { url: URL_, key: PUBLISHABLE, secret: DB_SECRET },
-    fetch: doFetch, log: (e) => logs.push(e),
+    db: { url: URL_, key: PUBLISHABLE, secret },
+    fetch: doFetch, log: (e) => logs.push(e), raiseAlert: async (a) => { alerts.push(a); },
   });
-  return { hook, stripeRead, db, logs, fetchCalls };
+  return { hook, stripeRead, db, logs, fetchCalls, alerts };
 }
 
 const CAPTURABLE = 'payment_intent.amount_capturable_updated';
 
-test('shared test vector: the canonical string and its HMAC (the pgTAP test uses the same two values)', () => {
-  const f = { event_id: 'evt_1AbC', type: CAPTURABLE, object_id: 'pi_3XyZ', intent_id: 'pi_3XyZ', booking_id: BOOKING,
-    amount_cents: 15000, currency: 'usd', status: 'requires_capture', ts: 1796774400 };
-  assert.equal(canonicalString(f),
-    `cc-stripe-v1|evt_1AbC|${CAPTURABLE}|pi_3XyZ|pi_3XyZ|${BOOKING}|15000|usd|requires_capture|1796774400`);
-  assert.equal(signFields(DB_SECRET, f), 'd11d2d507b88b088c70356dc187eb142088d645503846c79dff51e643b5043f4');
+// ADR 0002 section 3. The pgTAP test checks the same values, so TypeScript and SQL cannot drift.
+const VECTOR = { event_id: 'evt_1TestEventA', type: CAPTURABLE, object_id: 'pi_3TestIntentA', intent_id: 'pi_3TestIntentA',
+  booking_id: '123e4567-e89b-42d3-a456-426614174000', amount_cents: 18725, currency: 'usd', status: 'requires_capture', ts: 1796688000 };
+
+test('shared test vector (ADR 0002 section 3): the canonical string, the HMAC over the DECODED key, and the value that must NOT match', () => {
+  assert.equal(DB_SECRET, '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f');
+  assert.equal(canonicalString(VECTOR),
+    'cc-stripe-v1|evt_1TestEventA|payment_intent.amount_capturable_updated|pi_3TestIntentA|pi_3TestIntentA|123e4567-e89b-42d3-a456-426614174000|18725|usd|requires_capture|1796688000');
+  assert.equal(signFields(DB_SECRET, VECTOR), '6936da1725123b3b9fe4549ff861067fd5ad2db8101bd938a846d247f245d79d');
+  // Using the 64 hex CHARACTERS as the key gives this other value. It must never be what we send.
+  const NOT_THIS = 'f13afbc4d24474fbc4201e3b72ea8225716127ef1e6090c129cb5c1f83715912';
+  assert.equal(createHmac('sha256', DB_SECRET).update(canonicalString(VECTOR)).digest('hex'), NOT_THIS, 'the vector for the wrong key is stale');
+  assert.notEqual(signFields(DB_SECRET, VECTOR), NOT_THIS);
   const acct = { event_id: 'evt_9', type: 'account.updated', object_id: 'acct_1Q', intent_id: null, booking_id: null,
-    amount_cents: null, currency: null, status: 'enabled', ts: 1796774400 };
-  assert.equal(canonicalString(acct), 'cc-stripe-v1|evt_9|account.updated|acct_1Q|||||enabled|1796774400');   // nulls are empty strings
-  assert.equal(signFields(DB_SECRET, acct), 'af3072c9e4146b6df42491973b004ab9adfe7ff41acd74b7874af4b899f745d5');
+    amount_cents: null, currency: null, status: 'enabled', ts: 1796688000 };
+  assert.equal(canonicalString(acct), 'cc-stripe-v1|evt_9|account.updated|acct_1Q|||||enabled|1796688000');   // nulls are empty strings
+});
+
+test('STRIPE_DB_SECRET must be 64 lowercase hex characters, checked before any HMAC (a short or non-hex value never signs)', () => {
+  for (const bad of ['', 'zz', DB_SECRET.slice(1), DB_SECRET + '0', DB_SECRET.toUpperCase(), 'g' + DB_SECRET.slice(1), ' ' + DB_SECRET, undefined, null]) {
+    assert.throws(() => signFields(bad, VECTOR), /64 lowercase hex/, String(bad));
+    assert.throws(() => signAttach(bad, { booking_id: 'b', intent_id: 'i', customer_id: 'c', ts: 1 }), /64 lowercase hex/, String(bad));
+  }
+});
+
+test('attach_payment proof (ADR 0002 section 8.7): cc-attach-v1 over booking, intent, customer, ts with the same decoded key', () => {
+  const a = { booking_id: '123e4567-e89b-42d3-a456-426614174000', intent_id: 'pi_3TestIntentA',
+    customer_id: '9b2f6f0e-1111-4222-8333-444455556666', ts: 1796688000 };
+  assert.equal(attachCanonical(a), 'cc-attach-v1|123e4567-e89b-42d3-a456-426614174000|pi_3TestIntentA|9b2f6f0e-1111-4222-8333-444455556666|1796688000');
+  assert.equal(signAttach(DB_SECRET, a), 'f03085b698dc0a0b781eede5cb7e32509d76128c212ac185989835fbdbec1e8b');
+  assert.notEqual(signAttach(DB_SECRET, a), 'b65a4888c593687831d0d511a6c54679f9fcb9ba01527c829c3b496501c4ff4c');   // the hex-text key
+  // A different prefix means a stripe proof can never be replayed as an attach proof, and the reverse.
+  assert.notEqual(signAttach(DB_SECRET, a), signFields(DB_SECRET, VECTOR));
+  assert.notEqual(signAttach(DB_SECRET, { ...a, customer_id: '00000000-0000-4000-8000-000000000000' }), signAttach(DB_SECRET, a));
 });
 
 test('happy path: verify, allow-list, re-fetch, HMAC-signed RPC; the RPC gets the RETRIEVED values, not the event snapshot', async () => {
@@ -277,25 +303,40 @@ test('Stripe re-fetch errors: 5xx, 429, timeout -> 503 and no RPC; object missin
     const res = await t.hook(signedPost(eventBody('evt_8', CAPTURABLE, 'pi_3XyZ')));
     assert.equal(res.status, want, name);
     assert.equal(t.fetchCalls.length, 0, name);
-    if (name === 'not found') assert.ok(t.logs.some((l) => l.outcome === 'stripe_object_not_found' && l.alert));
+    if (name === 'not found') assert.deepEqual(t.alerts.map((a) => a.kind), ['stripe_object_not_found'], name);
   }
 });
 
-test('a PaymentIntent with no booking id is not ours: 200, no RPC (Penny confirms this rule)', async () => {
-  const t = setup({ stripeRead: makeStripeRead({ pi: () => intent({ metadata: {} }) }) });
-  assert.equal((await t.hook(signedPost(eventBody('evt_10', CAPTURABLE, 'pi_3XyZ')))).status, 200);
-  assert.equal(t.fetchCalls.length, 0);
-  assert.ok(t.logs.some((l) => l.outcome === 'no_booking_metadata'));
+test('a PaymentIntent with no valid metadata.booking_id is not ours: 200, a log line, no RPC call and no alert (ADR section 8.8)', async () => {
+  for (const metadata of [{}, undefined, { booking_id: 'not-a-uuid' }, { booking_id: '' }, { booking_id: 42 },
+    { booking_id: BOOKING.toUpperCase() }]) {
+    const t = setup({ stripeRead: makeStripeRead({ pi: () => intent({ metadata }) }) });
+    assert.equal((await t.hook(signedPost(eventBody('evt_10', CAPTURABLE, 'pi_3XyZ')))).status, 200, JSON.stringify(metadata));
+    assert.equal(t.fetchCalls.length, 0, JSON.stringify(metadata));
+    assert.deepEqual(t.alerts, [], JSON.stringify(metadata));
+    assert.ok(t.logs.some((l) => l.outcome === 'ignored_no_booking'), JSON.stringify(metadata));
+  }
+});
+
+test('a dispute whose PaymentIntent has no valid booking id: 200 plus the dispute_without_booking alert, no RPC call', async () => {
+  for (const metadata of [{}, { booking_id: 'nope' }]) {
+    const t = setup({ stripeRead: makeStripeRead({ dp: (id) => ({ id, amount: 4000, currency: 'usd', status: 'needs_response', payment_intent: intent({ metadata }) }) }) });
+    assert.equal((await t.hook(signedPost(eventBody('evt_10b', 'charge.dispute.created', 'dp_77')))).status, 200);
+    assert.equal(t.fetchCalls.length, 0);
+    assert.deepEqual(t.alerts.map((a) => a.kind), ['dispute_without_booking']);
+    assert.ok(t.logs.some((l) => l.outcome === 'dispute_without_booking'));
+  }
 });
 
 test('fields that fail the format checks never reach the database (500: our mapping is wrong)', async () => {
-  const bad = [intent({ metadata: { booking_id: 'not-a-uuid' } }), intent({ currency: 'USD' }), intent({ currency: 'us' }),
+  const bad = [intent({ currency: 'USD' }), intent({ currency: 'us' }),
     intent({ status: 'req|uires' }), intent({ amount_capturable: 12.5 }), intent({ amount_capturable: 0 }),
     intent({ amount_capturable: -1 }), intent({ amount_capturable: MAX_PAYMENT_CENTS + 1 }), intent({ id: 'pi_a|b' })];
   for (const pi of bad) {
     const t = setup({ stripeRead: makeStripeRead({ pi: () => pi }) });
     assert.equal((await t.hook(signedPost(eventBody('evt_11', CAPTURABLE, 'pi_3XyZ')))).status, 500, JSON.stringify(pi));
     assert.equal(t.fetchCalls.length, 0);
+    assert.deepEqual(t.alerts.map((a) => a.kind), ['db_bad_input'], JSON.stringify(pi));
   }
   // The cap itself is allowed (1 <= amount <= 500000).
   for (const amount_capturable of [1, MAX_PAYMENT_CENTS]) {
@@ -310,7 +351,8 @@ test('a well-formed non-usd currency is sent to the database, which records reje
   const t = setup({ db, stripeRead: makeStripeRead({ pi: () => intent({ currency: 'eur' }) }) });
   assert.equal((await t.hook(signedPost(eventBody('evt_11c', CAPTURABLE, 'pi_3XyZ')))).status, 200);
   assert.equal(db.received[0].body.p_currency, 'eur');
-  assert.ok(t.logs.some((l) => l.outcome === 'rejected_mismatch' && l.alert === true));
+  assert.ok(t.logs.some((l) => l.outcome === 'rejected_mismatch'));
+  assert.deepEqual(t.alerts.map((a) => a.kind), ['rejected_mismatch']);
 });
 
 test('the retrieved STATUS decides which Stripe amount is signed (ADR section 4.1), whatever the event type says', async () => {
@@ -356,21 +398,56 @@ test('account.updated (Connect route): no booking or amount; the status word is 
   }
 });
 
-test('account.updated whose event.account is not the account object -> 500 (refused), no database call', async () => {
-  const t = setup({ route: 'connect' });
-  assert.equal((await t.hook(signedPost(eventBody('evt_13b', 'account.updated', 'acct_1Q', { account: 'acct_OTHER' })))).status, 500);
-  assert.equal(t.fetchCalls.length, 0);
-  assert.ok(t.logs.some((l) => l.outcome === 'bad_shape' && l.alert));
+test('account.updated whose event.account is not the account object -> 200 plus the account_mismatch alert (never 500), no database call', async () => {
+  for (const extra of [{ account: 'acct_OTHER' }, {}]) {            // a different account, or no account field at all
+    const t = setup({ route: 'connect' });
+    assert.equal((await t.hook(signedPost(eventBody('evt_13b', 'account.updated', 'acct_1Q', extra)))).status, 200, JSON.stringify(extra));
+    assert.equal(t.fetchCalls.length, 0);
+    assert.deepEqual(t.alerts.map((a) => a.kind), ['account_mismatch']);
+    assert.ok(t.logs.some((l) => l.outcome === 'account_mismatch'));
+  }
 });
 
 test('a mismatch the database recorded is answered 200 and raises an alert (a retry could never match)', async () => {
-  for (const outcome of ['rejected_mismatch', 'rejected_not_found', 'needs_cancel']) {
+  const kinds = { rejected_mismatch: 'rejected_mismatch', rejected_not_found: 'rejected_not_found', needs_cancel: 'stripe_hold_unreleased' };
+  for (const [outcome, kind] of Object.entries(kinds)) {
     const db = makeDb();
     db.script.push(() => Response.json(outcome));
     const t = setup({ db });
     assert.equal((await t.hook(signedPost(eventBody('evt_14', CAPTURABLE, 'pi_3XyZ')))).status, 200, outcome);
-    assert.ok(t.logs.some((l) => l.outcome === outcome && l.alert === true), outcome);
+    assert.ok(t.logs.some((l) => l.outcome === outcome), outcome);
+    assert.deepEqual(t.alerts.map((a) => a.kind), [kind], outcome);
   }
+});
+
+test('a database 500 raises an alert: CS401 is db_secret_mismatch, CS408 and CS422 are db_bad_input; a 503 raises none', async () => {
+  const pg = (code, status = 400) => () => new Response(JSON.stringify({ code, message: 'x' }), { status });
+  for (const [fn, want] of [[pg('CS401'), ['db_secret_mismatch']], [pg('CS408'), ['db_bad_input']], [pg('CS422'), ['db_bad_input']],
+    [pg('CS409'), []], [pg('40001', 409), []]]) {
+    const db = makeDb();
+    db.script.push(fn);
+    const t = setup({ db });
+    await t.hook(signedPost(eventBody('evt_14b', CAPTURABLE, 'pi_3XyZ')));
+    assert.deepEqual(t.alerts.map((a) => a.kind), want);
+  }
+});
+
+test('an alert that cannot be raised never changes the answer to Stripe', async () => {
+  const db = makeDb();
+  db.script.push(() => Response.json('rejected_mismatch'));
+  const hook = makeWebhook({ mode: 'test', stripe: Stripe, webhookSecret: WEBHOOK_SECRET, stripeRead: makeStripeRead(),
+    db: { url: URL_, key: PUBLISHABLE, secret: DB_SECRET }, fetch: (u, i) => db.rpc(u, i), raiseAlert: async () => { throw new Error('blobs down'); } });
+  assert.equal((await hook(signedPost(eventBody('evt_14c', CAPTURABLE, 'pi_3XyZ')))).status, 200);
+});
+
+test('a body over 64 KB raises payload_too_large; a bad signature raises nothing (only Stripe-signed traffic can fill the audit log)', async () => {
+  const t = setup();
+  const big = 'x'.repeat(MAX_BODY_BYTES + 1);
+  assert.equal((await t.hook(post(big, header(big)))).status, 413);
+  assert.deepEqual(t.alerts.map((a) => a.kind), ['payload_too_large']);
+  const u = setup();
+  assert.equal((await u.hook(post('{}', 't=1,v1=00'))).status, 400);
+  assert.deepEqual(u.alerts, []);
 });
 
 test('an altered field under the original signature is refused by the database (the HMAC covers every field)', async () => {
@@ -395,6 +472,66 @@ test('logs hold the event id, type, outcome and a request id, and never the body
   for (const secret of [WEBHOOK_SECRET, DB_SECRET, sig, PUBLISHABLE, 'event-snapshot-value', BOOKING]) assert.ok(!text.includes(secret), secret);
   assert.ok(t.logs.every((l) => typeof l.request_id === 'string'));
   assert.ok(t.logs.some((l) => l.event_id === 'evt_16' && l.outcome === 'applied'));
+});
+
+test('an alert context holds only kind, route, request id, event id, booking id and a code: no body, header, secret, amount or PaymentIntent id', async () => {
+  const db = makeDb();
+  db.script.push(() => Response.json('rejected_mismatch'));
+  const t = setup({ db });
+  const body = eventBody('evt_17', CAPTURABLE, 'pi_3XyZ');
+  const sig = header(body);
+  await t.hook(post(body, sig));
+  assert.equal(t.alerts.length, 1);
+  const [a] = t.alerts;
+  assert.deepEqual(Object.keys(a).sort(), ['booking_id', 'code', 'event_id', 'kind', 'request_id', 'route']);
+  assert.equal(a.route, 'payments');
+  assert.equal(a.event_id, 'evt_17');
+  const text = JSON.stringify(t.alerts);
+  for (const forbidden of [WEBHOOK_SECRET, DB_SECRET, sig, PUBLISHABLE, 'pi_3XyZ', '15000', 'event-snapshot-value']) assert.ok(!text.includes(forbidden), forbidden);
+});
+
+test('a bad STRIPE_DB_SECRET or Stripe mode is 500 misconfigured plus stripe_config_invalid, after the signature check, with no Stripe or RPC call', async () => {
+  const bodyOf = () => eventBody('evt_18', CAPTURABLE, 'pi_3XyZ');
+  for (const secret of ['', 'zz', DB_SECRET.toUpperCase(), DB_SECRET.slice(2), 'x'.repeat(64)]) {
+    const t = setup({ secret });
+    const res = await t.hook(signedPost(bodyOf()));
+    assert.equal(res.status, 500, secret);
+    assert.deepEqual(await res.json(), { error: 'misconfigured' }, secret);
+    assert.deepEqual(t.alerts.map((a) => a.kind), ['stripe_config_invalid'], secret);
+    assert.deepEqual(t.stripeRead.calls, []);
+    assert.equal(t.fetchCalls.length, 0);
+  }
+  const noMode = setup({ mode: null });                               // no key and no fixed mode: fail closed
+  assert.equal((await noMode.hook(signedPost(bodyOf()))).status, 500);
+  // An unsigned request must not be able to raise this alert.
+  const unsigned = setup({ secret: 'zz' });
+  assert.equal((await unsigned.hook(post(bodyOf(), 't=1,v1=00'))).status, 400);
+  assert.deepEqual(unsigned.alerts, []);
+});
+
+test('the mode is decided per request from the key and context.deploy.context: a live key works only in production', async () => {
+  const live = ['rk', 'live', 'placeholder'].join('_');
+  const test_ = ['rk', 'test', 'placeholder'].join('_');
+  const run = async (restrictedKey, context, livemode) => {
+    const alerts = [];
+    const fetchCalls = [];
+    const db = makeDb();
+    const hook = makeWebhook({ restrictedKey, stripe: Stripe, webhookSecret: WEBHOOK_SECRET, stripeRead: makeStripeRead(),
+      db: { url: URL_, key: PUBLISHABLE, secret: DB_SECRET }, fetch: async (u, i) => { fetchCalls.push(u); return db.rpc(u, i); },
+      raiseAlert: async (a) => { alerts.push(a); } });
+    const res = await hook(signedPost(eventBody('evt_19', CAPTURABLE, 'pi_3XyZ', { livemode })), context);
+    return { status: res.status, alerts: alerts.map((a) => a.kind), calls: fetchCalls.length };
+  };
+  assert.deepEqual(await run(live, { deploy: { context: 'production' } }, true), { status: 200, alerts: [], calls: 1 });
+  for (const context of [{ deploy: { context: 'deploy-preview' } }, { deploy: { context: 'branch-deploy' } }, { deploy: { context: 'dev' } },
+    { deploy: {} }, {}, undefined]) {
+    assert.deepEqual(await run(live, context, true), { status: 500, alerts: ['stripe_config_invalid'], calls: 0 }, JSON.stringify(context));
+  }
+  // A test key works in every context, and a live event reaching a test-mode function is ignored with 200 and no RPC call.
+  assert.deepEqual(await run(test_, { deploy: { context: 'deploy-preview' } }, false), { status: 200, alerts: [], calls: 1 });
+  assert.deepEqual(await run(test_, undefined, false), { status: 200, alerts: [], calls: 1 });
+  assert.deepEqual(await run(test_, { deploy: { context: 'production' } }, true), { status: 200, alerts: [], calls: 0 });
+  assert.deepEqual(await run('sk_test_wrong', { deploy: { context: 'production' } }, false), { status: 500, alerts: ['stripe_config_invalid'], calls: 0 });
 });
 
 test('D6 and wiring: fromEnv refuses a Supabase secret or service-role variable, and a key that is not publishable', () => {
@@ -427,10 +564,27 @@ test('each route reads its own secret and allow-list; Stripe is read with STRIPE
   assert.throws(() => fromEnv({ ...base, STRIPE_WEBHOOK_SECRET: 'x' }, { route: 'other', StripeClient: Recording }), /unknown route/);
 });
 
-test('the mode comes from the restricted key prefix and fails closed on anything else', () => {
-  assert.equal(modeOfKey(['rk', 'live', 'abc'].join('_')), 'live');
-  assert.equal(modeOfKey(['rk', 'test', 'abc'].join('_')), 'test');
-  for (const bad of [['sk', 'live', 'abc'].join('_'), '', undefined, null, 'rk_prod_abc', ' rk_live_abc']) {
-    assert.throws(() => modeOfKey(bad), /rk_live_ or rk_test_/, String(bad));
+test('stripeMode accepts only rk_live_ or rk_test_, and a live key only in the production deploy context (fail closed)', () => {
+  const live = ['rk', 'live', 'abc'].join('_');
+  const test_ = ['rk', 'test', 'abc'].join('_');
+  assert.equal(stripeMode(live, 'production'), 'live');
+  assert.equal(stripeMode(test_, 'production'), 'test');
+  for (const context of ['deploy-preview', 'branch-deploy', 'dev', '', 'Production', undefined, null]) {
+    assert.equal(stripeMode(test_, context), 'test', `test key in ${context}`);
+    assert.throws(() => stripeMode(live, context), /Production deploy context/, `live key in ${context}`);
   }
+  for (const bad of [['sk', 'live', 'abc'].join('_'), ['sk', 'test', 'abc'].join('_'), ['whsec', 'abc'].join('_'), '', undefined, null,
+    'rk_prod_abc', ' rk_live_abc', 'RK_LIVE_abc', 123]) {
+    assert.throws(() => stripeMode(bad, 'production'), /rk_live_ or rk_test_/, String(bad));
+  }
+});
+
+test('fromEnv fails fast on a bad STRIPE_DB_SECRET or restricted-key prefix, and hands the key to the per-request mode check', () => {
+  const base = { SUPABASE_URL: URL_, SUPABASE_PUBLISHABLE_KEY: PUBLISHABLE, STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    STRIPE_RESTRICTED_KEY: ['rk', 'live', 'placeholder'].join('_'), STRIPE_DB_SECRET: DB_SECRET };
+  const wired = fromEnv(base);                                        // a live key is accepted here; the context check is per request
+  assert.equal(wired.restrictedKey, base.STRIPE_RESTRICTED_KEY);
+  assert.equal(wired.route, 'payments');
+  for (const bad of [DB_SECRET.toUpperCase(), DB_SECRET.slice(1), 'not-hex'.repeat(10)]) assert.throws(() => fromEnv({ ...base, STRIPE_DB_SECRET: bad }), /64 lowercase hex/);
+  for (const bad of [['sk', 'test', 'x'].join('_'), 'whsec_x', 'rk_prod_x']) assert.throws(() => fromEnv({ ...base, STRIPE_RESTRICTED_KEY: bad }), /rk_live_ or rk_test_/);
 });
