@@ -29,7 +29,7 @@ export default defineConfig({
     { name: 'Desktop-marketplace', testMatch: MARKETPLACE, use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${SB_PORT}` } },
   ],
   webServer: [{
-    command: `npm run build && npx vite preview --port ${PORT} --strictPort`,
+    command: `npm run build && npx vite preview --port ${PORT} --strictPort --bypass-lock`,
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
@@ -40,7 +40,7 @@ export default defineConfig({
       VAPID_PUBLIC_KEY: '',
     },
   }, {
-    command: `npx vite build --outDir .netlify/sb-dist --emptyOutDir && npx vite preview --outDir .netlify/sb-dist --port ${SB_PORT} --strictPort`,
+    command: `npx vite build --outDir .netlify/sb-dist --emptyOutDir && npx vite preview --outDir .netlify/sb-dist --port ${SB_PORT} --strictPort --bypass-lock`,
     url: `http://localhost:${SB_PORT}/`,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,

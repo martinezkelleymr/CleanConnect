@@ -52,6 +52,8 @@ Header: the existing 4-item header keeps "Find pros" and "Services". A signed-in
 | `not_found` | job actions | `pro.err.gone` |
 | `forbidden` | pro actions | `pro.err.forbidden` |
 | `payment_required` | `accept_job` (payments on) | `pro.err.payment` |
+| `pro_unavailable` | `accept_job` (payments on only; the pro no longer passes the trust rules, payout status included) | `pro.error.acceptUnavailable` as a polite status next to the card, then reload `my_pro_status` and show its banner (for example "Finish payout setup"). The booking is unchanged. **Unused while payments are off** (phase 5): wire it with `payment_required` and do not show it earlier |
+| `assignment_limit` | `assign_pro` (the 5th customer assignment on one booking is the last; `provider_rules().max_assignments`) | `bookings.error.assignmentLimit` in the `/bookings/` flash. The booking stays unassigned. The card hides **Choose another pro** and shows **Finding a pro** (`bookings.badge.unassigned`); the lead's assignment fills it. The text points to **Any available pro**, the same words as `book.pro.any.title` |
 | `outside_job_window` | `start_job` | `pro.err.window` |
 | `open_booking_limit` | `create_booking` | `book.error.openLimitMax` |
 | `rate_limited` | `list_available_pros` on `/pros/` | `pros.error.rateLimited` (inline `role="alert"` in the results region; the filters keep their values; no **Try again** button, the text says to wait) |
@@ -627,6 +629,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `bookings.choose.empty` | No pros are free at this time. We'll keep looking, or you can cancel and pick another time. | No hay profesionales libres a esta hora. Seguiremos buscando, o puede cancelar y elegir otra hora. |
 | `bookings.choose.done` | Request sent to {name}. | Solicitud enviada a {name}. |
 | `bookings.error.proUnavailable` | That pro can't take this one. Pick someone else. | Ese profesional no puede tomar esta reserva. Elija a otro. |
+| `bookings.error.assignmentLimit` | You've changed pros on this request several times. Choose "Any available pro" and we'll find one for you. | Ya cambió de profesional varias veces en esta solicitud. Elija "Cualquier profesional disponible" y le buscaremos uno. |
 | `bookings.error.changed` | This request changed. We refreshed it. | Esta solicitud cambió. La actualizamos. |
 | `bookings.error.offline` | You're offline. Reconnect to see your latest bookings. | No tiene conexión. Vuelva a conectarse para ver sus reservas más recientes. |
 | `bookings.live.accepted` | {name} accepted your booking. | {name} aceptó su reserva. |
@@ -799,6 +802,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `pro.err.window` | You can start 2 hours before the booked time, and up to 4 hours after. | Puede empezar 2 horas antes de la hora reservada y hasta 4 horas después. |
 | `pro.err.changed` | This job changed. We refreshed it. | Este trabajo cambió. Lo actualizamos. |
 | `pro.err.payment` | This request isn't paid yet, so you can't accept it. Try again later. | Esta solicitud todavía no está pagada, así que no puede aceptarla. Intente más tarde. |
+| `pro.error.acceptUnavailable` | You can't accept jobs right now. Check your payout setup. | No puede aceptar trabajos en este momento. Revise la configuración de sus pagos. |
 | `pro.err.forbidden` | Your profile isn't active yet, so you can't do this. | Su perfil todavía no está activo, así que no puede hacer esto. |
 | `pro.err.gone` | This job is no longer on your list. | Este trabajo ya no está en su lista. |
 | `pro.err.offline` | You're offline. Nothing was changed. Reconnect and try again. | No tiene conexión. No se cambió nada. Vuelva a conectarse e intente de nuevo. |
@@ -837,7 +841,7 @@ All keys are in `src/i18n/en.json` and `src/i18n/es.json` (sorted, same key set,
 | `pro.profile.notListed` | You're not listed to customers yet. We list you when your background check passes. | Todavía no está visible para los clientes. Lo publicamos cuando pase la verificación de antecedentes. |
 | `pro.profile.view` | See my public profile | Ver mi perfil público |
 
-**317 keys added in the first pass; the 2026-12-10 copy round adds 4** (`pro.error.publicNameReserved`, `pro.job.privacy`, `pros.error.rateLimited`, `book.error.rateLimited`) and marks `book.error.openLimit` and `pro.job.access.privacy` superseded. Reused, not added: `auth.common.tryAgain`, `auth.common.cancel`, `auth.common.backOnline`, `auth.error.offline`, `auth.error.sessionEnded`, `common.loading`, `nav.book`, `nav.bookings`, `home.cta.signup`, `auth.login.submit`, `console.disabled.action`, `pros.title`, `pros.meta.title`, `svc.title`, `service.<code>`, `avail.block.*`, `avail.empty`, `avail.sameWeekdays`, the existing `bookings.*` and `book.*`.
+**317 keys added in the first pass; the 2026-12-10 copy round adds 4, and a later round adds 2** (`bookings.error.assignmentLimit`, `pro.error.acceptUnavailable`) **and removes 1** (`home.nav.label`, unused, confirmed by Sable and Piper). The first four: (`pro.error.publicNameReserved`, `pro.job.privacy`, `pros.error.rateLimited`, `book.error.rateLimited`) and marks `book.error.openLimit` and `pro.job.access.privacy` superseded. Reused, not added: `auth.common.tryAgain`, `auth.common.cancel`, `auth.common.backOnline`, `auth.error.offline`, `auth.error.sessionEnded`, `common.loading`, `nav.book`, `nav.bookings`, `home.cta.signup`, `auth.login.submit`, `console.disabled.action`, `pros.title`, `pros.meta.title`, `svc.title`, `service.<code>`, `avail.block.*`, `avail.empty`, `avail.sameWeekdays`, the existing `bookings.*` and `book.*`.
 
 ## 12. Questions and hand-offs
 

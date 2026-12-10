@@ -25,6 +25,10 @@ const PROS = [
   { id: PRO2, public_name: code(0x202e) + 'Lee K.', bio: null, rating: null, reviews_count: 0, jobs_completed: 0, languages: ['en'], years_experience: null, service_zips: ['33301'], services: [{ service: 'standard' }] },
 ];
 
+const areasTable = (q: URLSearchParams) => {
+  const z = q.get('zip')?.replace(/^eq\./, '');
+  return z ? AREAS.filter((a) => a.zip === z) : AREAS;
+};
 const prosTable = (q: URLSearchParams) => {
   let rows = PROS;
   const id = q.get('id')?.replace(/^eq\./, '');
@@ -75,7 +79,7 @@ test.describe('public pages', () => {
 
 test.describe('book, step 2', () => {
   const base = {
-    tables: { service_prices: PRICES, service_areas: AREAS, properties: [{ id: PROP, kind: 'home', address_line: '1 Ocean Dr', zip: '33139', beds: 2, baths: 2 }] },
+    tables: { service_prices: PRICES, service_areas: areasTable, properties: [{ id: PROP, kind: 'home', address_line: '1 Ocean Dr', zip: '33139', beds: 2, baths: 2 }] },
     rpc: {
       quote_price: [{ price_cents: 10500, booking_fee_cents: 735, total_cents: 11235 }],
       list_available_pros: [{ pro_id: PRO1, public_name: 'Ana R.', rating: 4.8, reviews_count: 23, jobs_completed: 40, languages: ['en', 'es'], years_experience: 5 }],
@@ -101,7 +105,7 @@ test.describe('book, step 2', () => {
   });
 
   test('a ZIP that is not served saves nothing and asks for no pros (F13)', async ({ page, supabase }) => {
-    const sb = await supabase('customer', { ...base, tables: { ...base.tables, properties: [{ id: PROP, kind: 'home', address_line: '9 Far St', zip: '33999', beds: 1, baths: 1 }] } });
+    const sb = await supabase('customer', { ...base, tables: { ...base.tables, service_areas: areasTable, properties: [{ id: PROP, kind: 'home', address_line: '9 Far St', zip: '33999', beds: 1, baths: 1 }] } });
     await page.goto('/book/');
     await page.click('#submit');
     await expect(page.locator('#zip-error, #form-error').first()).toBeVisible().catch(() => undefined);
