@@ -14,7 +14,7 @@ Design docs: [docs/README.md](docs/README.md). Project rules for agents: [CLAUDE
 | `/pros/` | For cleaning professionals |
 | `/services/` | Services and prices |
 | `/book/` | Booking (signed-in flow at pay step) |
-| `/bookings/` | Customer bookings |
+| `/bookings/` | Customer bookings. Refreshes by polling (no Realtime yet) |
 | `/how-it-works/` | How it works |
 | `/resources/` | Resources |
 | `/auth/*` | Sign-in, sign-up, forgot and reset password, Google callback, check-email, MFA |
@@ -22,7 +22,7 @@ Design docs: [docs/README.md](docs/README.md). Project rules for agents: [CLAUDE
 | `/console/` | Agent Console, `super_admin` only, noindex. Its Agents page. `/agents/` redirects here (301) |
 | `/guide/` | Setup guide for the project lead, noindex |
 | `/offline/` | Offline page (service worker fallback) |
-| `/pro/` and `/pro/apply/` | **Not built yet.** `netlify.toml` already has a `/pro/*` no-cache rule for them |
+| `/pro/` and `/pro/apply/` | For cleaning professionals: the pro area and the application form. Both are built. The area refreshes by polling (no Realtime yet) |
 
 ## Local setup
 
@@ -94,7 +94,7 @@ netlify env:set NAME "value" --scope functions --secret
 | `VAPID_SUBJECT` | functions | production | no | Optional (`mailto:` or `https:` URL) |
 | `ALERT_WEBHOOK_URL` | functions | production | yes | Optional. The URL carries a channel token |
 
-Never add `SUPABASE_SECRET_KEY` or any `service_role` key (decision D6, [ADR 0001](docs/adr/0001-no-supabase-secret-key.md)).
+Never add the Supabase secret key variable or any `service_role` key (decision D6, [ADR 0001](docs/adr/0001-no-supabase-secret-key.md)).
 
 ## Supabase setup (production and preview are separate projects)
 
@@ -104,6 +104,7 @@ Never add `SUPABASE_SECRET_KEY` or any `service_role` key (decision D6, [ADR 000
    - For `20261210100400`, run both queries in [ADR 0003 §12.4](docs/adr/0003-provider-model.md). Each must return 0 before you apply it to a project that has data.
    - Confirm with `supabase migration list` that `20261210100000` to `20261210100200` are already applied. The `db push` must not rerun them.
    - Keep the `private` schema out of the Data API's exposed schemas (Dashboard, Data API). `supabase/config.toml` leaves it out on purpose.
+   - After `20261210100400` is applied, check that the pg_cron job exists: run `select * from cron.job;`. The provider migration schedules `private.prune_counters()` daily. If that job is missing, run `select private.prune_counters();` once by hand.
 4. **JWT signing keys.** Follow [docs/runbooks/jwt-signing-keys.md](docs/runbooks/jwt-signing-keys.md) on both projects: confirm the ES256 key is current, disable the legacy API keys, then revoke the legacy JWT secret after the wait it describes.
 5. **Make the super_admin.** Enroll a TOTP factor first (`/auth/mfa/enroll/`). Only then grant the role in the SQL editor, following [docs/06-security.md §3](docs/06-security.md). Roles are set only by SQL; no app path grants them. A lost authenticator uses the break-glass path in [docs/06-security.md §16](docs/06-security.md).
 
