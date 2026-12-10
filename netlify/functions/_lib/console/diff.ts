@@ -1,3 +1,5 @@
+import { INVISIBLE_RE } from './paths';
+
 // Unified diff for the console's diff viewer (docs/04 section 3.3, docs/06 section 16).
 //
 // The output is DATA: structured lines and a plain-text unified diff. There is no HTML here; the UI renders every
@@ -8,7 +10,8 @@
 // is shown as one replace block (correct, just less minimal), so a 200 KB rewrite cannot burn function time.
 
 export type DiffLineType = 'context' | 'add' | 'del';
-export type RiskFlag = 'localStorage' | 'fetch' | 'supabase_key' | 'external_url' | 'inline_script';
+export type RiskFlag = 'localStorage' | 'fetch' | 'supabase_key' | 'external_url' | 'inline_script' | 'service_worker'
+  | 'dynamic_import' | 'navigation' | 'invisible_chars';
 
 export interface DiffLine {
   type: DiffLineType;
@@ -119,8 +122,17 @@ const RISK_RULES: Array<[RiskFlag, RegExp]> = [
   ['fetch', /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\s*\(|\bnew\s+WebSocket\s*\(|\bEventSource\s*\(/],
   ['supabase_key', /['"`]sb-|\bsb-[a-z0-9]+-auth-token\b|\bsb_(publishable|secret)_/i],
   ['external_url', /\b(?:https?|wss?):\/\/(?!localhost\b|127\.0\.0\.1\b)[^\s'"`)<>]+|(?:^|[\s'"`(=])\/\/[a-z0-9.-]+\.[a-z]{2,}/i],
-  ['inline_script', /<script\b|\bon[a-z]+\s*=\s*["']|javascript:|\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b|\bdocument\.write\b|\beval\s*\(|\bnew\s+Function\s*\(/i],
+  ['inline_script', /<script\b|\bon[a-z]+\s*=\s*["']|javascript:|\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b|\bdocument\.write\b|\bDOMParser\b|\beval\s*\(|\bnew\s+Function\s*\(/i],
+  ['service_worker', /\bserviceWorker\b|\bimportScripts\s*\(/],
+  ['dynamic_import', /\bimport\s*\(/],
+  ['navigation', /\blocation(?:\.href)?\s*=(?!=)|\blocation\.(?:assign|replace)\s*\(|\bwindow\.open\s*\(/],
+  ['invisible_chars', INVISIBLE_RE],
 ];
+
+/** Invisible and bidi characters made visible as [U+XXXX] (row X5). Applied to every displayed line. */
+export function showInvisible(text: string): string {
+  return text.replace(new RegExp(INVISIBLE_RE.source, 'g'), (c) => `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
+}
 
 export function riskFlags(line: string): RiskFlag[] {
   return RISK_RULES.filter(([, re]) => re.test(line)).map(([f]) => f);
@@ -147,10 +159,11 @@ export function diffFile(path: string, action: FileDiff['action'], oldText: stri
     }
     const slice = ops.slice(start, end + 1);
     const lines: DiffLine[] = slice.map((o) => {
-      if (o.type === 'context') return { type: 'context', text: oldS.lines[o.a]!, old: o.a + 1, new: o.b + 1 };
-      if (o.type === 'del') return { type: 'del', text: oldS.lines[o.a]!, old: o.a + 1 };
-      const text = newS.lines[o.b]!;
-      const flags = riskFlags(text);
+      if (o.type === 'context') return { type: 'context', text: showInvisible(oldS.lines[o.a]!), old: o.a + 1, new: o.b + 1 };
+      if (o.type === 'del') return { type: 'del', text: showInvisible(oldS.lines[o.a]!), old: o.a + 1 };
+      const raw = newS.lines[o.b]!;
+      const flags = riskFlags(raw);
+      const text = showInvisible(raw);
       return flags.length ? { type: 'add', text, new: o.b + 1, flags } : { type: 'add', text, new: o.b + 1 };
     });
     const first = slice[0]!;
