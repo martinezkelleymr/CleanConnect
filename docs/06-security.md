@@ -374,7 +374,7 @@ Prefer `security invoker` + RLS. Use `security definer` only when RLS cannot exp
 12. Supabase Security Advisor shows no warnings for the function.
 
 **Current inventory** (checked on 2026-12-10 against the migrations up to `20261210100400_provider_model.sql`; pinned by `supabase/tests/database/06_keepalive_and_catch_all.test.sql`):
-- **12 `security definer` functions in `public`**, each executable by `authenticated` only: `accept_job`, `assign_pro`, `cancel_booking`, `complete_job`, `create_booking`, `get_job_access`, `list_available_pros`, `my_jobs`, `my_pro_status`, `payments_enabled`, `release_job`, `start_job`. `apply_stripe_event` makes it 13 in phase 5 (`anon` only).
+- **13 `security definer` functions in `public`**, each executable by `authenticated` only: `accept_job`, `assign_pro`, `cancel_booking`, `complete_job`, `create_booking`, `get_job_access`, `list_available_pros`, `my_jobs`, `my_pro_status`, `payments_enabled`, `release_job`, `start_job`, `unassign_pro`. `apply_stripe_event` makes it 14 in phase 5 (`anon` only).
 - **`anon` executes only `keepalive` and `quote_price`** (both `security invoker`). This list has not changed.
 - `public.pro_block_reason` is `security invoker`, and **no client role can execute it**. Only definer code, the `check_booking_pro` trigger and the lead's SQL call it. It sits in `public` only for historical reasons; moving it to `private` is a cleanup (section 21, W4-9).
 - `private` holds 6 definer trigger functions: `handle_new_user`, `log_role_change`, `check_pro_zips`, `check_pro_availability`, `check_pro_application` and `check_booking_pro`. It also holds invoker helpers that only definer code calls: `guard_role`, `guard_feature_flag`, `assert_active_pro`, `booking_rules` and `provider_rules`. All of them have `search_path = ''`, and none can be executed by a client role. Client roles have no `usage` on `private`.
@@ -1143,7 +1143,7 @@ Before the lead applies the two migrations to the live project:
 3. Apply both migrations in order, through Git and the CLI, never through the console (`supabase/**` is denied). Never edit them after they are applied.
 4. After applying:
    - Security Advisor shows no warnings (section 13, item 12);
-   - a read-only check confirms the 12 definer functions and the `anon` list;
+   - a read-only check confirms the 13 definer functions and the `anon` list;
    - the flag row exists and is **off**.
 5. The release stays behind visitor protection until W4-1 is fixed. W4-2 is a gate for the phase 5 go-live script. The Low rows need a fix or a dated owner before public launch. W4-4 must be done before pro notifications ship.
 

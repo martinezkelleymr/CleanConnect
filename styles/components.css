@@ -772,15 +772,17 @@ body:has(dialog[open]) { overflow: hidden; }
    ===================================================================== */
 
 /* ---------- Pro tab bar: three peer sections (Jobs, Hours, Profile). Markup: role="tablist" > button.pro-tab[role="tab"] ---------- */
-.pro-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 3px; background: var(--cc-surface-2); border: 1px solid var(--cc-control-border); border-radius: var(--cc-radius-pill); }
-.pro-tab {
-  min-height: 48px; padding: .25rem var(--cc-space-2); border: 0; border-radius: var(--cc-radius-pill);
-  background: transparent; color: var(--cc-label); font: 600 var(--cc-text-15)/1.25 var(--cc-font); text-align: center; overflow-wrap: anywhere;
+/* Hooks: the tablist is .pro-tabs OR any [role="tablist"]; a tab is .pro-tab OR any [role="tab"] (pro/index.html uses .cluster[role=tablist] > .btn.btn--secondary[role=tab]). */
+:is(.pro-tabs, [role="tablist"]) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex-wrap: nowrap; align-items: stretch; gap: 2px; padding: 3px; background: var(--cc-surface-2); border: 1px solid var(--cc-control-border); border-radius: var(--cc-radius-pill); }
+:is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"]) {
+  width: auto; min-width: 0; min-height: 48px; padding: .25rem var(--cc-space-2); border: 0; border-radius: var(--cc-radius-pill); box-shadow: none;
+  background: transparent; color: var(--cc-label); font: 600 var(--cc-text-15)/1.25 var(--cc-font); text-align: center; justify-content: center; overflow-wrap: anywhere;
   transition: background-color var(--cc-dur-1) var(--cc-ease), transform var(--cc-dur-1) var(--cc-ease);
 }
-.pro-tab:hover { background: color-mix(in srgb, var(--cc-brand) 10%, transparent); }
-.pro-tab:active { transform: scale(.97); }
-.pro-tab[aria-selected="true"] { background: var(--cc-brand); color: var(--cc-on-brand); font-weight: 700; }   /* 6.28:1 light, 9.14:1 dark */
+:is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"]):hover { background: color-mix(in srgb, var(--cc-brand) 10%, transparent); }
+:is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"]):active { transform: scale(.97); }
+:is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"])[aria-selected="true"] { background: var(--cc-brand); color: var(--cc-on-brand); font-weight: 700; }   /* 6.28:1 light, 9.14:1 dark */
+:is(.pro-tabs, [role="tablist"]) > [role="tab"]:focus-visible { outline-offset: -3px; }   /* inside the pill: the ring is not clipped or covered */
 .pro-panel { margin-top: var(--cc-space-4); }
 
 /* ---------- Job card states beyond next / queued / completed. Status = badge text + a start rail (never color alone) ---------- */
@@ -827,14 +829,14 @@ body:has(dialog[open]) { overflow: hidden; }
 [dir="rtl"] .switch[aria-checked="true"] .switch__track::after { transform: translateX(-1.25rem); }
 
 @media (prefers-contrast: more) {
-  .pro-tabs, .hours-day, .hours-block, .preset, .toast, .switch__track { border-width: 2px; border-color: var(--cc-label); }
+  :is(.pro-tabs, [role="tablist"]), .hours-day, .hours-block, .preset, .toast, .switch__track, button[role="switch"]:not(.switch)::after, details.card { border-width: 2px; border-color: var(--cc-label); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pro-tab, .pro-tab:active, .switch__track, .switch__track::after { transition: none; transform: none; }
+  :is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"]), :is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"]):active, .switch__track, .switch__track::after { transition: none; transform: none; }
   .switch[aria-checked="true"] .switch__track::after { transform: translateX(1.25rem); }
 }
 @media (forced-colors: active) {
-  .pro-tab[aria-selected="true"], .preset[aria-pressed="true"], .switch[aria-checked="true"] .switch__track { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  :is(.pro-tabs, [role="tablist"]) > :is(.pro-tab, [role="tab"])[aria-selected="true"], .preset[aria-pressed="true"], .switch[aria-checked="true"] .switch__track { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .switch[aria-checked="true"] .switch__track::after { background: HighlightText; }
   .switch__track::after { background: CanvasText; }
   .job-card--needs-answer, .job-card--progress { border-inline-start-width: 8px; }
@@ -843,3 +845,65 @@ body:has(dialog[open]) { overflow: hidden; }
   .badge--expired::before { content: "\25CB\00a0" / ""; }
   .preset[aria-pressed="true"]::before { content: "\2713" / ""; }
 }
+
+/* =====================================================================
+   Wave 5 (small round): the markup Piper actually emits. Solid surfaces, no blur.
+   ===================================================================== */
+
+/* ---------- Switch without a track element: button[role="switch"][aria-checked] holding only the state text. The track and thumb are drawn by ::after (thumb = a radial-gradient that slides). State is also written in the text. ---------- */
+button[role="switch"]:not(.switch) { display: inline-flex; align-items: center; gap: var(--cc-space-3); min-height: var(--cc-target); padding: .25rem var(--cc-space-3); font-weight: 600; }
+button[role="switch"]:not(.switch)::after {
+  content: ""; flex: none; box-sizing: border-box; width: 3rem; height: 1.75rem; border: 2px solid var(--cc-control-border); border-radius: var(--cc-radius-pill); background-color: var(--cc-surface);
+  background-image: radial-gradient(circle closest-side, var(--cc-control-border) 96%, transparent 100%); background-size: 1.125rem 1.125rem; background-repeat: no-repeat; background-position: 2px center;
+  transition: background-color var(--cc-dur-1) var(--cc-ease), background-position var(--cc-dur-1) var(--cc-ease);
+}
+button[role="switch"][aria-checked="true"]:not(.switch)::after { background-color: var(--cc-brand); border-color: var(--cc-brand-strong); background-image: radial-gradient(circle closest-side, var(--cc-on-brand) 96%, transparent 100%); background-position: calc(100% - 2px) center; }
+[dir="rtl"] button[role="switch"]:not(.switch)::after { background-position: calc(100% - 2px) center; }
+[dir="rtl"] button[role="switch"][aria-checked="true"]:not(.switch)::after { background-position: 2px center; }
+button[role="switch"][aria-busy="true"] { cursor: progress; }
+@media (prefers-reduced-motion: reduce) { button[role="switch"]:not(.switch)::after { transition: none; } }
+@media (forced-colors: active) {
+  button[role="switch"]:not(.switch)::after { forced-color-adjust: none; border-color: ButtonText; background-color: Canvas; background-image: radial-gradient(circle closest-side, ButtonText 96%, transparent 100%); }
+  button[role="switch"][aria-checked="true"]:not(.switch)::after { border-color: Highlight; background-color: Highlight; background-image: radial-gradient(circle closest-side, HighlightText 96%, transparent 100%); }
+}
+
+/* ---------- Bio and notes: keep the author's line breaks (a <p> or an inline <span>) ---------- */
+.pro-bio { white-space: pre-line; overflow-wrap: anywhere; }
+
+/* ---------- Bottom sheet on phones: the add-hours and choose-a-pro dialogs are dialog.dialog (and dialog.sheet). The alertdialog confirm (dialog.card) stays centered. ---------- */
+dialog.card:not(.dialog) { width: min(28rem, calc(100% - 2rem)); margin: auto; color: var(--cc-label); box-shadow: var(--cc-shadow-2); }
+dialog.card:not(.dialog)::backdrop { background: rgb(8 16 20 / .55); }
+@keyframes cc-sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (max-width: 39.99rem) {
+  dialog.dialog, dialog.sheet { width: 100%; max-width: none; margin: auto 0 0; padding-bottom: max(var(--cc-space-5), env(safe-area-inset-bottom)); border-radius: var(--cc-radius-xl) var(--cc-radius-xl) 0 0; border-bottom: 0; max-height: calc(100dvh - env(safe-area-inset-top) - 1rem); }
+  dialog.dialog::before, dialog.sheet::before { content: ""; display: block; width: 2.5rem; height: 4px; margin: calc(var(--cc-space-3) * -1) auto var(--cc-space-3); border-radius: var(--cc-radius-pill); background: var(--cc-control-border); }
+  dialog.dialog[open], dialog.sheet[open] { animation: cc-sheet-up var(--cc-dur-2) var(--cc-ease); }
+  dialog.dialog .dialog__actions, dialog.sheet .dialog__actions { flex-direction: column; }
+  dialog.dialog .dialog__actions .btn, dialog.sheet .dialog__actions .btn { flex: none; width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { dialog.dialog[open], dialog.sheet[open] { animation: none; } }
+@media (forced-colors: active) {
+  dialog.card, dialog.dialog, dialog.sheet { border: 2px solid CanvasText; }
+  dialog.dialog::before, dialog.sheet::before { background: CanvasText; }
+}
+
+/* Dialog forms: native fieldset chrome off (the legend stays a real label) */
+.dialog fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.dialog legend { padding: 0; font-weight: 650; }
+
+/* ---------- ZIP groups: details.card > summary, then label.choice rows (one group per county). The summary is a 44px target with a drawn chevron; open groups lay ZIPs in a grid. ---------- */
+details.card > summary { display: flex; align-items: center; gap: var(--cc-space-2); min-height: var(--cc-target); font-size: var(--cc-text-17); font-weight: 650; cursor: pointer; list-style: none; border-radius: var(--cc-radius-s); }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::before { content: "\25B8"; flex: none; width: 1rem; color: var(--cc-label); }
+details.card[open] > summary::before { content: "\25BE"; }
+details.card > summary:focus-visible { outline-offset: 2px; }
+details.card { display: block; }   /* not the flex .stack: Chrome would add a gap for the hidden content slot when closed */
+details.card[open] > summary { margin-bottom: var(--cc-space-3); }
+details.card > .choice { min-width: 0; }
+details.card > .choice + .choice { margin-top: var(--cc-space-2); }
+@supports selector(::details-content) {   /* Chrome 131+, Safari 18.4+: open groups lay ZIPs in a grid; older browsers keep one column */
+  details.card::details-content { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr)); gap: var(--cc-space-2); }
+  details.card > .choice + .choice { margin-top: 0; }
+}
+@supports (content: "x" / "") { details.card > summary::before { content: "\25B8" / ""; } details.card[open] > summary::before { content: "\25BE" / ""; } }
+@media (forced-colors: active) { details.card > summary::before { color: CanvasText; } }

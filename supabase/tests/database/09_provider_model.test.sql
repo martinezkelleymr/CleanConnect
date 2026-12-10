@@ -876,7 +876,7 @@ select is((select count(*) from pg_proc p where p.pronamespace = 'public'::regna
 
 -- ================================================================ unassign_pro ("Any available pro" in the choose-a-pro sheet)
 -- Fixtures (as the owner): a1 pending with P1, a2 accepted by P1, a3 pending and already unassigned, a4 pending with P1b and
--- a pro_declined_at already set (an earlier decline), a5 pending with P1, belongs to the stranger S.
+-- a pro_declined_at already set (an earlier decline), a5 pending with P1 and owned by the stranger S, a6 pending with P1b.
 reset role;
 delete from private.rate_counters;
 insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, pro_assigned_at, pro_declined_at) values
@@ -884,6 +884,7 @@ insert into public.bookings (id, customer_id, pro_id, property_id, service, sche
   ('f0000000-0000-0000-0000-0000000000a2', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '31 days', 'accepted',  14500, 1015, 1885, now(), null),
   ('f0000000-0000-0000-0000-0000000000a3', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', null, 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '32 days', 'requested', 14500, 1015, 1885, null, null),
   ('f0000000-0000-0000-0000-0000000000a4', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '33 days', 'requested', 14500, 1015, 1885, now(), now() - interval '1 day'),
+  ('f0000000-0000-0000-0000-0000000000a6', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '35 days', 'requested', 14500, 1015, 1885, now(), null),
   ('f0000000-0000-0000-0000-0000000000a5', 'b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1', 'e4000000-0000-0000-0000-0000000000e4', 'standard', now() + interval '34 days', 'requested', 14500, 1015, 1885, now(), null);
 select is((select count(*) from private.booking_events where booking_id in ('f0000000-0000-0000-0000-0000000000a1', 'f0000000-0000-0000-0000-0000000000a2', 'f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-0000000000a4', 'f0000000-0000-0000-0000-0000000000a5')), 0::bigint, 'unassign_pro: (setup) the fixtures wrote no audit rows (insert, not update)');
 select ok(has_function_privilege('authenticated', 'public.unassign_pro(uuid)', 'execute') and not has_function_privilege('anon', 'public.unassign_pro(uuid)', 'execute')
@@ -921,22 +922,23 @@ select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c
 update private.rate_counters set calls = 59 where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour';
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
-select is(public.assign_pro('f0000000-0000-0000-0000-0000000000a3', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'), 'assigned', 'unassign_pro: (setup) assign_pro takes the 60th call of the hour');
-select throws_ok($$select public.unassign_pro('f0000000-0000-0000-0000-0000000000a3')$$, 'P0001', 'rate_limited', 'unassign_pro: the 61st call shares the assign_pro budget and is rate_limited');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a3'), 'unassigned', 'unassign_pro: the 60th call of the hour is answered');
+select throws_ok($$select public.unassign_pro('f0000000-0000-0000-0000-0000000000a6')$$, 'P0001', 'rate_limited', 'unassign_pro: the 61st call is rate_limited (same budget as assign_pro and list_available_pros)');
 reset role;
-select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a3'), 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1'::uuid, 'unassign_pro: a rate_limited call changed nothing');
--- stranger, the assigned pro, anon
+select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-0000000000a6'), 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2'::uuid, 'unassign_pro: a rate_limited call changed nothing');
+-- stranger, the assigned pro, anon (fresh budget)
+delete from private.rate_counters;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"b5b5b5b5-b5b5-b5b5-b5b5-b5b5b5b5b5b5","role":"authenticated"}';
-select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a3'), 'not_found', 'unassign_pro: another customer gets not_found for someone else''s booking');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a6'), 'not_found', 'unassign_pro: another customer gets not_found for someone else''s booking');
 set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
-select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a3'), 'not_found', 'unassign_pro: the assigned pro cannot unassign themself (not_found)');
+select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a6'), 'not_found', 'unassign_pro: the assigned pro cannot unassign themself (not_found)');
 set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
 select is(public.unassign_pro('f0000000-0000-0000-0000-0000000000a5'), 'not_found', 'unassign_pro: the owner cannot unassign a stranger''s booking (not_found)');
 reset role;
-select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-0000000000a3', 'f0000000-0000-0000-0000-0000000000a5') and pro_id is not null), 2::bigint, 'unassign_pro: the refused callers changed nothing');
+select is((select count(*) from public.bookings where id in ('f0000000-0000-0000-0000-0000000000a6', 'f0000000-0000-0000-0000-0000000000a5') and pro_id is not null), 2::bigint, 'unassign_pro: the refused callers changed nothing');
 set local role anon;
-select throws_ok($$select public.unassign_pro('f0000000-0000-0000-0000-0000000000a3')$$, '42501', null, 'unassign_pro: anon cannot execute it');
+select throws_ok($$select public.unassign_pro('f0000000-0000-0000-0000-0000000000a6')$$, '42501', null, 'unassign_pro: anon cannot execute it');
 reset role;
 delete from private.rate_counters;
 
