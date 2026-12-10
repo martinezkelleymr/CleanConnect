@@ -24,8 +24,8 @@
 --   * ZCTAs are generalised from 2020 address data; USPS adds and retires ZIPs over time. Re-run this build from a newer
 --     Census file (or the USPS list) as a new migration when it matters.
 --   * Four ZCTAs are included by the "any land part" rule although most of their land is outside the three counties:
---     33438 (Canal Point), 33440 (Clewiston area, Hendry County side), 33469 (Tequesta, Martin County side) and
---     34141 (Ochopee, Collier County side). The lead may delete them if a pro there is not wanted.
+--     33438 (rest in Martin County), 33440 (rest in Hendry County), 33469 (rest in Martin County) and
+--     34141 (rest in Collier and Monroe counties). The lead may delete them if a pro there is not wanted.
 --   * The 8 ZIPs seeded by the provider-model migration are all in this list with the same county and city, so
 --     `on conflict (zip) do nothing` changes nothing for them.
 

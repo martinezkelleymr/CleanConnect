@@ -4,14 +4,18 @@
 //
 // (a) Service worker (PP3, W1): exactly one worker, dist/sw.js; `serviceWorker.register(` only in src/pwa/register.ts;
 //     no Service-Worker-Allowed header anywhere; netlify.toml sets no-cache for /sw.js and /offline/*.
-// (b) Module graph (PP4, PP5, Argus T1, Linus W2-3), two closures with two rules:
-//     - the static import closure of the 9 sign-in page entries must be a subset of the console write-deny list.
-//       The matcher is paths.ts checkPath() itself ("path is protected"), so the list is never copied here.
-//     - the closure of src/console/** must be a subset of the STRICT console set: src/console/**, src/auth/**,
-//       src/i18n/index.ts and the i18n JSON catalogs. Nothing else (no src/main.ts, src/pages/**, src/pwa/**).
-//     Dynamic imports with a literal path are followed too; a non-literal import() or import.meta.glob is refused.
+// (b) Module graph (PP4, PP5, Argus T1, Linus W2-3, Argus CL-2), two closures:
+//     - sign-in: the closure of the sign-in HTML pages (auth/**/*.html) and their src/pages entries must be inside the
+//       console write-deny list (paths.ts checkPath() itself, so the list is never copied here). Two shared kinds are
+//       also allowed, text only: the i18n JSON catalogs (src/i18n/*.json) and the shared stylesheets (styles/**/*.css).
+//     - console: the closure of console/**/*.html and src/console/** must be inside the write-deny list with NO
+//       exceptions: CSS and JSON included, so console strings and styles live under src/console/. @import is refused
+//       in console CSS.
+//     Followed edges: ES imports, literal dynamic import(), HTML <script src> and <link href>, CSS @import and url().
+//     Refused: a non-literal import(), import.meta.glob, and any external (http, https, protocol-relative) reference.
 //     A failure prints the chain from the entry to the offending module.
-// (c) A1: dist/ holds no agents.json and no _generated/ folder.
+// (c) A1: dist/ holds no agents.json and no _generated/ folder. CL-3: every dist/ file under /auth/, /console/,
+//     /offline/, /account/ or /pro/ is the output of a Vite page entry (the same discovery as vite.config.ts).
 // (d) X3, W2-4: dist/_headers has the /console/* block with the full console CSP (every directive checked); the site
 //     block has form-action 'none'.
 // (e) W2-2: Cross-Origin-Opener-Policy same-origin on /console/* and /auth/* in netlify.toml, and on no other path.
@@ -48,12 +52,15 @@ const SW_LISTENER_RE = /addEventListener\(\s*['"](?:install|activate|fetch)['"]/
 const SW_NAME_RE = /^(?:sw|service-?worker|workbox)[^/]*\.m?js$/i;
 const REGISTER_ALLOWED = 'src/pwa/register.ts';
 
-// W2-3: the strict set for the console closure. JSON catalogs are included here only; they are NOT in the write-deny
-// list, so the sign-in closure may not reach them.
-export function isConsoleStrict(rel) {
-  if (rel.startsWith('src/console/') || rel.startsWith('src/auth/')) return true;
-  if (rel === 'src/i18n/index.ts' || /^src\/i18n\/[^/]+\.json$/.test(rel)) return true;
-  return false;
+// CL-2 (Argus): the sign-in closure may also hold the i18n JSON catalogs and the shared CSS under styles/ (text only).
+// Stylesheets only: a shared .js under styles/ would not be denied and would open a hole.
+export function isSignInShared(rel) {
+  return /^src\/i18n\/[^/]+\.json$/.test(rel) || /^styles\/(?:[^/]+\/)*[^/]+\.css$/.test(rel);
+}
+
+// CL-2: the console closure has no exceptions. Every module in it must be denied by paths.ts.
+export function isConsoleAllowed(rel) {
+  return isConsoleDenied(rel);
 }
 
 // The sign-in rule: a module is acceptable when the console write-deny list protects it (paths.ts, same matcher).
@@ -124,7 +131,59 @@ export function resolveSpec(root, fromRel, spec) {
 
 // Walks the static import closure of entries. Every module must pass `allowed`; a module that fails is reported with
 // the chain from the entry that reached it, and its imports are not followed.
-function walkClosure(root, entries, allowed, label, name) {
+// CL-2: HTML entry references (<script src>, <link href>), CSS references (@import, url()) and their classification.
+const MODULE_EXT_RE = /\.(?:m?ts|tsx|m?js|jsx|css|json)$/;
+const HTML_EXT_RE = /\.html$/;
+const CSS_IMPORT_RE = /@import\s+(?:url\(\s*(['"]?)([^'")\s]+)\1\s*\)|(['"])([^'"\n]+)\3)/g;
+const CSS_URL_RE = /url\(\s*(['"]?)([^'")\s]+)\1\s*\)/g;
+const HTML_TAG_RE = /<(script|link)\b([^>]*)>/gi;
+
+export function stripHtmlComments(text) {
+  return text.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+// <script src="..."> and <link href="..."> of an HTML page. Inline scripts carry no reference (the CSP refuses them).
+export function htmlRefs(text) {
+  const refs = [];
+  for (const m of stripHtmlComments(text).matchAll(HTML_TAG_RE)) {
+    const want = m[1].toLowerCase() === 'script' ? 'src' : 'href';
+    const attr = new RegExp(`(?:^|\\s)${want}\\s*=\\s*(["'])(.*?)\\1`, 'i').exec(m[2]);
+    if (attr) refs.push(attr[2]);
+  }
+  return refs;
+}
+
+// @import targets and url() targets of a stylesheet.
+export function cssRefs(text) {
+  const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '');
+  const imports = [...stripped.matchAll(CSS_IMPORT_RE)].map((m) => m[2] ?? m[4]);
+  const urls = [...stripped.matchAll(CSS_URL_RE)].map((m) => m[2]);
+  return { imports, urls };
+}
+
+// Classifies one reference. `strictMissing`: an unresolved reference is an error (always for ES imports; for HTML and
+// CSS only when it names a module). Static files (images, fonts, the manifest) are not code and are not walked; a
+// root-absolute static reference may point at public/, which is served from the root.
+function refTarget(root, fromRel, spec, relative, strictMissing) {
+  if (spec.startsWith('data:')) return { skip: true };
+  if (/^(?:https?:)?\/\//i.test(spec)) return { external: true };
+  const s = relative && !(spec.startsWith('/') || spec.startsWith('.')) ? `./${spec}` : spec;
+  const clean = s.split(/[?#]/)[0];
+  let t = resolveSpec(root, fromRel, s);
+  if (t === null) return { skip: true }; // npm package (ES imports only)
+  if (t === undefined && s.startsWith('/')) {
+    const p = join(root, 'public', clean);
+    if (isFile(p)) t = relPosix(root, p);
+  }
+  if (t === undefined) {
+    return strictMissing || MODULE_EXT_RE.test(clean) ? { missing: true } : { static: true };
+  }
+  return MODULE_EXT_RE.test(t) ? { module: t } : { static: true };
+}
+
+// Walks the closure of entries. Every module must pass `allowed`; a module that fails is reported with the chain from
+// the entry that reached it, and its references are not followed. opts.forbidCssImport refuses @import in CSS.
+function walkClosure(root, entries, allowed, label, name, opts = {}) {
   const errors = [];
   const chains = new Map(); // rel -> chain from an entry
   const queue = [];
@@ -141,21 +200,39 @@ function walkClosure(root, entries, allowed, label, name) {
       errors.push(`${chain.join(' -> ')}: ${rel} is outside ${label}`);
       continue;
     }
-    const text = stripComments(readFileSync(join(root, rel), 'utf8'));
-    const scan = scanSpecifiers(text);
-    if (scan.importGlob) errors.push(`${rel}: import.meta.glob cannot be checked in the ${name} graph`);
-    if (scan.nonLiteralDynamic) errors.push(`${rel}: a non-literal import() cannot be checked in the ${name} graph`);
-    for (const spec of scan.specs) {
-      const target = resolveSpec(root, rel, spec);
-      if (target === null) continue; // npm package
-      if (target === undefined) {
+    const raw = readFileSync(join(root, rel), 'utf8');
+    const follow = (spec, relative, strictMissing) => {
+      const r = refTarget(root, rel, spec, relative, strictMissing);
+      if (r.skip || r.static) return;
+      if (r.external) {
+        errors.push(`${chain.join(' -> ')}: ${rel} loads an external resource '${spec}' (the ${name} closure is self-contained)`);
+        return;
+      }
+      if (r.missing) {
         errors.push(`${rel}: cannot resolve '${spec}'`);
-        continue;
+        return;
       }
-      if (!chains.has(target)) {
-        chains.set(target, [...chain, target]);
-        queue.push(target);
+      if (!chains.has(r.module)) {
+        chains.set(r.module, [...chain, r.module]);
+        queue.push(r.module);
       }
+    };
+    if (HTML_EXT_RE.test(rel)) {
+      for (const spec of htmlRefs(raw)) follow(spec, true, false);
+    } else if (/\.css$/.test(rel)) {
+      const { imports, urls } = cssRefs(raw);
+      if (opts.forbidCssImport && imports.length > 0) {
+        errors.push(`${chain.join(' -> ')}: ${rel} uses @import, which the ${name} CSS forbids (CL-2)`);
+      }
+      for (const spec of [...imports, ...urls]) follow(spec, true, false);
+    } else if (/\.json$/.test(rel)) {
+      // A JSON catalog is data: no references.
+    } else {
+      const text = stripComments(raw);
+      const scan = scanSpecifiers(text);
+      if (scan.importGlob) errors.push(`${rel}: import.meta.glob cannot be checked in the ${name} graph`);
+      if (scan.nonLiteralDynamic) errors.push(`${rel}: a non-literal import() cannot be checked in the ${name} graph`);
+      for (const spec of scan.specs) follow(spec, false, true);
     }
   }
   return { errors, modules: chains.size };
@@ -169,9 +246,25 @@ export function checkModuleGraph(root) {
     else errors.push(`auth page entry ${e} is missing (update AUTH_ENTRIES if the page moved)`);
   }
   const consoleEntries = walk(join(root, 'src/console'), root).filter((rel) => ENTRY_EXT.test(rel));
+  // CL-2: the HTML pages are entries too, so their <script> and <link> references are followed.
+  const authPages = walk(join(root, 'auth'), root).filter((rel) => HTML_EXT_RE.test(rel));
+  const consolePages = walk(join(root, 'console'), root).filter((rel) => HTML_EXT_RE.test(rel));
 
-  const signIn = walkClosure(root, signInEntries, isConsoleDenied, 'the console write-deny list (paths.ts)', 'sign-in');
-  const consoleGraph = walkClosure(root, consoleEntries, isConsoleStrict, 'the strict console set (src/console, src/auth, i18n)', 'console');
+  const signIn = walkClosure(
+    root,
+    [...signInEntries, ...authPages],
+    (rel) => isConsoleDenied(rel) || isSignInShared(rel),
+    'the console write-deny list (paths.ts), or the shared i18n JSON and styles/*.css',
+    'sign-in',
+  );
+  const consoleGraph = walkClosure(
+    root,
+    [...consoleEntries, ...consolePages],
+    isConsoleAllowed,
+    'the console write-deny list (paths.ts), with no exceptions',
+    'console',
+    { forbidCssImport: true },
+  );
   return {
     errors: [...errors, ...signIn.errors, ...consoleGraph.errors],
     modules: signIn.modules + consoleGraph.modules,
@@ -403,6 +496,43 @@ export function checkDistLayout(root) {
   return errors;
 }
 
+// CL-3: the Vite page entries. This mirrors the discovery in vite.config.ts (discoverPages): every index.html and
+// 404.html under the repository, except the folders in its SKIP_DIRS. A unit test pins this mirror against the real
+// config, so a change to one must come with the other. Each entry is written to dist/ at the same relative path.
+const VITE_SKIP_DIRS = new Set([
+  'node_modules', 'dist', 'docs', 'knowledge', '.claude', 'supabase', 'tests', '.netlify', '.git', 'public', 'scripts',
+  'coverage', 'playwright-report', 'test-results', 'src', 'styles',
+]);
+export function pageEntryPaths(root) {
+  const out = new Set();
+  const visit = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      if (VITE_SKIP_DIRS.has(entry)) continue;
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) visit(full);
+      else if (entry === 'index.html' || entry === '404.html') out.add(relPosix(root, full));
+    }
+  };
+  visit(root);
+  return out;
+}
+
+// Folders whose pages must come from a Vite page entry (CL-3). A "/pro/" prefix does not match "/pros/".
+const PAGE_ONLY_PREFIXES = ['auth/', 'console/', 'offline/', 'account/', 'pro/'];
+export function checkStrayPages(root) {
+  const errors = [];
+  const dist = join(root, 'dist');
+  if (!isDir(dist)) return errors; // checkServiceWorkers reports a missing dist/
+  const entries = pageEntryPaths(root);
+  for (const rel of walk(dist)) {
+    const prefix = PAGE_ONLY_PREFIXES.find((p) => rel.startsWith(p));
+    if (prefix && !entries.has(rel)) {
+      errors.push(`dist/${rel}: under /${prefix} but not the output of a Vite page entry (CL-3)`);
+    }
+  }
+  return errors;
+}
+
 export function checkBuild(root) {
   const graph = checkModuleGraph(root);
   const errors = [
@@ -411,6 +541,7 @@ export function checkBuild(root) {
     ...checkConfig(root),
     ...checkNoAgentBundle(root),
     ...checkDistLayout(root),
+    ...checkStrayPages(root),
   ];
   return { errors, modules: graph.modules };
 }

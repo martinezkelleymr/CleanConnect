@@ -2,7 +2,7 @@
 // Under 40rem .sheet docks it to the bottom. The confirm button shows a busy label and the dialog stays open until
 // the server answers, so a double click cannot act twice (the server is idempotent as well).
 // No <form method="dialog">: the console CSP has form-action 'none', so buttons are plain type="button".
-import { t } from '../i18n/index';
+import { t } from './i18n';
 import { el, nextId } from './dom';
 
 export interface ConfirmOptions {

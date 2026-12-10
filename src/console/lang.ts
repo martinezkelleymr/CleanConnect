@@ -1,6 +1,6 @@
 // The console's own language toggle (the console does not load the site shell, PP4). Same markup and behavior as
 // the site toggle: two buttons with aria-pressed, a visible short label first, then the full name for screen readers.
-import { getLocale, setLocale, t, type Locale } from '../i18n/index';
+import { getLocale, setLocale, t, type Locale } from './i18n';
 import { el } from './dom';
 
 export function renderLangToggle(host: HTMLElement, onChange: () => void): void {

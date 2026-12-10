@@ -1,9 +1,9 @@
 // Console page state and the shared contract between the gate (app.ts), the chat pane (chat.ts) and the proposal
 // panel (proposal.ts). Everything here lives in page memory: no agent data, chat or diff is cached in storage, and a
 // 401/403 on any call drops it (spec 8.1 "mid-visit changes").
-import { t } from '../i18n/index';
+import { t } from './i18n';
 import { ApiError } from './api';
-import { tx } from './dom';
+
 import type { AgentSummary, JobView, ProposalView, SessionInfo } from './types';
 
 export interface ChatMsg {

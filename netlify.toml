@@ -17,9 +17,10 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
-  # Files the functions read at run time (the agent prompts and the generated summary). They are bundled
-  # into the function artifacts only; they are not public static files.
-  included_files = ["netlify/functions/_generated/**", "knowledge/**", ".claude/agents/**"]
+  # The only files a function reads at run time: the generated agent bundle (agents.json, built from knowledge/ and
+  # .claude/agents/ by scripts/build-agents-json.mjs and secret-scanned in the build). The raw knowledge/** and
+  # .claude/agents/** trees are NOT shipped to the functions (CL-6). Nothing in netlify/functions reads the file system.
+  included_files = ["netlify/functions/_generated/**"]
 
 # Function routes. A function with config.path keeps its own route; this rewrite maps a flat function
 # name (/api/agent-chat -> /.netlify/functions/agent-chat). Nested console routes must use config.path

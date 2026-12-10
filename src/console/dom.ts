@@ -1,6 +1,5 @@
 // DOM helpers for the Agent Console. Trusted Types is 'none' on /console/: every string reaches the page through
 // textContent or setAttribute, never innerHTML, insertAdjacentHTML, outerHTML or document.write.
-import { t } from '../i18n/index';
 
 type Attrs = Record<string, string | number | boolean | null | undefined>;
 type Child = Node | string | null | undefined | false;
@@ -21,16 +20,6 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs =
     node.append(typeof c === 'string' ? document.createTextNode(c) : c);
   }
   return node;
-}
-
-/**
- * t() with an English fallback for keys that are not in the catalogs yet (listed in the hand-off for Wren).
- * t() returns the key itself when it is missing; a raw key is never shown.
- */
-export function tx(key: string, fallback: string, vars?: Record<string, string | number>): string {
-  const out = t(key, vars);
-  if (out !== key) return out;
-  return vars ? fallback.replace(/\{(\w+)\}/g, (m, n: string) => (Object.prototype.hasOwnProperty.call(vars, n) ? String(vars[n]) : m)) : fallback;
 }
 
 /** Moves focus to a state's heading (tabindex=-1), the pattern used by the auth screens. */

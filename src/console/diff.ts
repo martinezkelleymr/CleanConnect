@@ -5,8 +5,8 @@
 //   "Added"/"Removed" prefix as real text, plus the glyph and rail from CSS;
 // - under 40rem the diff wraps (.diff--wrap); from 40rem .diff__scroll is a labelled region that scrolls sideways and
 //   gets tabindex="0" only when it overflows.
-import { t } from '../i18n/index';
-import { el, tx } from './dom';
+import { t } from './i18n';
+import { el } from './dom';
 import type { DiffLine, ProposalView } from './types';
 
 const WRAP_QUERY = '(max-width: 39.99rem)';

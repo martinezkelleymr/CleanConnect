@@ -1,9 +1,9 @@
 // The chat pane (spec 8.3): conversation log, status line, composer with Send/Stop, agent jobs (8.4 long work) and
 // the proposal panel (8.5). Agent text is rendered with textContent only; the streaming message has aria-busy="true"
 // and aria-live="off" so tokens are not read one by one, and the status line says when the reply is ready.
-import { t } from '../i18n/index';
+import { t } from './i18n';
 import { ApiError, consoleCall, streamChat } from './api';
-import { el, focusHeading, isDisabled, nextId, setDisabled, tx } from './dom';
+import { el, focusHeading, isDisabled, nextId, setDisabled } from './dom';
 import { loadProposal, renderProposal, teardownProposal } from './proposal';
 import {
   agentByName, chatConfigured, chatFor, errorText, githubConfigured, hooks, isBudgetCode, isReadOnlyError, jobsConfigured,

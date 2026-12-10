@@ -1,11 +1,11 @@
 // The proposal panel (spec 8.5): summary, warning block, counters, the diff, and the Reject / Approve bar with its
 // confirm dialogs. Approve calls POST /api/console/approve/:id with the content hash the lead looked at; the server
 // re-checks paths, size, UTF-8 and the stale base, and commits straight to main.
-import { t } from '../i18n/index';
+import { t } from './i18n';
 import { ApiError, consoleCall } from './api';
 import { confirmDialog } from './dialog';
 import { renderDiff, type DiffViewer } from './diff';
-import { el, isDisabled, nextId, safeGitHubUrl, setDisabled, tx } from './dom';
+import { el, isDisabled, nextId, safeGitHubUrl, setDisabled } from './dom';
 import { causesDeploy, errorText, githubConfigured, hooks, isReadOnlyError, state, type ProposalState } from './state';
 import type { ApproveResult, ProposalView } from './types';
 
