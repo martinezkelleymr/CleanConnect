@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dist = join(here, '..', 'dist');
+// --root <repo> is for the unit tests (a fixture tree); the build uses the repository itself.
+const rootArgIndex = process.argv.indexOf('--root');
+const repoRoot = rootArgIndex >= 0 ? process.argv[rootArgIndex + 1] : join(here, '..');
+const dist = join(repoRoot, 'dist');
 if (!existsSync(dist)) {
   console.error('build-headers: dist/ is missing; run vite build first.');
   process.exit(1);
@@ -61,7 +64,12 @@ const csp = [
   `frame-src 'none'`,
 ].join('; ');
 
+// Agent Console (X3): the same per-context CSP plus Trusted Types. With `trusted-types 'none'` no policy can be
+// created, and `require-trusted-types-for 'script'` makes any HTML sink (innerHTML, insertAdjacentHTML ...) throw in
+// Chromium. Linus's console UI therefore uses only textContent and DOM APIs.
+const consoleCsp = [csp, `require-trusted-types-for 'script'`, `trusted-types 'none'`, `frame-ancestors 'none'`].join('; ');
+
 // Only Content-Security-Policy lives here. Every other header is in netlify.toml, so no header name is set twice.
-const out = `/*\n  Content-Security-Policy: ${csp}\n`;
+const out = `/*\n  Content-Security-Policy: ${csp}\n\n/console/*\n  Content-Security-Policy: ${consoleCsp}\n`;
 writeFileSync(join(dist, '_headers'), out, 'utf8');
 console.log(`build-headers: wrote dist/_headers (connect-src ${supabaseOrigin ? 'one Supabase host' : "'self' only"})`);

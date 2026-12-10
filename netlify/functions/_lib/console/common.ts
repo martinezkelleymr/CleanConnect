@@ -181,3 +181,20 @@ export function nextUtcMonthStart(ms: number): number {
 export const secondsUntil = (from: number, to: number) => Math.max(1, Math.ceil((to - from) / 1000));
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether API base-URL overrides (ANTHROPIC_BASE_URL, GITHUB_API_URL) may be honored: only with CC_TEST_MODE=1 and
+ * never in the Production context (Tessa and Argus, 2026-12-10). Outside test mode the overrides are ignored, so a
+ * leaked or mistaken env var cannot send the GitHub token or the Anthropic key to another host.
+ */
+export function testOverridesAllowed(env: Record<string, string | undefined>): boolean {
+  return env.CC_TEST_MODE === '1' && env.CONTEXT !== 'production';
+}
+
+/** A loopback http(s) URL with no path, query or credentials: the only override target (local mocks). */
+export function isLoopbackBase(base: string): boolean {
+  let u: URL;
+  try { u = new URL(base); } catch { return false; }
+  if (u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '')) return false;
+  return (u.protocol === 'http:' || u.protocol === 'https:') && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
+}

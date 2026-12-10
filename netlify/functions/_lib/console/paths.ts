@@ -45,6 +45,8 @@ export const DENY_GLOBS: readonly string[] = [
   'src/pages/{login,signup,forgot,reset,callback,check-email,mfa,mfa-enroll}.ts',
   // T2/PP2/PP3: no script under public/ (served from the root: a root-scope service worker) and the worker source.
   'public/**/*.{js,mjs,cjs}', 'src/pwa/**',
+  // Piper, 2026-12-10: the offline fallback page folder (served by the service worker).
+  'offline/**',
   // T4/PP2: app-association files tie our origin to an app.
   'public/.well-known/**',
   // T3/PP6: the build's secret scan gate (scripts/** is already denied above).
