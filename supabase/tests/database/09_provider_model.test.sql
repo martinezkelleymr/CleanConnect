@@ -429,12 +429,14 @@ reset role;
 select set_config('request.jwt.claims', '', true);
 select throws_ok($$update public.bookings set pro_id = 'a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3' where id = 'f0000000-0000-0000-0000-000000000008'$$, 'P0001', 'pro_unavailable', 'lead: an inactive pro cannot be assigned');
 select lives_ok($$update public.bookings set pro_id = 'a6a6a6a6-a6a6-a6a6-a6a6-a6a6a6a6a6a6' where id = 'f0000000-0000-0000-0000-000000000008'$$, 'lead: a paused pro can be assigned (trust rules only)');
-select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000008' and action = 'lead_assign_pro' and actor is null), 1::bigint,
-  'lead: a lead_assign_pro audit row with a null actor');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000008' and action = 'lead_assign_pro' and actor is null
+            and from_status = 'requested' and to_status = 'requested' and db_user = session_user), 1::bigint,
+  'lead: a lead_assign_pro audit row with a null actor, from_status/to_status = old/new status (F9) and db_user = session_user');
 select ok((select pro_assigned_at is not null from public.bookings where id = 'f0000000-0000-0000-0000-000000000008'), 'lead: pro_assigned_at was set');
 select throws_ok($$update public.bookings set pro_id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2' where id = 'f0000000-0000-0000-0000-000000000009'$$, '55000', null, 'lead: assigning on an accepted booking is invalid_transition');
 select lives_ok($$update public.bookings set pro_id = null, status = 'requested' where id = 'f0000000-0000-0000-0000-000000000009'$$, 'lead: unassigning from accepted back to requested is allowed');
-select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000009' and action = 'lead_unassign_pro' and actor is null), 1::bigint, 'lead: a lead_unassign_pro audit row');
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000009' and action = 'lead_unassign_pro' and actor is null
+            and from_status = 'accepted' and to_status = 'requested'), 1::bigint, 'lead: a lead_unassign_pro audit row records accepted -> requested (F9, test 23)');
 select is((select pro_assigned_at from public.bookings where id = 'f0000000-0000-0000-0000-000000000009'), null, 'lead: pro_assigned_at cleared');
 select throws_ok($$update public.bookings set pro_id = null, status = 'cancelled' where id = 'f0000000-0000-0000-0000-000000000008'$$, '55000', null, 'lead: unassign must set the status back to requested');
 select lives_ok($$update public.bookings set price_cents = price_cents where id = 'f0000000-0000-0000-0000-000000000008'$$, 'an update that does not touch pro_id is not intercepted');
@@ -664,10 +666,184 @@ select is((select array_agg(m[1] order by m[1]) from regexp_matches(pg_get_const
   (select array_agg(l order by l) from unnest((select languages from private.provider_rules())) l), 'the language list in the pro_applications CHECK matches provider_rules()');
 select is((select coalesce(array_agg(p.proname::text order by p.proname), '{}') from pg_proc p
             where p.pronamespace = 'private'::regnamespace and p.proname in ('check_booking_pro', 'check_pro_zips', 'check_pro_availability', 'check_pro_application')),
-  array['check_booking_pro', 'check_pro_application', 'check_pro_availability', 'check_pro_zips'], 'the four trigger functions exist in private');
+  array['check_booking_pro', 'check_pro_application', 'check_pro_availability', 'check_pro_zips'], 'the four original trigger functions exist in private');
 select is((select count(*) from information_schema.role_table_grants where table_schema = 'public' and grantee = 'anon'
             and table_name in ('pro_applications', 'pro_availability') ), 0::bigint, 'anon holds no grant on pro_applications or pro_availability');
 select is((select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname in ('service_areas', 'pro_services', 'pro_availability', 'pro_applications') and c.relrowsecurity), 4::bigint,
   'RLS is on for all four new tables');
+-- ================================================================ Wave 4 fix round
+-- Counter state for the rate-limit cases: seconds-aligned windows exactly as private.rate_limit_hit() computes them.
+select set_config('t.hour', to_timestamp(floor(extract(epoch from now()) / 3600) * 3600)::text, true);
+select set_config('t.day',  to_timestamp(floor(extract(epoch from now()) / 86400) * 86400)::text, true);
+-- Baseline for these cases: payments OFF (the earlier section left the flag row missing, which reads as on).
+insert into private.feature_flags (name, enabled) values ('payments_enabled', false);
+
+-- ---- W4-3: audit of every pro change, db_user, the RPC flag
+select is((select count(*) from private.booking_events where action like 'direct\_%'), 0::bigint,
+  'W4-3: no direct_* audit row so far: every RPC in this file (assign_pro, release_job) set the flag and wrote its own row');
+select set_config('cleanconnect.rpc_audited', 'on', true);
+update public.bookings set pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' where id = 'f0000000-0000-0000-0000-000000000002';
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000002' and action like 'lead\_%'), 0::bigint,
+  'W4-3: with the RPC flag on, the trigger writes no duplicate audit row');
+select is(current_setting('cleanconnect.rpc_audited', true), 'off', 'W4-3: the flag is one-shot (the trigger switched it off)');
+update public.bookings set pro_id = null where id = 'f0000000-0000-0000-0000-000000000002';
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000002' and action = 'lead_unassign_pro'
+            and from_status = 'requested' and to_status = 'requested' and db_user = session_user), 1::bigint,
+  'W4-3: the next change is audited again (lead_unassign_pro, with db_user)');
+select set_config('request.jwt.claims', '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}', true);
+update public.bookings set pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' where id = 'f0000000-0000-0000-0000-000000000002';
+select is((select count(*) from private.booking_events where booking_id = 'f0000000-0000-0000-0000-000000000002' and action = 'direct_assign_pro'
+            and actor = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1'), 1::bigint,
+  'W4-3: a pro change with a user identity but no RPC flag is audited as direct_assign_pro with that actor');
+update public.bookings set pro_id = null where id = 'f0000000-0000-0000-0000-000000000002';
+select set_config('request.jwt.claims', '', true);
+select is((select count(*) from private.booking_events where action like 'direct\_%'), 2::bigint, 'W4-3: and nothing else produced a direct_* row');
+
+-- ---- W4-4: at most 5 customer assignments per booking (booking 4 = property e2, Monday 10:00; P7 is free then)
+insert into private.booking_events (booking_id, actor, action, from_status, to_status)
+select 'f0000000-0000-0000-0000-000000000004', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'assign_pro', 'requested', 'requested' from generate_series(1, 4);
+delete from private.rate_counters;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 'assigned', 'W4-4: the 5th assignment is allowed');
+select is(public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 'assigned', 'W4-4: repeating the same pro stays idempotent at the cap');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000004', 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7')$$, 'P0001', 'assignment_limit', 'W4-4: the 6th assignment is assignment_limit');
+reset role;
+update public.bookings set pro_id = 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7' where id = 'f0000000-0000-0000-0000-000000000004';
+select is((select pro_id from public.bookings where id = 'f0000000-0000-0000-0000-000000000004'), 'a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7'::uuid, 'W4-4: the cap binds the customer, not the lead');
+
+-- ---- W4-1: rate limit, 60 per hour and 300 per day per user, one shared budget
+delete from private.rate_counters;
+insert into private.rate_counters (user_id, scope, window_start, calls) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'hour', current_setting('t.hour')::timestamptz, 59);
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select lives_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'W4-1: the 60th call in the hour works');
+select throws_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'P0001', 'rate_limited', 'W4-1: the 61st list_available_pros call is rate_limited');
+select throws_ok($$select public.assign_pro('f0000000-0000-0000-0000-000000000002', 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1')$$, 'P0001', 'rate_limited', 'W4-1: assign_pro shares the same budget');
+reset role;
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour'), 60, 'W4-1: refused calls do not push the counter past the limit');
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'day'), 1, 'W4-1: the day counter counted only the one completed call');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1","role":"authenticated"}';
+select throws_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'P0002', 'not_found', 'W4-1: another user is not affected (gets the normal not_found)');
+reset role;
+delete from private.rate_counters;
+insert into private.rate_counters (user_id, scope, window_start, calls) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'day', current_setting('t.day')::timestamptz, 299);
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select lives_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'W4-1: the 300th call in the day works');
+select throws_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'P0001', 'rate_limited', 'W4-1: the 301st call in the day is rate_limited');
+reset role;
+delete from private.rate_counters;
+insert into private.rate_counters (user_id, scope, window_start, calls) values
+  ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'hour', current_setting('t.hour')::timestamptz - interval '1 hour', 60),
+  ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'day',  current_setting('t.day')::timestamptz - interval '3 days', 300);
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select lives_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz)$$, 'W4-1: a full previous window does not count in the new one');
+select throws_ok($$select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', now() - interval '1 hour')$$, '22023', 'invalid_input', 'W4-1: (setup) an invalid call is refused as usual');
+reset role;
+select is((select calls from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and scope = 'hour' and window_start = current_setting('t.hour')::timestamptz), 1,
+  'W4-1: KNOWN LIMIT, pinned: a call that raises rolls its count back, so only the completed call is counted');
+select is((select count(*) from private.rate_counters where user_id = 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1' and window_start < now() - interval '2 days'), 0::bigint,
+  'W4-1: the caller''s counters older than two days were deleted');
+select ok(not has_table_privilege('authenticated', 'private.rate_counters', 'select') and not has_table_privilege('anon', 'private.rate_counters', 'insert')
+          and not has_function_privilege('authenticated', 'private.rate_limit_hit(uuid)', 'execute') and not has_function_privilege('anon', 'private.rate_limit_hit(uuid)', 'execute'),
+  'W4-1: no client role can touch the counters or call rate_limit_hit()');
+select results_eq($$select rate_per_hour, rate_per_day, max_assignments, reserved_names from private.provider_rules()$$,
+  $$values (60, 300, 5, array['cleanconnect', 'support', 'admin', 'staff', 'official', 'moderator', 'verified'])$$, 'provider_rules(): the rate limits, the assignment cap and the reserved words');
+delete from private.rate_counters;
+
+-- ---- W4-8: reserved words in public_name, and the audit of name changes
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1","role":"authenticated"}';
+select throws_ok($$update public.pros set public_name = 'CleanConnect'$$, '22023', 'invalid_input', 'W4-8: "CleanConnect" is reserved');
+select throws_ok($$update public.pros set public_name = 'clean connect'$$, '22023', 'invalid_input', 'W4-8: "clean connect" (spaces) is reserved');
+select throws_ok($$update public.pros set public_name = 'Clean-Connect Team'$$, '22023', 'invalid_input', 'W4-8: the brand inside a longer name is reserved');
+select throws_ok($$update public.pros set public_name = '  ADMIN '$$, '22023', 'invalid_input', 'W4-8: "  ADMIN " is reserved (case and spaces)');
+select throws_ok($$update public.pros set public_name = 'Support'$$, '22023', 'invalid_input', 'W4-8: "Support" is reserved');
+select throws_ok($$update public.pros set public_name = 'Official'$$, '22023', 'invalid_input', 'W4-8: "Official" is reserved');
+select throws_ok($$update public.pros set public_name = 'S t a f f'$$, '22023', 'invalid_input', 'W4-8: "S t a f f" is reserved (whole name, spaces removed)');
+select throws_ok($$update public.pros set public_name = 'Ana (Staff)'$$, '22023', 'invalid_input', 'W4-8: a reserved word as a separate word is reserved');
+select lives_ok($$update public.pros set public_name = 'Stafford'$$, 'W4-8: "Stafford" (a real surname that contains "staff") is allowed');
+select lives_ok($$update public.pros set public_name = 'Padmini K.'$$, 'W4-8: "Padmini K." (contains "admin") is allowed');
+select lives_ok($$update public.pros set public_name = 'Padmini K.'$$, 'W4-8: setting the same name again is fine');
+reset role;
+select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and old_name = 'Ana R.' and new_name = 'Stafford'
+            and actor = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and db_user = session_user), 1::bigint, 'W4-8: a name change by the pro is audited with old, new and actor');
+select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and new_name = 'Padmini K.'), 1::bigint, 'W4-8: an unchanged name writes no audit row');
+select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and old_name is null and new_name = 'Ana R.'), 1::bigint, 'W4-8: the first name (the insert) is audited too');
+update public.pros set public_name = 'Ana R.' where id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1';
+select is((select count(*) from private.pro_name_changes where pro_id = 'a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1' and new_name = 'Ana R.' and old_name = 'Padmini K.' and actor is null), 1::bigint, 'W4-8: the lead''s change is audited with a null actor');
+select throws_ok($$insert into public.pros (id, public_name) values ('b1b1b1b1-b1b1-b1b1-b1b1-b1b1b1b1b1b1', 'Admin')$$, '22023', 'invalid_input', 'W4-8: the lead cannot insert a reserved name by accident either');
+select ok(not has_table_privilege('authenticated', 'private.pro_name_changes', 'select') and not has_table_privilege('anon', 'private.pro_name_changes', 'select'), 'W4-8: clients cannot read the name audit');
+
+-- ---- F12: a pro with no public_name is never listed or assigned by a customer (the lead and accept_job are unaffected)
+update public.pros set public_name = null where id = 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8';
+select is(public.pro_block_reason('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, true), 'inactive', 'F12: a nameless pro is not eligible for a customer (listing and assign_pro)');
+select is(public.pro_block_reason('a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8', 'e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz, null, false), null, 'F12: but the trust rules alone pass (the lead may assign; accept_job still works)');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1","role":"authenticated"}';
+select is((select count(*) from public.list_available_pros('e1000000-0000-0000-0000-0000000000e1', 'standard', current_setting('t.m10')::timestamptz) where pro_id = 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8'), 0::bigint, 'F12: list_available_pros skips the nameless pro');
+reset role;
+update public.pros set public_name = 'Hana K.' where id = 'a8a8a8a8-a8a8-a8a8-a8a8-a8a8a8a8a8a8';
+
+-- ---- cases 22 to 26 (Penny, docs/specs/booking-expiry.md section 6.1): accept_job step 6b
+-- P1b (a2) has payout_status 'pending'. Secured bookings assigned to it, inserted as the owner (an insert does not fire the pro trigger).
+insert into public.bookings (id, customer_id, pro_id, property_id, service, scheduled_at, status, price_cents, booking_fee_cents, commission_cents, pro_assigned_at, payment_secured_at) values
+  ('f0000000-0000-0000-0000-000000000031', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '41 days', 'requested', 14500, 1015, 1885, now(), now()),
+  ('f0000000-0000-0000-0000-000000000032', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '42 days', 'requested', 14500, 1015, 1885, now(), now()),
+  ('f0000000-0000-0000-0000-000000000033', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '43 days', 'requested', 14500, 1015, 1885, now(), now()),
+  ('f0000000-0000-0000-0000-000000000034', 'c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2', 'e1000000-0000-0000-0000-0000000000e1', 'standard', now() + interval '44 days', 'requested', 14500, 1015, 1885, now(), null);
+-- 25 (flag still off): the payout rule is not applied while payments are off
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select is(public.accept_job('f0000000-0000-0000-0000-000000000031'), 'accepted', 'case 25: payments off: a payout-pending pro accepts (the rule is not applied)');
+reset role;
+update private.feature_flags set enabled = true where name = 'payments_enabled';
+-- 22: on, secured, payout not enabled
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select throws_ok($$select public.accept_job('f0000000-0000-0000-0000-000000000032')$$, 'P0001', 'pro_unavailable', 'case 22: payments on, secured, payout not enabled: pro_unavailable');
+-- 26: the unsecured booking says payment_required first
+select throws_ok($$select public.accept_job('f0000000-0000-0000-0000-000000000034')$$, null, 'payment_required', 'case 26: an unsecured booking and a payout-disabled pro: payment_required comes first');
+reset role;
+select is((select status from public.bookings where id = 'f0000000-0000-0000-0000-000000000032'), 'requested', 'case 22: the refused booking is unchanged');
+-- 23: payout enabled, but paused: accepted (schedule rules are not applied)
+update public.pros set payout_status = 'enabled', accepting_jobs = false where id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select is(public.accept_job('f0000000-0000-0000-0000-000000000032'), 'accepted', 'case 23: payments on, payout enabled, paused and outside hours: accepted');
+reset role;
+-- 24: deactivated after assignment: forbidden (B8) before anything else
+update public.pros set active = false where id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2","role":"authenticated"}';
+select throws_ok($$select public.accept_job('f0000000-0000-0000-0000-000000000033')$$, '42501', 'forbidden', 'case 24: a pro deactivated after assignment gets forbidden');
+reset role;
+select is((select status from public.bookings where id = 'f0000000-0000-0000-0000-000000000033'), 'requested', 'case 24: and the booking is unchanged');
+update public.pros set active = true, accepting_jobs = true, payout_status = 'pending' where id = 'a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2';
+
+-- ---- W4-9: which trigger functions are security definer, and why
+select is((select array_agg(p.proname::text order by p.proname) from pg_proc p where p.pronamespace = 'private'::regnamespace and p.proname like 'check\_%' and not p.prosecdef),
+  array['check_pro_availability', 'check_pro_zips'], 'W4-9: check_pro_zips and check_pro_availability are security invoker');
+select is((select array_agg(p.proname::text order by p.proname) from pg_proc p where p.pronamespace = 'private'::regnamespace and p.proname like 'check\_%' and p.prosecdef),
+  array['check_booking_pro', 'check_pro_application', 'check_pro_name'], 'W4-9: the three that read private.provider_rules() or write the audit tables stay security definer');
+select ok((select bool_and(p.proconfig @> array['search_path='''''] or p.proconfig @> array['search_path=']) from pg_proc p
+            where p.pronamespace = 'private'::regnamespace and p.proname in ('check_booking_pro', 'check_pro_application', 'check_pro_name', 'check_pro_zips', 'check_pro_availability', 'rate_limit_hit')),
+  'W4-9: every one of them pins an empty search_path');
+
+-- ---- W4-11: no public function takes a payments-flag argument (the flag is read inside, never passed in)
+select is((select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+            and exists (select 1 from unnest(coalesce(p.proargnames, '{}'::text[])) a where a ~* '(payment|flag|enabled)')), 0::bigint,
+  'W4-11: no public function has an argument or result column named like a payments flag');
+select ok((select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+            and exists (select 1 from unnest(coalesce(p.proargnames, '{}'::text[])) a where a ~* 'booking')) > 0, 'W4-11: (control) the same scan does see argument names');
+select is((select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+            and exists (select 1 from unnest(coalesce(p.proargtypes::oid[], '{}'::oid[])) t where t = 'boolean'::regtype::oid and p.proname not in ('pro_block_reason'))), 0::bigint,
+  'W4-11: no public function other than pro_block_reason takes a boolean argument');
+
+-- ---- F10, F16 and the SQLSTATE of the re-apply word
+select ok(exists (select 1 from pg_indexes where schemaname = 'private' and tablename = 'booking_events' and indexdef like '%(booking_id)%'), 'F10: booking_events is indexed on booking_id');
 select * from finish();
 rollback;

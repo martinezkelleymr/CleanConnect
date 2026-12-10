@@ -29,7 +29,7 @@ describe('isServiceZip', () => {
 
 describe('mapBookingError', () => {
   it('maps the stable RPC words', () => {
-    expect(mapBookingError({ message: 'open_booking_limit', code: 'P0001' })).toBe('book.error.openLimit');
+    expect(mapBookingError({ message: 'open_booking_limit', code: 'P0001' })).toBe('book.error.openLimitMax');
     expect(mapBookingError({ message: 'slot_unavailable', code: 'P0001' })).toBe('book.error.slot');
     expect(mapBookingError({ message: 'fee_applies', code: 'P0001' })).toBe('bookings.error.feeApplies');
     expect(mapBookingError({ message: 'invalid_transition', code: '55000' })).toBe('bookings.error.cannotCancel');

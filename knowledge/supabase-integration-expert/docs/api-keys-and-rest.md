@@ -9,7 +9,7 @@ Sources:
 - It works from the browser (two-tier) or behind your own API (three-tier). CleanConnect uses both, with the same key and the same rules: the browser for user-scoped reads/writes under RLS, and Netlify Functions that call the REST API **as the caller** (publishable key plus the caller's `Authorization: Bearer <access_token>`), so RLS applies there too.
 - Keys:
   - **Publishable key** `sb_publishable_...`: safe in the browser; maps to the `anon` role or, with a user JWT, `authenticated`. Protection comes from RLS, not from hiding the key.
-  - *Reference only:* Supabase also offers a **secret key** `sb_secret_...` that maps to `service_role` and **bypasses RLS**, plus legacy JWT `anon`/`service_role` keys. **CleanConnect uses none of them (decision D6): there is no `SUPABASE_SECRET_KEY`, and CI fails if one appears.** Trusted writes go through narrow `security definer` RPCs (see row-level-security.md) or run as the user under RLS.
+  - *Reference only:* Supabase also offers a **secret key** `sb_secret_...` that maps to `service_role` and **bypasses RLS**, plus legacy JWT `anon`/`service_role` keys. **CleanConnect uses none of them (decision D6): there is no Supabase secret-key variable, and CI fails if one appears.** Trusted writes go through narrow `security definer` RPCs (see row-level-security.md) or run as the user under RLS.
 - Securing the API (securing-your-api page):
   - enable RLS on all tables in exposed schemas;
   - grants are checked **before** RLS: revoke privileges you don't want exposed (e.g. `revoke all on table x from anon`);

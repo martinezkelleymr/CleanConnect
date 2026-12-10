@@ -1,10 +1,15 @@
 // Text safety for names that other people typed (public names, customer first names). Pure.
 
 // Bidi controls and isolates, zero-width and invisible format characters, line and paragraph separators.
-const INVISIBLE = /[؜᠎​-‏ -‮⁠-⁯﻿￹-￻]/g;
-// C0 and C1 control characters, DEL.
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001F\u007F-\u009F]/g;
+// Built from code points (not typed as literals) so the source never contains an invisible character.
+const INVISIBLE_RANGES: Array<[number, number]> = [
+  [0x061c, 0x061c], [0x180e, 0x180e], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffb],
+];
+const CONTROL_RANGES: Array<[number, number]> = [[0x00, 0x1f], [0x7f, 0x9f]]; // C0, DEL, C1
+const toClass = (ranges: Array<[number, number]>): RegExp =>
+  new RegExp(`[${ranges.map(([a, b]) => `${String.fromCharCode(a)}-${String.fromCharCode(b)}`).join('')}]`, 'g');
+const INVISIBLE = toClass(INVISIBLE_RANGES);
+const CONTROL = toClass(CONTROL_RANGES);
 
 /**
  * W4-5: a name shown to another user. Strips bidi and control characters (a right-to-left override could reorder the

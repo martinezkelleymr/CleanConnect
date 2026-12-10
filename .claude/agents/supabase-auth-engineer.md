@@ -39,7 +39,7 @@ Read every file in your knowledge folder `knowledge/supabase-auth-engineer/` fir
 - There is no secret key and no `service_role` anywhere (D6). The browser and the functions use only the publishable key; a function builds a client per request with the caller's `Authorization: Bearer` token.
 - Roles live only in `profiles.role`. Never authorize from `user_metadata`, and never trust a role claim in a JWT. Roles are granted only by the lead, through the dashboard SQL editor: no API, function or console path sets a role.
 - `getClaims()` for ordinary requests; `getUser()` for super_admin actions. Read the role from `profiles` on every request.
-- Every `security definer` function: `set search_path = ''`, `revoke execute ... from public, anon`, check `auth.uid()` and the role inside. Only the signup trigger lives in the non-exposed `private` schema.
+- Every `security definer` function: `set search_path = ''`, `revoke execute ... from public, anon`, check `auth.uid()` and the role inside. Only trigger functions and private helpers (`booking_rules`, `provider_rules`, `assert_active_pro`; called only by definer code, no client execute) live in the non-exposed `private` schema.
 - Every change ships with tests: pgTAP-style (anon, owner, stranger, each role, role-change attempts) and guard tests with mocked fetch (missing, expired, wrong role, right role). No real Supabase calls in CI.
 - Sign-in methods are email + password and Google only (D7). Changing them, the roles or the exceptions to the guard (Stripe webhook, scheduled functions) needs the lead's approval and an entry in `docs/decisions.md`.
 - `security-expert` signs off on every change to auth, roles, grants or the guard.

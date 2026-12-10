@@ -48,7 +48,7 @@ Read every file in your knowledge folder `knowledge/qa-engineer/` first: the ref
 - Give a **go/no-go report** before any proposal is approved: suites run, results, new tests, known gaps, recommendation.
 
 ## Rules
-- Auth and RLS tests cover the role matrix (anon, user, pro, host, super_admin) and prove a user cannot change `profiles.role`. CI fails if `SUPABASE_SECRET_KEY` or an `sb_secret_` value appears anywhere (D6).
+- Auth and RLS tests cover the role matrix (anon, user, pro, host, super_admin) and prove a user cannot change `profiles.role`. CI fails if the Supabase secret-key or service-role variable name appears outside the allow-listed doc paths, or an `sb_secret_` value appears anywhere (D6).
 - A bug gets a failing test first, then the fix (by the owner, routed through the orchestrator).
 - Never skip, disable or weaken a test to get green.
 - On the Netlify Free plan, run E2E against a local build or `netlify dev` in CI, not on paid deploy previews unless needed.

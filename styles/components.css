@@ -763,3 +763,80 @@ body:has(dialog[open]) { overflow: hidden; }
   .code-block__status:not(:empty)::before { content: "\2713\00a0" / ""; }
   .env-table td::before { content: attr(data-label) / ""; }
 }
+
+/* =====================================================================
+   Wave 4 additions: pro area (/pro/). Solid surfaces only, no blur. Console styles are NOT here: they live in src/console/.
+   ===================================================================== */
+
+/* ---------- Pro tab bar: three peer sections (Jobs, Hours, Profile). Markup: role="tablist" > button.pro-tab[role="tab"] ---------- */
+.pro-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 3px; background: var(--cc-surface-2); border: 1px solid var(--cc-control-border); border-radius: var(--cc-radius-pill); }
+.pro-tab {
+  min-height: 48px; padding: .25rem var(--cc-space-2); border: 0; border-radius: var(--cc-radius-pill);
+  background: transparent; color: var(--cc-label); font: 600 var(--cc-text-15)/1.25 var(--cc-font); text-align: center; overflow-wrap: anywhere;
+  transition: background-color var(--cc-dur-1) var(--cc-ease), transform var(--cc-dur-1) var(--cc-ease);
+}
+.pro-tab:hover { background: color-mix(in srgb, var(--cc-brand) 10%, transparent); }
+.pro-tab:active { transform: scale(.97); }
+.pro-tab[aria-selected="true"] { background: var(--cc-brand); color: var(--cc-on-brand); font-weight: 700; }   /* 6.28:1 light, 9.14:1 dark */
+.pro-panel { margin-top: var(--cc-space-4); }
+
+/* ---------- Job card states beyond next / queued / completed. Status = badge text + a start rail (never color alone) ---------- */
+.job-card--needs-answer { border-inline-start: 5px solid var(--cc-warning); }                        /* "Needs your answer": Accept / Decline */
+.job-card--progress { border-inline-start: 5px solid var(--cc-info); }                               /* "In progress": Open job */
+.job-card--past { background: var(--cc-surface-2); border: 1px dashed var(--cc-control-border); box-shadow: none; }   /* past, cancelled, expired: view only */
+.job-card--past .job-card__time, .job-card--past .job-card__title { color: var(--cc-label-secondary); }
+.job-card__actions .btn--decline { flex: 0 1 auto; }                                                 /* Decline is secondary and smaller than Accept */
+.job-group__title { margin: var(--cc-space-5) 0 var(--cc-space-2); font-size: var(--cc-text-15); font-weight: 700; color: var(--cc-label-secondary); }
+
+/* ---------- Neutral and Expired badges (a hollow circle + text, so it never reads as an error) ---------- */
+.badge--neutral, .badge--expired, .badge--cancelled { color: var(--cc-label-secondary); background: var(--cc-surface-2); }
+.badge--expired::before { content: "\25CB\00a0"; }
+
+/* ---------- Hours editor (pro). Seven days, each with its blocks, Add hours and Remove. Not the same as .avail (the grid of slots) ---------- */
+.hours { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cc-space-3); }
+.hours-day { display: grid; gap: var(--cc-space-2); padding: var(--cc-space-4); background: var(--cc-surface); border: 1px solid var(--cc-separator); border-radius: var(--cc-radius-l); box-shadow: var(--cc-shadow-1); }
+.hours-day__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--cc-space-2); }
+.hours-day__name { margin: 0; font-size: var(--cc-text-17); font-weight: 650; }
+.hours-day__none { margin: 0; color: var(--cc-label-secondary); font-size: var(--cc-text-15); }
+.hours-blocks { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cc-space-2); }
+.hours-block { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--cc-space-2); padding: var(--cc-space-1) var(--cc-space-1) var(--cc-space-1) var(--cc-space-3); background: var(--cc-surface-2); border: 1px solid var(--cc-separator); border-radius: var(--cc-radius-m); }
+.hours-block__range { font-weight: 650; font-variant-numeric: tabular-nums; }
+.hours-block .btn { min-height: var(--cc-target); }
+
+/* Add hours sheet: quick picks (toggle buttons) and From / To selects */
+.presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: var(--cc-space-2); border: 0; margin: 0; padding: 0; min-width: 0; }
+.preset { display: grid; gap: .125rem; justify-items: center; min-height: var(--cc-target); padding: var(--cc-space-2); border: 1px solid var(--cc-control-border); border-radius: var(--cc-radius-m); background: var(--cc-surface); color: var(--cc-label); font: 600 var(--cc-text-15)/1.3 var(--cc-font); text-align: center; overflow-wrap: anywhere; }
+.preset small { font-size: var(--cc-text-13); font-weight: 500; opacity: 1; color: inherit; }
+.preset[aria-pressed="true"] { background: var(--cc-brand); color: var(--cc-on-brand); border: 2px solid var(--cc-brand-strong); }
+.preset[aria-pressed="true"]::before { content: "\2713"; font-weight: 800; }                        /* check = selected */
+.field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--cc-space-3); }
+
+/* ---------- Undo toast: in the flow (never fixed), so it cannot cover focus; stays until dismissed (WCAG 2.2.1) ---------- */
+.toast { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--cc-space-2) var(--cc-space-4); padding: var(--cc-space-2) var(--cc-space-2) var(--cc-space-2) var(--cc-space-4); background: var(--cc-surface); color: var(--cc-label); border: 1px solid var(--cc-control-border); border-radius: var(--cc-radius-l); box-shadow: var(--cc-shadow-2); }
+.toast p { margin: 0; min-width: 0; font-size: var(--cc-text-15); font-weight: 600; }
+
+/* ---------- Switch (Taking jobs): a button with role="switch" + aria-checked, label text beside it, state text always visible ---------- */
+.switch { display: inline-flex; align-items: center; gap: var(--cc-space-3); min-height: var(--cc-target); padding: 0; border: 0; background: transparent; color: var(--cc-label); font: 600 var(--cc-text-15)/1.3 var(--cc-font); text-align: start; }
+.switch__track { position: relative; flex: none; width: 3rem; height: 1.75rem; border: 2px solid var(--cc-control-border); border-radius: var(--cc-radius-pill); background: var(--cc-surface); transition: background-color var(--cc-dur-1) var(--cc-ease); }
+.switch__track::after { content: ""; position: absolute; top: 50%; inset-inline-start: 3px; width: 1.125rem; height: 1.125rem; margin-top: -.5625rem; border-radius: 50%; background: var(--cc-control-border); transition: transform var(--cc-dur-1) var(--cc-ease); }
+.switch[aria-checked="true"] .switch__track { background: var(--cc-brand); border-color: var(--cc-brand-strong); }
+.switch[aria-checked="true"] .switch__track::after { background: var(--cc-on-brand); transform: translateX(1.25rem); }
+[dir="rtl"] .switch[aria-checked="true"] .switch__track::after { transform: translateX(-1.25rem); }
+
+@media (prefers-contrast: more) {
+  .pro-tabs, .hours-day, .hours-block, .preset, .toast, .switch__track { border-width: 2px; border-color: var(--cc-label); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pro-tab, .pro-tab:active, .switch__track, .switch__track::after { transition: none; transform: none; }
+  .switch[aria-checked="true"] .switch__track::after { transform: translateX(1.25rem); }
+}
+@media (forced-colors: active) {
+  .pro-tab[aria-selected="true"], .preset[aria-pressed="true"], .switch[aria-checked="true"] .switch__track { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .switch[aria-checked="true"] .switch__track::after { background: HighlightText; }
+  .switch__track::after { background: CanvasText; }
+  .job-card--needs-answer, .job-card--progress { border-inline-start-width: 8px; }
+}
+@supports (content: "x" / "") {
+  .badge--expired::before { content: "\25CB\00a0" / ""; }
+  .preset[aria-pressed="true"]::before { content: "\2713" / ""; }
+}

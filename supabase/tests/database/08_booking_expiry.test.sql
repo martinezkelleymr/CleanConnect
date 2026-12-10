@@ -4,7 +4,7 @@
 -- (not yet started) jobs (Marco's change, lead still to confirm). The payments-ON cap of 3 and the 30-minute release
 -- are also proved by 04_booking_limits.test.sql, which turns the flag on.
 begin;
-select plan(66);
+select plan(61);
 
 insert into auth.users (id, email) values
   ('11111111-1111-1111-1111-111111111111', 'a@example.test'),

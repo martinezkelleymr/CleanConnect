@@ -17,7 +17,7 @@ description: "Plan and write CleanConnect tests: Vitest unit tests, pgTAP RLS te
 | Performance | Lighthouse CI | LCP < 2.5 s, CLS < 0.1, INP < 200 ms (mobile) |
 | Secrets | gitleaks + grep on the repo and `dist/` | No value shapes: `sb_secret_`, `sbp_` (Supabase Management API token), `sk-ant-`, `github_pat_`, `ghp_`, `sk_live_`, `sk_test_`, `rk_live_`, `whsec_`, PEM blocks, JWT-like strings |
 
-- **Decision D6 scans:** value shapes (above) fail everywhere in the repo and `dist/`. The bare name `SUPABASE_SECRET_KEY` fails only **outside** an allow-list of paths where it appears as a prohibition: `docs/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, and comments in `.env.example`. Test the scan itself: a planted name in `netlify/**` fails, the same name in `docs/**` passes. RLS tests seed as the database owner, never as `service_role`.
+- **Decision D6 scans:** value shapes (above) fail everywhere in the repo and `dist/`. The bare env-var names of the Supabase secret key and the service-role key (the scan's `NAME_RE`) fail only **outside** an allow-list of paths where it appears as a prohibition: `docs/**`, `.claude/**`, `knowledge/**`, `CLAUDE.md`, and comments in `.env.example`. Test the scan itself: a planted name in `netlify/**` fails, the same name in `docs/**` passes. RLS tests seed as the database owner, never as `service_role`.
 - Tests run in GitHub Actions on every push. The Agent Console shows the latest CI status of `main`.
 - Netlify Free plan: run E2E against `netlify dev` or a local build in CI, not on paid deploy previews, unless needed.
 - **Go/no-go report:** a list of the suites run, pass/fail, the new tests added, known gaps, and a release recommendation.

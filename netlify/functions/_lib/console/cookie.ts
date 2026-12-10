@@ -165,17 +165,16 @@ export async function isRevoked(store: BlobStore, sid: string): Promise<boolean>
 export const csrfToken = (secret: string, sid: string) => sign(`csrf.${sid}`, secret);
 
 /**
- * State-changing console requests: Origin must equal the site (reject if missing), Sec-Fetch-Site must be
- * same-origin when present, and X-Console-CSRF must equal the token for this sid. `sid` null (login) skips the token.
+ * Console request check. CL-5 (Argus): with a session (`sid` set) EVERY method needs X-Console-CSRF, GET included
+ * (checkConsoleCsrf). Only the login (`sid` null, no token yet) skips the token; it must be a POST with Origin equal
+ * to the site and Sec-Fetch-Site same-origin when present.
  */
 export function checkCsrf(req: Request, siteOrigin: string, secret: string, sid: string | null): boolean {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
+  if (sid !== null) return checkConsoleCsrf(req, siteOrigin, secret, sid);
+  if (req.method !== 'POST') return false;
   const origin = req.headers.get('origin');
   if (!origin || !siteOrigin || !sameString(origin, siteOrigin)) return false;
-  if ((req.headers.get('sec-fetch-site') ?? 'same-origin') !== 'same-origin') return false;
-  if (sid === null) return true;
-  const header = req.headers.get('x-console-csrf');
-  return header !== null && sameString(header, csrfToken(secret, sid));
+  return (req.headers.get('sec-fetch-site') ?? 'same-origin') === 'same-origin';
 }
 
 /**

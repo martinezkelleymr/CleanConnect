@@ -13,7 +13,7 @@ For each feature, list the assets (personal data, addresses and access notes, pa
 - **Repudiation:** audit log entries for logins, approvals, payouts and admin actions.
 - **Information disclosure:** RLS; signed URLs; no secrets in the bundle (CI scan); safe error messages.
 - **Denial of service / cost:** rate limits; `max_tokens` caps; Netlify credit budget; the $50 monthly Anthropic spend limit (budget errors are never retried).
-- **Elevation of privilege:** the role comes from `profiles.role` (a single value, granted by SQL only, read fresh under RLS), never from `user_metadata`; the console deny list; no `SUPABASE_SECRET_KEY` or `service_role` exists (D6), so a leaked key cannot bypass RLS.
+- **Elevation of privilege:** the role comes from `profiles.role` (a single value, granted by SQL only, read fresh under RLS), never from `user_metadata`; the console deny list; no Supabase secret key or `service_role` key exists (D6), so a leaked key cannot bypass RLS.
 
 ## Always check
 - CSP and security headers are present. No `innerHTML` with untrusted data.

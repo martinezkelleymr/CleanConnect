@@ -63,22 +63,22 @@ describe('console cookie', () => {
 
   it('accepts a fresh cookie and re-signs it with a new last (exp never moves)', async () => {
     const { setCookie, session } = issueSession(SECRET, token, T0);
-    const r = await readSession(cookieOf(setCookie), SECRET, token, { now: T0 + 10 * 60_000 });
+    const r = await readSession(cookieOf(setCookie), SECRET, token, { now: T0 + 10 * 60_000, revoked: createMemoryStore() });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    const again = await readSession(cookieOf(r.setCookie), SECRET, token, { now: T0 + 35 * 60_000 }); // idle measured from the re-sign
+    const again = await readSession(cookieOf(r.setCookie), SECRET, token, { now: T0 + 35 * 60_000, revoked: createMemoryStore() }); // idle measured from the re-sign
     expect(again.ok).toBe(true);
     if (again.ok) { expect(again.session.exp).toBe(session.exp); expect(again.session.last).toBe(T0 + 35 * 60_000); }
   });
 
   it('idle over 30 min or past 8 h → refused', async () => {
     const { setCookie } = issueSession(SECRET, token, T0);
-    expect(await readSession(cookieOf(setCookie), SECRET, token, { now: T0 + IDLE_MS + 1 })).toEqual({ ok: false, reason: 'idle' });
+    expect(await readSession(cookieOf(setCookie), SECRET, token, { now: T0 + IDLE_MS + 1, revoked: createMemoryStore() })).toEqual({ ok: false, reason: 'idle' });
     let c = cookieOf(setCookie);
     let t = T0;
     for (let i = 0; i < 17; i++) { // keep it busy every 29 minutes: still dies at 8 h
       t += 29 * 60_000;
-      const r = await readSession(c, SECRET, token, { now: t });
+      const r = await readSession(c, SECRET, token, { now: t, revoked: createMemoryStore() });
       if (!r.ok) { expect(r.reason).toBe('expired'); expect(t - T0).toBeGreaterThan(ABSOLUTE_MS); return; }
       c = cookieOf(r.setCookie);
     }
@@ -88,21 +88,21 @@ describe('console cookie', () => {
   it('a cookie for another user, another session or an aal1 token is refused and its sid is to be revoked', async () => {
     const { setCookie, session } = issueSession(SECRET, token, T0);
     const c = cookieOf(setCookie);
-    expect(await readSession(c, SECRET, { ...token, sub: '99999999-2222-4333-8444-555555555555' }, { now: T0 }))
+    expect(await readSession(c, SECRET, { ...token, sub: '99999999-2222-4333-8444-555555555555' }, { now: T0, revoked: createMemoryStore() }))
       .toEqual({ ok: false, reason: 'user_mismatch', revoke: session.sid });
-    expect(await readSession(c, SECRET, { ...token, session_id: '99999999-bbbb-4ccc-8ddd-eeeeeeeeeeee' }, { now: T0 }))
+    expect(await readSession(c, SECRET, { ...token, session_id: '99999999-bbbb-4ccc-8ddd-eeeeeeeeeeee' }, { now: T0, revoked: createMemoryStore() }))
       .toEqual({ ok: false, reason: 'session_mismatch', revoke: session.sid });
-    expect(await readSession(c, SECRET, { ...token, aal: 'aal1' }, { now: T0 })).toEqual({ ok: false, reason: 'aal_too_low', revoke: session.sid });
+    expect(await readSession(c, SECRET, { ...token, aal: 'aal1' }, { now: T0, revoked: createMemoryStore() })).toEqual({ ok: false, reason: 'aal_too_low', revoke: session.sid });
   });
 
   it('a tampered, foreign-key or garbage cookie is refused; a revoked sid is refused', async () => {
     const { setCookie, session } = issueSession(SECRET, token, T0);
     const [body, sig] = cookieOf(setCookie).split('=')[1]!.split('.');
     const forged = Buffer.from(JSON.stringify({ ...session, sub: SUB, exp: T0 + 10 * ABSOLUTE_MS })).toString('base64url');
-    expect((await readSession(`${COOKIE_NAME}=${forged}.${sig}`, SECRET, token, { now: T0 })).ok).toBe(false);
-    expect(await readSession(cookieOf(setCookie), 'z'.repeat(48), token, { now: T0 })).toEqual({ ok: false, reason: 'bad_signature' });
-    expect(await readSession(`${COOKIE_NAME}=${body}`, SECRET, token, { now: T0 })).toEqual({ ok: false, reason: 'missing' });
-    expect(await readSession(null, SECRET, token, { now: T0 })).toEqual({ ok: false, reason: 'missing' });
+    expect((await readSession(`${COOKIE_NAME}=${forged}.${sig}`, SECRET, token, { now: T0, revoked: createMemoryStore() })).ok).toBe(false);
+    expect(await readSession(cookieOf(setCookie), 'z'.repeat(48), token, { now: T0, revoked: createMemoryStore() })).toEqual({ ok: false, reason: 'bad_signature' });
+    expect(await readSession(`${COOKIE_NAME}=${body}`, SECRET, token, { now: T0, revoked: createMemoryStore() })).toEqual({ ok: false, reason: 'missing' });
+    expect(await readSession(null, SECRET, token, { now: T0, revoked: createMemoryStore() })).toEqual({ ok: false, reason: 'missing' });
     const store = createMemoryStore();
     await revokeSid(store, session.sid, T0);
     expect(await readSession(cookieOf(setCookie), SECRET, token, { now: T0, revoked: store })).toEqual({ ok: false, reason: 'revoked' });
@@ -137,9 +137,23 @@ describe('CSRF (rows C2, C3, C4)', () => {
     expect(checkCsrf(req({ ...good, 'x-console-csrf': 'nope' }), SITE, SECRET, sid)).toBe(false);
     expect(checkCsrf(req({ ...good, 'x-console-csrf': csrfToken(SECRET, 'b'.repeat(32)) }), SITE, SECRET, sid)).toBe(false);
   });
-  it('GET is not a state change and passes; login (no sid yet) still needs Origin', () => {
-    expect(checkCsrf(req({}, 'GET'), SITE, SECRET, sid)).toBe(true);
+  it('CL-5: GET needs the token too; only login (no sid yet) skips it, and login must be a POST with Origin', () => {
+    expect(checkCsrf(req({}, 'GET'), SITE, SECRET, sid)).toBe(false);
+    expect(checkCsrf(req({ 'sec-fetch-site': 'same-origin' }, 'GET'), SITE, SECRET, sid)).toBe(false);
+    expect(checkCsrf(req({ 'x-console-csrf': csrfToken(SECRET, sid) }, 'GET'), SITE, SECRET, sid)).toBe(true);
+    expect(checkCsrf(req({ 'x-console-csrf': csrfToken(SECRET, sid), 'sec-fetch-site': 'cross-site' }, 'GET'), SITE, SECRET, sid)).toBe(false);
     expect(checkCsrf(req({ origin: SITE }), SITE, SECRET, null)).toBe(true);
+    expect(checkCsrf(req({ origin: SITE }, 'GET'), SITE, SECRET, null)).toBe(false);
     expect(checkCsrf(req({}), SITE, SECRET, null)).toBe(false);
+  });
+  it('CL-17: a hash asking scrypt for 256 MiB or more is refused without running scrypt', async () => {
+    const salt = Buffer.alloc(16, 1).toString('base64');
+    const key = Buffer.alloc(32, 2).toString('base64');
+    expect(await verifyPassword('pw', ['scrypt', 2 ** 18, 8, 1, salt, key].join('$'))).toBe(false); // 128*N*r = 256 MiB
+    expect(await verifyPassword('pw', ['scrypt', 2 ** 20, 16, 1, salt, key].join('$'))).toBe(false);
+  });
+  it('CL-10: readSession refuses to run without the revoked store', async () => {
+    const { setCookie } = issueSession(SECRET, token, T0);
+    await expect(readSession(cookieOf(setCookie), SECRET, token, { now: T0 } as never)).rejects.toThrow(/revoked store/);
   });
 });

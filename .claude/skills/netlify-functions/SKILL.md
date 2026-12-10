@@ -10,7 +10,7 @@ description: "Write and configure Netlify Functions for CleanConnect: synchronou
 |---|---|---|
 | Synchronous | 60 s, not configurable | `export const config = { path: "/api/x", method: "POST" }` |
 | Streaming | 60 s, 20 MB response | Return `new Response(readableStream)` |
-| Background | 15 min; the caller gets `202` at once | `config.background = true` (available on the Free plan) |
+| Background | 15 min; the caller gets `202` at once | file name ends in `-background` **and** `export const config = { background: true }` (we set both; available on the Free plan) |
 | Scheduled | cron | `config.schedule = "@daily"` (or a cron string) |
 
 ## Conventions
