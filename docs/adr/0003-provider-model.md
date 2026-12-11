@@ -697,7 +697,7 @@ The migration runs in one transaction, so a failure part-way leaves nothing behi
 
 **Soft rollback first (no data loss, no deploy):** stop new assignments with `revoke execute on function public.assign_pro(uuid, uuid), public.list_available_pros(uuid, text, timestamptz) from authenticated;` and the lead stops assigning. Pros can still finish or release the work they hold. Re-grant to undo.
 
-**Full down** (a new migration, only if the feature is abandoned; export `pro_applications`, `pro_availability` and `pro_services` first, because the Free plan has no downloadable backups). Verified on 2026-12-10: after applying it, `pg_dump --schema-only` of the database is identical to one built from migrations `100000` to `100300` only (grants and function bodies included), and the up migration applies cleanly again afterwards.
+**Full down** (a new migration, only if the feature is abandoned; export `pro_applications`, `pro_availability` and `pro_services` first, because the Free plan has no downloadable backups). Verified on 2026-12-11 (the W4 objects included: rate counters and prune with its guarded `pg_cron` unschedule, the name-change audit, `booking_events.db_user` and its index, `unassign_pro`): after applying it to a database with all six migrations, `pg_dump --schema-only` of the database is identical to one built from migrations `100000` to `100300` only (grants and function bodies included), and the up migration applies cleanly again afterwards.
 
 ```sql
 begin;
@@ -715,7 +715,6 @@ drop function public.release_job(uuid);
 drop function public.complete_job(uuid);
 drop function public.get_job_access(uuid);
 drop function public.my_jobs();
-drop function public.unassign_pro(uuid);
 drop function public.unassign_pro(uuid);
 drop function public.assign_pro(uuid, uuid);
 drop function public.list_available_pros(uuid, text, timestamptz);
