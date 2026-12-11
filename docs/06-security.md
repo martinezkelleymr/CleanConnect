@@ -67,7 +67,7 @@ There is **no API, RPC, function or console action that changes a role.** The sa
 **How it is revoked** (in this order, about 2 minutes in total):
 1. SQL editor: `update public.profiles set role = 'user' where id = '<uuid>';` Every function reads the role fresh on each request, so console access stops on the **next request**.
 2. SQL editor: `delete from auth.sessions where user_id = '<uuid>';` This signs the user out everywhere. `getUser()` now fails for their tokens, and their refresh tokens stop working.
-3. If the person may know the console password: change `CONSOLE_PASSWORD_HASH` and `CONSOLE_SESSION_SECRET` (Production context), then redeploy. This voids every console cookie.
+3. If the person may know the console password: change `CONSOLE_PASSWORD_HASH` and `CONSOLE_COOKIE_SECRET` (Production context), then redeploy. This voids every console cookie.
 4. Note it in the audit log.
 
 **Rule:** roles change only in the SQL editor; every change is in `private.role_changes`; at most 2 `super_admin` accounts.
@@ -276,7 +276,7 @@ supabase-js keeps the session (access **and refresh** token) in `localStorage`. 
   - name `__Host-cc_console`, flags `Secure; HttpOnly; SameSite=Strict; Path=/`, no `Domain` (the `__Host-` prefix requires `Path=/`);
   - `Origin` must equal the site URL on every POST (reject if missing);
   - `Sec-Fetch-Site` must be `same-origin` when present;
-  - header `X-Console-CSRF` = HMAC(`CONSOLE_SESSION_SECRET`, `"csrf." + sid`), returned at console login and kept in page memory only.
+  - header `X-Console-CSRF` = HMAC(`CONSOLE_COOKIE_SECRET`, `"csrf." + sid`), returned at console login and kept in page memory only.
 - Because every console request **also** needs the Bearer token (D8), a forged cross-site request fails even before these checks.
 
 ### 11.2 The guard, in this order, on every request
@@ -323,7 +323,7 @@ Nell must confirm whether a deployed scheduled function can also be called by UR
 - **D8 and D10.3, the extra factors:** console routes need a `super_admin` Supabase session (`getUser()`) at **`aal2`** (TOTP verified in this session, D10.3) **and** the console password cookie. Details and my position are in section 16.
 - **Console session:** `__Host-cc_console`, **30 minutes idle, 8 hours absolute**, checked on the server from the signed payload `{ sid, sub, session_id, aal, iat, last, exp }`. The cookie is re-signed with a new `last` on each request. Logout adds `sid` to a revoked list in Blobs.
 - **Console password:** scrypt (`N=2^17, r=8, p=1`), compared in constant time. It must be **different** from the lead's Supabase or Google password: at least 20 random characters from a password manager.
-- **Secrets in the Production context only:** `CONSOLE_PASSWORD_HASH`, `CONSOLE_SESSION_SECRET`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `JOB_SIGNING_SECRET`, `JOB_DB_SECRET`. Functions scope only. Deploy previews do not get them, so the console returns 503 on previews.
+- **Secrets in the Production context only:** `CONSOLE_PASSWORD_HASH`, `CONSOLE_COOKIE_SECRET`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `JOB_SIGNING_SECRET`, `JOB_DB_SECRET`. Functions scope only. Deploy previews do not get them, so the console returns 503 on previews.
 - **Kill switch, three layers** (fastest first):
   1. **Provider revoke** (seconds, no deploy): revoke the GitHub PAT; disable the Anthropic key.
   2. **Blobs flag** (seconds, no deploy): `console-flags` → `enabled = false`, set by the lead with the Netlify CLI. Every console function checks it first.
@@ -808,7 +808,7 @@ Owner: Argus. Status: **design requirements**. Nothing in this section is built 
 | C1 | Every state change is a `POST`: login, logout, agent-job, approve, reject. A `GET` changes nothing except re-signing the console cookie's `last`. Other methods on a POST route → `405` | Linus | Vitest: `GET /api/console/approve/:id` → 405 and the GitHub mock gets no call |
 | C2 | `Origin` must equal the configured production URL exactly (Netlify's `URL` value, not the request's `Host`). A missing `Origin` on a POST is refused (`403 csrf_failed`) | Linus | Vitest: missing, `null`, `https://evil.example`, the deploy-preview URL and `http://` forms → 403 |
 | C3 | `Sec-Fetch-Site`, when present, must be `same-origin`. `same-site`, `cross-site` and `none` are refused | Linus | Vitest: each value |
-| C4 | `X-Console-CSRF` = HMAC(`CONSOLE_SESSION_SECRET`, `"csrf." + sid`), compared in constant time. It is kept in page memory only. If any `GET` returns it, that `GET` passes the full gate | Linus | Vitest: missing, wrong, from another `sid` → 403; Playwright: the token is not in `localStorage`, `sessionStorage` or a cookie |
+| C4 | `X-Console-CSRF` = HMAC(`CONSOLE_COOKIE_SECRET`, `"csrf." + sid`), compared in constant time. It is kept in page memory only. If any `GET` returns it, that `GET` passes the full gate | Linus | Vitest: missing, wrong, from another `sid` → 403; Playwright: the token is not in `localStorage`, `sessionStorage` or a cookie |
 | C5 | POST bodies must be `Content-Type: application/json` (so a plain HTML form cannot post). No route sends `Access-Control-Allow-Origin` or other CORS headers; `OPTIONS` gets no CORS headers | Linus, Nell | Vitest: `text/plain` and form bodies → 415; response headers contain no `access-control-*` |
 | C6 | **Approve is bound to what the human saw.** The request carries the proposal id **and** its content hash (P8). The server compares it with the stored hash before any GitHub call; a mismatch is `409 proposal_changed` | Linus | Vitest: approve with an old hash → 409, no GitHub call |
 | C7 | **Approve is idempotent.** The proposal moves `pending` → `committing` → `committed` with conditional writes (`onlyIfMatch` on the ETag). Only the request that wins `committing` talks to GitHub. A second Approve while `committing` or after `committed` returns `409 already_committed` with the same commit SHA and never commits again. If GitHub succeeded but the final write failed, a retry finds the commit by its `proposal <id>` trailer on `main` before doing anything | Linus | Vitest: two parallel approves → exactly one `PATCH .../refs/heads/main`; a simulated failure after the ref update → the retry makes no second commit |
@@ -1149,17 +1149,17 @@ Before the lead applies the two migrations to the live project:
 
 ---
 
-## 22. Final review before the push to `main` (`a7b8cdd..be131fe`, 2026-12-10)
+## 22. Final review before the push to `main` (`a7b8cdd..b34dfa2`, 2026-12-10/11)
 
 **Scope.** What I had not signed off yet: (1) Linus's console functions and page (`console.ts`, `agent-chat.ts`, `agent-job-background.ts`, `_lib/console/{runtime,deploys,jobs,agent-loop}.ts`, `console/index.html`, `src/console/**`, the console CSP plugin and `cssCodeSplit` in `vite.config.ts`, the `data` field of `HttpError`); (2) Rowan's late migration changes (the `assign_pro` sub-block, `unassign_pro`, the invoker switch of `check_pro_zips` and `check_pro_availability`, `private.rate_counters`, `private.prune_counters` and the pg_cron block); (3) Piper's marketplace pages and the shell's Agents link; (4) the deleted probe functions. Plus two questions from Lloyd (22.5).
 
-**What I ran.** HEAD moved from `80470ee` to `be131fe` during the review (Piper's choose-a-pro sheet, the synced path-policy twin, the `llm-safety` skill text), so I ran the gates twice. Both times:
+**What I ran.** HEAD moved from `80470ee` through `be131fe` to `b34dfa2` during the review (Piper's choose-a-pro sheet, the synced path-policy twin and a strict PP10 test, Ada's skill and docs sync, Rowan's unassign-versus-cap tests), so I ran the gates three times. Every time:
 - `npm run build`: passes (stamp, headers, module graph, agents bundle, secret scan of `dist/` and `netlify/functions/_generated/`).
 - `node tests/secret-scan.mjs`: clean (`.`, `dist`).
 - `npx tsc --noEmit`: clean.
 - `npx vitest run`: 38 files, **893 tests pass**.
-- `supabase/tests/run-local.sh` (throwaway Postgres 16): 6 migrations apply; 9 files, **639 assertions pass**. pg_cron is not in the local image, so its block took the "notice" branch (22.3).
-- `knowledge/run-all.sh`: see the hand-off report.
+- `supabase/tests/run-local.sh` (throwaway Postgres 16): 6 migrations apply; 9 files pass, **643 assertions** at `b34dfa2` (639 before Rowan's four unassign-versus-cap tests). pg_cron is not in the local image, so its block took the "notice" branch (22.3).
+- `knowledge/run-all.sh`: all 12 agent folders pass. One earlier run reported `qa-engineer` failed while other experts were building and committing at the same moment; the rerun on a quiet tree passed. Tessa should watch for a flaky example.
 - `netlify/functions/` holds exactly `agent-chat.ts`, `console.ts`, `agent-job-background.ts`, `_lib/` and the git-ignored `_generated/`. `zz-probe.mts` and `zz-flat.mts` are gone, and `function-inventory` passes (20.4 #8 is met).
 
 Not run: Playwright (`tests/e2e/console.spec.ts` and the marketplace specs). Tessa owns that run.
@@ -1282,14 +1282,22 @@ One gap: the draft holds the legal name and phone and is not cleared on sign-out
 | # | Severity | Issue | Location | Fix | Owner |
 |---|---|---|---|---|---|
 | Z1 | **Medium** | **The background job ignores the Blobs kill switch** (K2, K3, P10 not met). `agent-job-background` reads `CONSOLE_ENABLED` once at start and never reads `console-flags/enabled`. `runJob` checks nothing before each Claude call. In an incident, turning the Blobs flag off (the fast switch) leaves running jobs going for up to 13 minutes and 12 Claude calls (at most 2 jobs). An env change needs a redeploy and does not stop a running invocation either. No commit is possible, because Approve passes `assertEnabled`; the exposure is spend, reads through the PAT and a saved proposal | `agent-job-background.ts`, `_lib/console/agent-loop.ts` | Inject an `isEnabled()` dependency (the same rule as `assertEnabled`: env exactly `"true"`, and the Blobs flag read with strong consistency, failing closed on an error). Call it after the claim and before every Claude call; when it is off, stop with a checkpoint and `status: "error"`, code `disabled`, and audit it. Vitest: flag off before step 2 → no second call to the Claude mock; a Blobs read error → stop | Linus; test Tessa |
-| Z2 | Low | **docs/03 §4 is wrong about CSRF.** The router row says "CSRF on POST", and the actions table shows "—" for `session`, `agents`, `job` and `proposal`. The code correctly requires `X-Console-CSRF` on every action after login (CL-5, W2-2c). Someone "fixing" the code to match the doc would reopen W2-2. Smaller items: the `agents` response also has `knowledge_files` (a count; accepted, but A4 said four keys); `405 method_not_allowed` is missing from the general table; `413 payload_too_large` applies to every JSON body, not only the webhook; a non-JSON body is `400 invalid_input` (C5 said 415) | `docs/03-architecture.md` §4 | Fix the router row and the four action rows ("X-Console-CSRF"). Add the `agents` field, the 405 row and the wider 413. Note that C5 uses 400 | Lloyd, Linus |
+| Z2 | Low | **docs/03 §4 is wrong about CSRF.** The router row says "CSRF on POST", and the actions table shows "—" for `session`, `agents`, `job` and `proposal`. The code correctly requires `X-Console-CSRF` on every action after login (CL-5, W2-2c). Someone "fixing" the code to match the doc would reopen W2-2. Smaller items: the `agents` response also has `knowledge_files` (a count; accepted, but A4 said four keys); `405 method_not_allowed` is missing from the general table; `413 payload_too_large` applies to every JSON body, not only the webhook; a non-JSON body is `400 invalid_input` (C5 said 415) | `docs/03-architecture.md` §4 | Fix the router row and the four action rows ("X-Console-CSRF"), and the env-var table at line 434 (`CONSOLE_COOKIE_SECRET`). Add the `agents` field, the 405 row and the wider 413. Note that C5 uses 400 | Lloyd, Linus |
 | Z3 | Low | **The pro application draft survives sign-out.** `cc.applyDraft` (legal name, phone) stays in `sessionStorage`. On a shared device, the next person in the same tab sees it prefilled | `src/auth/flows.ts` `ACCOUNT_STATE_KEYS` (denied path), `src/pages/pro-apply.ts` | Add `cc.applyDraft` to the keys cleared on sign-out, through Git. Unit test | Vera (Piper informs) |
 | Z4 | Low | **The pg_cron block can fail silently.** `exception when others` turns any error into a notice, so on live the prune job may simply not exist | migration `…100400` | Post-apply check for the lead: `select jobname, schedule from cron.job where jobname = 'cleanconnect-prune-counters'` returns one row. If not, enable pg_cron in the Dashboard and run the `cron.schedule` line by hand | Lead (Rowan writes the line in the runbook) |
 | Z5 | Low | **K2 has no test:** a Blobs error while reading the kill switch is not tested (the code fails closed) | `tests/unit/console-functions.test.ts` | Add it, plus the Z1 tests | Tessa |
 | Z6 | Low | **A corrupt record uses up an approval.** Approve takes the daily approval before `approveProposal` re-hashes the record and checks the diff. A corrupt record (`proposal_changed`, `diff_incomplete`) therefore costs one of the 5 approvals. Nothing can create such a record today | `console.ts` `approve` | Optional: run the record checks before `take`. Accepted as is | Linus |
+| Z8 | Low (accepted) | **The deployed agents bundle can go stale.** `netlify.toml` `ignore` skips a build when only `knowledge/**` or `.claude/**` changed, but `_generated/agents.json` is built from `.claude/agents/*.md`, `.claude/skills/*/SKILL.md` and the knowledge allow-list. A prompt, skill or knowledge fix then reaches the console only with the next unrelated build. This is not a security boundary: the path policy, the gate and the tool list are server code and always deploy. The real risk is removal: a secret or unsafe text taken out of `knowledge/` stays in the deployed function until a build | `netlify.toml` `ignore`, `scripts/build-agents-json.mjs` | **Keep the skip** (deploy budget, D3). Add two things instead: (1) a runbook line: after any security-relevant change to `.claude/**` or `knowledge/**`, and always after removing a secret or unsafe text there (rotate the secret first), the lead triggers one build (build hook or "Deploy site"); (2) the console `session` or `agents` response shows the bundle's `content_hash` and build time, so staleness is visible. Do not narrow the exclusion to `.claude/agents/**` only: the skills are bundled too | Nell (runbook, `netlify.toml` comment); Linus ((2), optional) |
 | Z7 | Low | **CL-15 and CL-16 cannot be traced.** No code, test or doc names them | — | The orchestrator gives me the two texts from my earlier hand-off, or Linus names the tests. I then update 22.1 | Orchestrator, Linus |
 
 No Critical or High finding.
+
+**Other items closed in this review:**
+- **Ada's two skill edits: SIGN-OFF.**
+  - `llm-safety`: the allow-list and the CL-2 and CL-3 denies match `paths.ts` exactly (PP10 now asserts equality). It drops the note about the old secret name.
+  - `netlify-platform`: the `ignore` line matches `netlify.toml`, and the staleness note is accurate (Z8 adds that the skills are bundled too).
+  - Wording only; no tool, prompt or approval-flow change.
+- **The old cookie-secret name:** all four places in this file now say `CONSOLE_COOKIE_SECRET`, the name the code reads. `docs/03-architecture.md` line 434 still says `CONSOLE_SESSION_SECRET`: Lloyd fixes it with Z2.
 
 ### 22.7 Risks that remain accepted (status at the push)
 
@@ -1323,7 +1331,7 @@ Conditions:
 1. **Z1 blocks enabling agent jobs**, not the push. Until Linus's fix and tests land, production must not have both `ANTHROPIC_API_KEY` and `JOB_SIGNING_SECRET` set with `CONSOLE_ENABLED=true`. If they are already set, unset `JOB_SIGNING_SECRET`: `agent-job` then answers `503 jobs_not_configured`, while chat, login, Approve and Reject keep their full gate.
 2. The 22.7 lead items are done before `CONSOLE_ENABLED=true` in production.
 3. Z2 to Z7: fix, or a dated owner, before public launch. Z3 before the pro application leaves visitor protection.
-4. The uncommitted working-tree changes I saw at `be131fe` were reviewed as docs: `.claude/skills/netlify-platform/SKILL.md`, docs 03, 04, 05 and 07, ADR 0003, `pro-flows.md`, the Netlify knowledge note, and `playwright.config.ts`, which only turns off server reuse. Anything else committed after `be131fe` is outside this sign-off.
+4. This sign-off covers `a7b8cdd..b34dfa2` plus this section. The docs, skill and test changes that landed in `8a41c5f` and `b34dfa2` were reviewed: wording, the strict PP10 test, Rowan's four pgTAP tests, and `playwright.config.ts` (no server reuse). Anything committed after `b34dfa2` is outside this sign-off and needs a look before the push.
 
 ---
 

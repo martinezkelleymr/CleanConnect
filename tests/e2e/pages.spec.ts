@@ -41,21 +41,28 @@ test.describe('language toggle', () => {
   test('home: EN to ES and back, persists in localStorage and updates <html lang>', async ({ page }) => {
     await open(page, '/', 'en');
     const h1en = await page.getByRole('heading', { level: 1 }).innerText();
-    await page.getByRole('button', { name: /^ES$|español/i }).first().click();
+    // The language toggle lives in the header (desktop) or inside the Menu panel (phones; the shell collapses the nav).
+    const setLang = async (l: 'en' | 'es') => {
+      const toggle = page.locator('.nav-toggle');
+      if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+      await page.locator(`[data-lang-toggle] [lang="${l}"]`).locator('visible=true').first().click();
+    };
+    await setLang('es');
     await expect(page.locator('html')).toHaveAttribute('lang', 'es');
     await expect(page.getByRole('heading', { level: 1 })).not.toHaveText(h1en);
     expect(await page.evaluate(() => localStorage.getItem('cc.locale'))).toBe('es');
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('lang', 'es');
-    await page.getByRole('button', { name: /^EN$|english/i }).first().click();
+    await setLang('en');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(h1en);
   });
 
   test('home has Log in and Sign up links to the auth pages', async ({ page }) => {
     await open(page, '/', 'en');
-    await expect(page.locator('a[href="/auth/login/"], a[href="/auth/login"]').first()).toBeVisible();
-    await expect(page.locator('a[href="/auth/signup/"], a[href="/auth/signup"]').first()).toBeVisible();
+    // On phones the header link sits in the collapsed menu; the hero links in <main> are what a visitor sees first.
+    await expect(page.locator('main a[href="/auth/login/"], main a[href="/auth/login"]').first()).toBeVisible();
+    await expect(page.locator('main a[href="/auth/signup/"], main a[href="/auth/signup"]').first()).toBeVisible();
   });
 
   test('ES login page uses Spanish copy', async ({ page }) => {
