@@ -809,7 +809,7 @@ Owner: Argus. Status: **design requirements**. Nothing in this section is built 
 | C2 | `Origin` must equal the configured production URL exactly (Netlify's `URL` value, not the request's `Host`). A missing `Origin` on a POST is refused (`403 csrf_failed`) | Linus | Vitest: missing, `null`, `https://evil.example`, the deploy-preview URL and `http://` forms → 403 |
 | C3 | `Sec-Fetch-Site`, when present, must be `same-origin`. `same-site`, `cross-site` and `none` are refused | Linus | Vitest: each value |
 | C4 | `X-Console-CSRF` = HMAC(`CONSOLE_COOKIE_SECRET`, `"csrf." + sid`), compared in constant time. It is kept in page memory only. If any `GET` returns it, that `GET` passes the full gate | Linus | Vitest: missing, wrong, from another `sid` → 403; Playwright: the token is not in `localStorage`, `sessionStorage` or a cookie |
-| C5 | POST bodies must be `Content-Type: application/json` (so a plain HTML form cannot post). No route sends `Access-Control-Allow-Origin` or other CORS headers; `OPTIONS` gets no CORS headers | Linus, Nell | Vitest: `text/plain` and form bodies → 415; response headers contain no `access-control-*` |
+| C5 | POST bodies must be `Content-Type: application/json` (so a plain HTML form cannot post). No route sends `Access-Control-Allow-Origin` or other CORS headers; `OPTIONS` gets no CORS headers | Linus, Nell | Vitest: `text/plain` and form bodies → `400 invalid_input` (accepted in §22 instead of 415: same protection, one code for every bad body); response headers contain no `access-control-*` |
 | C6 | **Approve is bound to what the human saw.** The request carries the proposal id **and** its content hash (P8). The server compares it with the stored hash before any GitHub call; a mismatch is `409 proposal_changed` | Linus | Vitest: approve with an old hash → 409, no GitHub call |
 | C7 | **Approve is idempotent.** The proposal moves `pending` → `committing` → `committed` with conditional writes (`onlyIfMatch` on the ETag). Only the request that wins `committing` talks to GitHub. A second Approve while `committing` or after `committed` returns `409 already_committed` with the same commit SHA and never commits again. If GitHub succeeded but the final write failed, a retry finds the commit by its `proposal <id>` trailer on `main` before doing anything | Linus | Vitest: two parallel approves → exactly one `PATCH .../refs/heads/main`; a simulated failure after the ref update → the retry makes no second commit |
 | C8 | Reject is also a POST with the full gate and CSRF, moves `pending` → `rejected` once, and a rejected proposal can never be approved | Linus | Vitest |
@@ -861,7 +861,7 @@ Owner: Argus. Status: **design requirements**. Nothing in this section is built 
 | A1 | `scripts/build-agents-json.mjs` reads only `.claude/agents/*.md`, `.claude/skills/*/SKILL.md` and an allow-list from the knowledge folders (`knowledge/*/docs/*.md`, `knowledge/*/examples/*.{md,mjs,sql}`). It never reads `.claude/settings*.json`, `knowledge/node_modules/**`, `.env*` or anything else (finding T16) | Linus | Unit test with a fixture tree that holds those files: none appears in the output |
 | A2 | The output goes into the **function bundle only** (a generated module under `netlify/functions/_generated/`, git-ignored, or `included_files`). Nothing goes to `public/` or `dist/` | Linus, Nell | Build test: after `npm run build`, `dist/` has no `agents.json` and no sentinel phrase from any agent prompt (for example "You are **Argus**") |
 | A3 | The secret scan (value shapes, section 15 and B7) runs over the generated bundle during the build and fails it on a match | Nell, Tessa | Build test: plant a fake `sk-ant-` shape in a fixture agent → the build fails |
-| A4 | The `agents` action serves only the summary (name, description, model, personality) and only after the full gate. Full prompts and knowledge never leave the function | Linus | Vitest: the response has exactly those four keys per agent |
+| A4 | The `agents` action serves only the summary (name, description, model, personality) and only after the full gate. Full prompts and knowledge never leave the function | Linus | Vitest: the response has exactly five keys per agent: those four plus `knowledge_files`, a count only (accepted in §22) |
 | A5 | The model comes from the server's alias map (`opus`/`inherit`/missing, `sonnet`, `haiku`, an allow-listed full id). A `model` field from the browser is refused (strict schema) | Linus | Vitest: unknown alias → the agent is skipped at build; a body with `model` → 400 |
 | A6 | The bundle stays within the function size limit, and its token count is shown, because a large knowledge prompt raises the cost of every turn (prompt caching helps) | Linus | Build prints the size; Vitest: the prompt for each agent is under a set token estimate |
 | A7 | Changes to `.claude/**` and `knowledge/**` still go through Git with my review (they are denied in the console). A console redeploy picks them up only through a normal build | agent-builder | Path tests (existing) |
@@ -1149,7 +1149,7 @@ Before the lead applies the two migrations to the live project:
 
 ---
 
-## 22. Final review before the push to `main` (`a7b8cdd..b34dfa2`, 2026-12-10/11)
+## 22. Final review before the push to `main` (`a7b8cdd..f7d9d40`, 2026-12-10/11)
 
 **Scope.** What I had not signed off yet: (1) Linus's console functions and page (`console.ts`, `agent-chat.ts`, `agent-job-background.ts`, `_lib/console/{runtime,deploys,jobs,agent-loop}.ts`, `console/index.html`, `src/console/**`, the console CSP plugin and `cssCodeSplit` in `vite.config.ts`, the `data` field of `HttpError`); (2) Rowan's late migration changes (the `assign_pro` sub-block, `unassign_pro`, the invoker switch of `check_pro_zips` and `check_pro_availability`, `private.rate_counters`, `private.prune_counters` and the pg_cron block); (3) Piper's marketplace pages and the shell's Agents link; (4) the deleted probe functions. Plus two questions from Lloyd (22.5).
 
@@ -1166,7 +1166,7 @@ Not run: Playwright (`tests/e2e/console.spec.ts` and the marketplace specs). Tes
 
 ### 22.1 Console conditions CL-1 to CL-17
 
-My CL list was given in hand-offs, not in this file. Below it is reconstructed from the CL tags in the code and tests. **CL-15 and CL-16 carry no tag anywhere in the repository**, so I cannot show their status (Z7).
+My CL list was given in hand-offs, not in this file. Below it is reconstructed from the CL tags in the code and tests. The orchestrator supplied the texts of CL-15 and CL-16 in the re-review (22.9), which closes Z7.
 
 | # | Condition | Status | Evidence |
 |---|---|---|---|
@@ -1184,8 +1184,8 @@ My CL list was given in hand-offs, not in this file. Below it is reconstructed f
 | CL-12 | The `last_committed` pointer moves forward by compare-and-swap, never back. Revert reads it | **Met** | `proposals.ts` `advanceLastCommitted`; `console-hardening.test.ts` |
 | CL-13 | The diff the human reviews is stored inside the write-once proposal record. Only `job` and `revert` sources exist, **checked at run time** | **Met** | `proposals.ts` `prepareProposal` refuses any other `source.kind` or an empty id; `console-hardening.test.ts`. The content hash does not cover `diffs`, but the record is write-once and Approve re-hashes it (accepted) |
 | CL-14 | `Skip-checks:` and the other trailers, plus every CI and Netlify skip marker, are stripped from model text in the commit message | **Met** | `github.ts` `buildCommitMessage`; `console-hardening.test.ts` |
-| CL-15 | Not traceable (no tag) | **Unknown** | Z7 |
-| CL-16 | Not traceable (no tag) | **Unknown** | Z7 |
+| CL-15 | One name for the cookie secret: `CONSOLE_COOKIE_SECRET` everywhere (code, `.env.example`, docs, skills). The old name `CONSOLE_SESSION_SECRET` is never read | **Met** | `cookie.ts` `SECRET_ENV`, read by `runtime.ts` `cookieSecret`; `console-cookie.test.ts` ("uses the canonical secret name"), `shell.test.ts` ("guide env names match .env.example exactly"), `console-killswitch.test.ts` (the old name alone keeps the console off). 03, 04, 06 and the skills now use the new name; 03 and 04 keep one historical note |
+| CL-16 | A future CI workflow is report-only: `permissions: contents: read`, no secrets, no deploy or build-hook step, and it runs the same build chain with both secret scans | **N/A today** | There is no `.github/workflows/`. The row becomes a gate on the change that adds CI (`.github/**` is denied in the console, so it comes through Git with my review) |
 | CL-17 | scrypt never gets 256 MiB or more, whatever the env hash says. It fails closed before running | **Met** | `cookie.ts` `verifyPassword`; `console-cookie.test.ts`; same cap in my knowledge example |
 
 **The section 20 rows for the console:**
@@ -1197,11 +1197,11 @@ My CL list was given in hand-offs, not in this file. Below it is reconstructed f
 
 **The 19.3 rows I re-checked in the new files:**
 - **C1 Met:** a wrong method is a 405 before the guard runs.
-- **C5 Met in intent, with a different code:** a non-JSON body is `400 invalid_input`, not 415. `logout` and `revert` read no body, but they need `X-Console-CSRF` and `Origin`, and a plain form cannot send those.
+- **C5 Met, with a different code (accepted):** a non-JSON body is `400 invalid_input`, not 415; the C5 test column now says so. `logout` and `revert` read no body, but they need `X-Console-CSRF` and `Origin`, and a plain form cannot send those.
 - **C6, C7, C8 Met.**
 - **K1 Met.**
-- **K2 Met in code, not tested:** a Blobs read error fails closed (Z5).
-- **K3 and P10 Not met** (Z1).
+- **K2 Met and tested** (Z5 closed in 22.9).
+- **K3 and P10 Met** at `f7d9d40` (Z1 closed in 22.9).
 - **K5 Met:** the deploy slot is reserved by compare-and-swap and given back on failure.
 - **K6 Met.**
 - **S6 Met:** the job is polled every 3 s, and every 6 s after a network error.
@@ -1216,7 +1216,7 @@ The order on every console request is: kill switch → route and method → `gua
 - **The tool loop** offers exactly `list_files`, `read_file` and `propose_change`. It allows one proposal per job, never runs a tool after `max_tokens`, and checks the budget before every call. It stops at 12 steps or 13 minutes with a checkpoint.
 - **Resume** is checked against the job's owner and agent.
 
-The one gap is Z1: the job never reads the **Blobs** kill switch, and it reads `CONSOLE_ENABLED` only at start.
+At `b34dfa2` the one gap was Z1: the job never read the **Blobs** kill switch, and it read `CONSOLE_ENABLED` only at start. Fixed at `f7d9d40` (22.9).
 
 ### 22.3 Migrations: Rowan's late changes
 
@@ -1292,12 +1292,18 @@ One gap: the draft holds the legal name and phone and is not cleared on sign-out
 
 No Critical or High finding.
 
+**Status at `f7d9d40` (re-review, 22.9):**
+- **Closed:** Z1, Z2, Z3, Z5, Z6, Z7.
+- **Closed for the code; the lead still checks:** Z4 (the README has the post-apply check).
+- **Accepted with a runbook line:** Z8 (README: build after an agent-knowledge change).
+- **New:** Z9 (Low).
+
 **Other items closed in this review:**
 - **Ada's two skill edits: SIGN-OFF.**
   - `llm-safety`: the allow-list and the CL-2 and CL-3 denies match `paths.ts` exactly (PP10 now asserts equality). It drops the note about the old secret name.
   - `netlify-platform`: the `ignore` line matches `netlify.toml`, and the staleness note is accurate (Z8 adds that the skills are bundled too).
   - Wording only; no tool, prompt or approval-flow change.
-- **The old cookie-secret name:** all four places in this file now say `CONSOLE_COOKIE_SECRET`, the name the code reads. `docs/03-architecture.md` line 434 still says `CONSOLE_SESSION_SECRET`: Lloyd fixes it with Z2.
+- **The old cookie-secret name:** all four places in this file now say `CONSOLE_COOKIE_SECRET`, the name the code reads. `docs/03-architecture.md` line 434 was fixed with Z2 (22.9).
 
 ### 22.7 Risks that remain accepted (status at the push)
 
@@ -1328,10 +1334,41 @@ The console fails closed in production until it is configured:
 - no `JOB_SIGNING_SECRET` → no job.
 
 Conditions:
-1. **Z1 blocks enabling agent jobs**, not the push. Until Linus's fix and tests land, production must not have both `ANTHROPIC_API_KEY` and `JOB_SIGNING_SECRET` set with `CONSOLE_ENABLED=true`. If they are already set, unset `JOB_SIGNING_SECRET`: `agent-job` then answers `503 jobs_not_configured`, while chat, login, Approve and Reject keep their full gate.
+1. **Z1 is closed at `f7d9d40`** (22.9), so agent jobs may be enabled once condition 2 is met. Keep the drill (K9): turn the Blobs flag off during a test job and confirm the job stops with `disabled`.
 2. The 22.7 lead items are done before `CONSOLE_ENABLED=true` in production.
 3. Z2 to Z7: fix, or a dated owner, before public launch. Z3 before the pro application leaves visitor protection.
-4. This sign-off covers `a7b8cdd..b34dfa2` plus this section. The docs, skill and test changes that landed in `8a41c5f` and `b34dfa2` were reviewed: wording, the strict PP10 test, Rowan's four pgTAP tests, and `playwright.config.ts` (no server reuse). Anything committed after `b34dfa2` is outside this sign-off and needs a look before the push.
+4. This sign-off covers `a7b8cdd..f7d9d40` plus this section. Anything committed after `f7d9d40` is outside it and needs a look before the push.
+
+### 22.9 Re-review of the fixes (`b34dfa2..f7d9d40`, 2026-12-11)
+
+**What I ran at `f7d9d40`:**
+- `npx vitest run`: 39 files, **910 tests pass**. The new file is `console-killswitch.test.ts`.
+- `npm run build`: passes.
+- `node tests/secret-scan.mjs`: clean.
+- `npx tsc --noEmit`: clean.
+- `supabase/tests/run-local.sh`: 643 assertions pass, plus the new two-session `parallel-assign` check (15 rounds, one winner each, no overlap).
+
+| # | Result | What I checked |
+|---|---|---|
+| Z1 | **Closed** | **One reader for everything.** `runtime.ts` `killSwitchAllows` is now the only kill-switch reader, used by every console route and by the job.<br>**It is on only when** `CONSOLE_ENABLED` is exactly `"true"` (no trimming) **and** the Blobs flag, read with strong consistency, is absent, `true` or `{enabled:true}`. Any other value, or a read error, counts as off.<br>**The background function** runs signature → claim → switch → config. When the switch is off it stops before any GitHub or Claude call, saves the checkpoint, sets error `disabled` and writes a `kill_switch` audit entry.<br>**`runJob`** reads the switch before every Claude call. A throw from the injected reader counts as off.<br>**Tests:** flag off after step 1 → no second call; a Blobs error right after the claim or before step 2 → stop; read count 1 + steps; the K1 values.<br>**Note:** the stricter `"true"` check means a value saved with a space now leaves the console off, which fails closed. The lead types the value exactly |
+| Z2 | **Closed** | docs/03 §4 matches the code. CSRF is required on every action after login, and the 405, wider 413, 400 and response-shape rows are in. Line 434 now says `CONSOLE_COOKIE_SECRET` |
+| Z3 | **Closed** | `cc.applyDraft` is in `ACCOUNT_STATE_KEYS`, so it is cleared on sign-out and on `SIGNED_OUT` from another tab. A failed global sign-out offline keeps it, which is consistent with the other keys. Tests in `flows.test.ts` |
+| Z4 | **Closed (lead action)** | The README has the post-apply `cron.job` check |
+| Z5 | **Closed** | Router, login and chat: a Blobs error while reading the flag is `503 disabled`, before the guard. Each flag shape is tested |
+| Z6 | **Closed** | `checkProposalRecord` (re-hash plus the diff check) runs before the approval and the deploy slot are taken, and `approveProposal` runs it again. Test: a corrupt record leaves approvals and deploys unchanged and writes one `approve_failed` entry, with no commit |
+| Z7 | **Closed** | CL-15 Met, CL-16 N/A until CI exists (22.1) |
+| Z8 | **Accepted** | README: build after an agent-knowledge change |
+| Lloyd: stuck `queued` jobs | **Accepted** | **The change:** a `queued` job older than `STALL_MS` (120 s) is reported as `stalled`, can be resumed, and no longer counts against `MAX_ACTIVE_JOBS`.<br>**It cannot run twice:** its only trigger is refused after 60 s (`TRIGGER_MAX_AGE_S`), so a stalled queued job can never start later.<br>**Resume without a checkpoint** carries over the old task. That task is the same user's own text, still wrapped as data, after console.ts has checked the old job's owner and agent |
+
+**New finding:**
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| Z9 | Low | **`MAX_ACTIVE_JOBS` can be undercounted.** `countActiveJobs` takes `slice(-500)` of a key-ordered list of random UUIDs. Past 500 stored job records, an active job can be missed, so more than 2 jobs could run at once. Job records are never pruned. The spend stays bounded by 10 jobs a day per user, the daily budget and the $50 monthly limit. Linus documented this limit in `jobs.ts` | `_lib/console/jobs.ts` | A time-ordered index key, or pruning of finished job records (for example after 30 days). Due before the store holds about 400 jobs: at the 10-a-day cap, no sooner than about 40 days of full use | Linus |
+
+**Verdict at `f7d9d40`: GO for the push to `main`.** No Critical or High finding, and Z1 is closed. The conditions in 22.8 stand as updated:
+- Before `CONSOLE_ENABLED=true` in production, the lead does the 22.7 items, including the K9 kill-switch drill, which now also covers a running job.
+- Z9 needs a dated owner before public launch.
 
 ---
 
