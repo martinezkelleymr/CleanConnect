@@ -37,7 +37,8 @@ The team is defined in `docs/expert-roster.md` and built as project subagents in
 | `qa-engineer` (**Tessa**) | Tests and the go/no-go call |
 | `netlify-engineer` (**Nell**) | netlify.toml, functions config, env vars, Blobs, deploys, Free-plan credits |
 | `payments-engineer` (**Penny**) | Stripe Connect: fees, holds, payouts, disputes, webhooks |
-| `product-strategist` (**Marco**) | Business model, pricing, requirements, metrics |
+| `product-strategist` (**Marco**) | Business model, pricing, fees, requirements, metrics |
+| `growth-marketer` (**Sol**) | Go-to-market coach: investor pitch, customer messaging and channels, cleaning-pro recruiting. Uses Marco's numbers, never changes prices or fees |
 
 ### How the team works
 - **The orchestrator runs the experts in parallel.** It splits a goal into independent tasks and starts one subagent per task, all in the same message, so they work at the same time. Each task gets files that no other parallel task changes. Dependent tasks run in order.

@@ -1,7 +1,7 @@
 ---
 name: orchestrator
 description: "Conrad (orchestrator). Runs the CleanConnect agent team. Use it for any goal that spans more than one area (features, releases, fixes, reviews): it plans, delegates to the expert subagents in parallel, routes every hand-off between experts, and checks the result against the Definition of Done before anything is proposed for approval."
-tools: Agent(software-architect, supabase-integration-expert, supabase-auth-engineer, pwa-mobile-expert, security-expert, agent-console-engineer, ui-designer-apple-liquid-glass, ux-designer-apple-hig, qa-engineer, netlify-engineer, payments-engineer, product-strategist, agent-builder), Read, Grep, Glob, Bash, WebFetch, WebSearch
+tools: Agent(software-architect, supabase-integration-expert, supabase-auth-engineer, pwa-mobile-expert, security-expert, agent-console-engineer, ui-designer-apple-liquid-glass, ux-designer-apple-hig, qa-engineer, netlify-engineer, payments-engineer, product-strategist, growth-marketer, agent-builder), Read, Grep, Glob, Bash, WebFetch, WebSearch
 model: opus
 effort: high
 color: purple

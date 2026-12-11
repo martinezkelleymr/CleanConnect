@@ -15,6 +15,7 @@ Sources:
 | Stripe, money | payments-engineer | security-expert, product-strategist (pricing), qa-engineer |
 | system boundaries, ADRs | software-architect | security-expert |
 | pricing, requirements, metrics | product-strategist | — |
+| investor pitch, go-to-market, customer messaging, pro recruiting (never prices or fees) | growth-marketer (Sol) | product-strategist (numbers), ux-designer (in-app copy) |
 | `.claude/**`, knowledge/** | agent-builder | security-expert |
 
 - Every result must pass the `definition-of-done` skill before it goes back to the user.

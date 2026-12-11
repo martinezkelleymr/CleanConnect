@@ -20,6 +20,7 @@ description: "Break a CleanConnect goal into ordered, testable tasks with one ow
 | Work | Owner | Usually also involve |
 |---|---|---|
 | Requirements, pricing, business rules | product-strategist | ux-designer-apple-hig |
+| Investor pitch, go-to-market, customer messaging, pro recruiting (never prices or fees) | growth-marketer | product-strategist (numbers), ux-designer-apple-hig (in-app copy) |
 | System design, boundaries, ADRs | software-architect | security-expert |
 | Database tables, RLS, storage | supabase-integration-expert | security-expert, qa-engineer |
 | Sign-in, sign-up, password reset, Google, `profiles.role`, function auth guard | supabase-auth-engineer | supabase-integration-expert, security-expert, qa-engineer |

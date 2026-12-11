@@ -124,8 +124,10 @@ describe('build-agents-json', () => {
     const warnings: string[] = [];
     const bundle = buildAgentsBundle(REPO, { warn: (m: string) => warnings.push(m) });
     expect(warnings).toEqual([]);
-    expect(bundle.agents).toHaveLength(14);
-    expect(bundle.agents.map((a: { name: string }) => a.name)).toContain('agent-console-engineer');
+    expect(bundle.agents).toHaveLength(15);
+    const names = bundle.agents.map((a: { name: string }) => a.name);
+    expect(names).toContain('agent-console-engineer');
+    expect(names).toContain('growth-marketer');
     const json = JSON.stringify(bundle);
     expect(json).not.toMatch(/knowledge\/[^"]*node_modules|test-results|settings(\.local)?\.json/);
     expect(() => createAgentRegistry(bundle)).not.toThrow();

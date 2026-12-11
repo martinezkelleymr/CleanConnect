@@ -24,6 +24,7 @@ knowledge/<agent-name>/
 | netlify-engineer | Netlify functions/limits, env vars, Blobs, headers, ignore builds, Free plan credits | ✓ netlify.toml checker, ✓ background job + Blobs progress |
 | payments-engineer | Stripe Connect charges/fees, holds, refunds, disputes, webhooks, idempotency | ✓ fee math in cents, ✓ webhook signature verification (stripe SDK, offline) |
 | product-strategist | Stripe pricing, market sources, marketplace metrics, user stories/Gherkin | ✓ unit-economics calculator, user story |
+| growth-marketer | FTC advertising, endorsement and reviews rules, Florida deceptive-practices and telephone-solicitation law, TCPA/FCC, SEC Rule 506 limits, YC seed-deck template, marketplace metrics | investor pitch outline, 90-day customer launch plan, pro recruitment scripts (EN/ES); ✓ honesty checker (labeled numbers, banned claims, STOP, EN/ES parity) |
 
 ## Run the examples
 ```bash
@@ -31,7 +32,7 @@ cd knowledge && npm install && ./run-all.sh
 ```
 No example calls a real Claude, GitHub, Stripe or Supabase API (CI rule). Needs Node 22, PostgreSQL 16 binaries, Playwright Chromium, Python 3.11+ and the Claude Code CLI.
 
-Last full run: 2026-12-08, all 12 runnable example sets passed.
+Last full run: 2026-12-11, all 13 runnable example sets passed.
 
 ## Maintaining
 - Owner: `agent-builder` (changes get a security review, like `.claude/**`).
