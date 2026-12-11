@@ -1,7 +1,7 @@
 // Marketplace pages with a mocked Supabase project: /pros/, /services/, /book/ step 2, /bookings/, /pro/apply/, /pro/.
 // Runs on the Supabase-enabled build (second webServer in playwright.config.ts), iPhone and desktop, with axe.
 import { test, expect } from './fixtures';
-import { axeSeriousOrCritical } from './helpers';
+import { axeSeriousOrCritical, open } from './helpers';
 import type { Page } from '@playwright/test';
 
 const PRO1 = '00000000-0000-4000-8000-0000000000b1';
@@ -312,4 +312,68 @@ test.describe('pro area', () => {
     await expect(page.locator('#banner-title')).toHaveText('Set your hours');
     await expect(page.locator('#panel-jobs')).toContainText('Set your hours to see jobs');
   });
+});
+
+// Phone layouts (Tessa, final QA): no sideways scroll at 320 and 390 px, axe clean, EN and ES, on the Supabase-enabled build.
+// The /pro/ hours sheet (<dialog>, a bottom sheet on phones) is checked open as well.
+test.describe('phone layouts', () => {
+  const proStatus = { role: 'pro', application_status: 'approved', active: true, background_check_status: 'passed', payout_status: 'enabled', accepting_jobs: true, has_availability: true, payments_enabled: false };
+  const userStatus = { ...proStatus, role: 'user', application_status: null, active: null, background_check_status: null, payout_status: null, accepting_jobs: null, has_availability: null };
+  const bookRpc = {
+    quote_price: [{ price_cents: 10500, booking_fee_cents: 735, total_cents: 11235 }],
+    list_available_pros: [{ pro_id: PRO1, public_name: 'Ana R.', rating: 4.8, reviews_count: 23, jobs_completed: 40, languages: ['en', 'es'], years_experience: 5 }],
+    my_pro_status: [userStatus],
+    payments_enabled: false,
+  };
+  const bookingRow = {
+    id: 'b1', service: 'standard', addons: [], scheduled_at: iso(48), status: 'requested', price_cents: 10500, booking_fee_cents: 735, total_cents: 11235,
+    property_id: PROP, pro_id: null, pro_assigned_at: null, pro_declined_at: null, property: { address_line: '1 Ocean Dr', zip: '33139' }, pro: null,
+  };
+  const SETUPS: Record<string, { who: 'anon' | 'customer' | 'pro'; opts: Record<string, unknown> }> = {
+    '/pros/': { who: 'anon', opts: { tables: { pros: PROS, service_areas: AREAS, service_prices: PRICES } } },
+    '/services/': { who: 'anon', opts: { tables: { service_prices: PRICES }, rpc: bookRpc } },
+    '/book/': { who: 'customer', opts: { tables: { service_prices: PRICES, service_areas: AREAS, properties: [{ id: PROP, kind: 'home', address_line: '1 Ocean Dr', zip: '33139', beds: 2, baths: 2 }] }, rpc: bookRpc } },
+    '/bookings/': { who: 'customer', opts: { tables: { bookings: [bookingRow] }, rpc: bookRpc } },
+    '/pro/': { who: 'pro', opts: { tables: { pro_availability: [{ id: 'v1', weekday: 1, start_min: 540, end_min: 1020 }] }, rpc: { my_pro_status: [proStatus], my_jobs: [] } } },
+    '/pro/apply/': { who: 'customer', opts: { tables: { service_prices: PRICES, service_areas: AREAS, pro_applications: [] }, rpc: bookRpc } },
+  };
+  for (const locale of ['en', 'es'] as const) {
+    for (const width of [320, 390]) {
+      for (const [path, s] of Object.entries(SETUPS)) {
+        test(`${path} at ${width}px [${locale}]: no sideways scroll, axe clean`, async ({ page, supabase }) => {
+          await page.setViewportSize({ width, height: 700 });
+          await supabase(s.who, s.opts as never);
+          await open(page, path, locale);
+          await page.locator('main').first().waitFor();
+          await page.waitForLoadState('networkidle');
+          const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          expect(over, `${path} overflows by ${over}px`).toBeLessThanOrEqual(0);
+          await clean(page, `${path} ${width} ${locale}`);
+        });
+      }
+    }
+  }
+
+  for (const locale of ['en', 'es'] as const) {
+    test(`/pro/ hours sheet open at 320px [${locale}]: axe clean, focus inside, no sideways scroll, Escape closes`, async ({ page, supabase }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await supabase('pro', { tables: { pro_availability: [{ id: 'v1', weekday: 1, start_min: 540, end_min: 1020 }] }, rpc: { my_pro_status: [proStatus], my_jobs: [] } });
+      await open(page, '/pro/', locale);
+      await page.getByRole('tab').nth(1).click(); // the Hours tab is the second tab
+      await expect(page.locator('#panel-hours')).toBeVisible();
+      await page.locator('[data-add="2"]').click();
+      const dlg = page.locator('#hours-dlg');
+      await expect(dlg).toBeVisible();
+      await expect(page.locator('#hours-dlg h2')).toBeVisible();
+      expect(await page.evaluate(() => document.getElementById('hours-dlg')!.contains(document.activeElement) || document.activeElement === document.getElementById('hours-dlg'))).toBe(true);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(over, 'sheet overflows sideways').toBeLessThanOrEqual(0);
+      const box = await dlg.boundingBox();
+      expect(box!.x).toBeGreaterThanOrEqual(-0.5);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(320.5);
+      await clean(page, `/pro/ hours sheet ${locale}`);
+      await page.keyboard.press('Escape');
+      await expect(dlg).toBeHidden();
+    });
+  }
 });
