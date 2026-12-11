@@ -47,6 +47,7 @@ From `netlify.toml`:
 - Continuous deployment from `main`. A push to `main` is a production deploy.
 - Free plan: about 20 production deploys a month (300 credits, 15 per deploy). The site pauses when credits run out. Batch changes.
 - The `ignore` command skips the build when only `docs/`, `knowledge/`, `.claude/`, `CLAUDE.md`, `README.md`, `.env.example`, `tests/` or `supabase/` change.
+- **Stale agents bundle (docs/06 Z8).** A skipped build leaves `_generated/agents.json` (built from `.claude/` and `knowledge/`) at the old version. Keep the skip, for the deploy budget. After any security-relevant change to `.claude/**` or `knowledge/**`, trigger one build by hand (the build hook, or Trigger deploy, then Deploy site, in the Netlify UI). After removing a secret or unsafe text from those folders, rotate the secret first, then trigger the build.
 - Rollback: in the Netlify UI, Deploys, publish an earlier deploy (instant). Then fix forward with a new commit.
 
 **Checks on a deploy preview** (replace `<preview-url>`). Previews use test or dev values, and the console returns 503 there.
@@ -94,6 +95,8 @@ netlify env:set NAME "value" --scope functions --secret
 | `VAPID_SUBJECT` | functions | production | no | Optional (`mailto:` or `https:` URL) |
 | `ALERT_WEBHOOK_URL` | functions | production | yes | Optional. The URL carries a channel token |
 
+**Caution (docs/06 §22, Z1).** Until the job kill-switch fix is verified, do not set `ANTHROPIC_API_KEY`, `JOB_SIGNING_SECRET` and `CONSOLE_ENABLED=true` together. Set `JOB_SIGNING_SECRET` only after Argus re-reviews the job kill switch.
+
 Never add the Supabase secret key variable or any `service_role` key (decision D6, [ADR 0001](docs/adr/0001-no-supabase-secret-key.md)).
 
 ## Supabase setup (production and preview are separate projects)
@@ -104,7 +107,14 @@ Never add the Supabase secret key variable or any `service_role` key (decision D
    - For `20261210100400`, run both queries in [ADR 0003 §12.4](docs/adr/0003-provider-model.md). Each must return 0 before you apply it to a project that has data.
    - Confirm with `supabase migration list` that `20261210100000` to `20261210100200` are already applied. The `db push` must not rerun them.
    - Keep the `private` schema out of the Data API's exposed schemas (Dashboard, Data API). `supabase/config.toml` leaves it out on purpose.
-   - After `20261210100400` is applied, check that the pg_cron job exists: run `select * from cron.job;`. The provider migration schedules `private.prune_counters()` daily. If that job is missing, run `select private.prune_counters();` once by hand.
+   - After `20261210100400` is applied, run this check. It must return exactly one row (docs/06 §22, Z4; the migration's pg_cron block can fail silently):
+     ```sql
+     select jobname from cron.job where jobname='cleanconnect-prune-counters';
+     ```
+     If it returns no row, schedule the job by hand with the same name, schedule and function as the migration:
+     ```sql
+     select cron.schedule('cleanconnect-prune-counters', '17 4 * * *', 'select private.prune_counters()');
+     ```
 4. **JWT signing keys.** Follow [docs/runbooks/jwt-signing-keys.md](docs/runbooks/jwt-signing-keys.md) on both projects: confirm the ES256 key is current, disable the legacy API keys, then revoke the legacy JWT secret after the wait it describes.
 5. **Make the super_admin.** Enroll a TOTP factor first (`/auth/mfa/enroll/`). Only then grant the role in the SQL editor, following [docs/06-security.md §3](docs/06-security.md). Roles are set only by SQL; no app path grants them. A lost authenticator uses the break-glass path in [docs/06-security.md §16](docs/06-security.md).
 
