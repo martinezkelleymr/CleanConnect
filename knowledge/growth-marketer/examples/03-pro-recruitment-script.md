@@ -38,7 +38,7 @@ The worked example is an example, not a promise of income, hours or number of jo
 1. "Buenos días, le habla {{sender}}, de CleanConnect. ¿Tiene dos minutos?"
 2. Pregunte: qué tipos de limpieza hace, en qué zonas, qué días, y qué le molesta de cómo encuentra trabajo hoy.
 3. Explique: sin cobro por contactos, comisión de {{commission_pct}}, pago {{payout_speed_today}}, y usted decide su disponibilidad y sus precios dentro de nuestros rangos.
-4. Sea honesto sobre lo que todavía no está listo. A "¿Cuánto voy a ganar?", responda con el ejemplo calculado, presentado como ejemplo, y diga que las horas dependen de la demanda.
+4. Sea franco sobre lo que todavía no está listo. A "¿Cuánto voy a ganar?", responda con el ejemplo calculado, presentado como ejemplo, y diga que las horas dependen de la demanda.
 5. Siguiente paso: el enlace de solicitud y el consentimiento para la verificación de antecedentes. Pida permiso antes de cualquier seguimiento.
 
 ## 3. Post for a community group (follow the group's rules; answer questions in the thread)
@@ -46,14 +46,14 @@ The worked example is an example, not a promise of income, hours or number of jo
 "Cleaning pros in {{county}}: CleanConnect is looking for vetted independent cleaners and small cleaning companies. No lead fees, you pay only when you get paid. I am happy to answer questions here. We are new, so I will tell you plainly what is live and what is not yet."
 
 ### ES
-"Profesionales de limpieza en {{county}}: CleanConnect busca personas y pequeñas empresas de limpieza independientes y verificadas. Sin cobro por contactos, usted paga solo cuando le pagan. Con gusto respondo preguntas aquí. Somos nuevos, así que le diré con claridad qué está funcionando y qué todavía no."
+"Profesionales de limpieza en {{county}}: CleanConnect busca personas y pequeñas empresas de limpieza independientes y verificadas. Sin cobro por contactos, usted paga solo cuando le pagan. Con gusto respondo preguntas aquí. Somos nuevos, así que le diré con claridad qué ya está activo y qué todavía no."
 
 ## 4. Text message (only to people who gave us their number and agreed in writing to receive texts from CleanConnect)
 ### EN
 "CleanConnect: Hi {{first_name}}, your application is almost done. Finish here: {{link}}. Reply STOP to opt out."
 
 ### ES
-"CleanConnect: Hola, {{first_name}}. Su solicitud casi está lista. Termínela aquí: {{link}}. Responda STOP para cancelar."
+"CleanConnect: Hola, {{first_name}}. Su solicitud está casi lista. Termínela aquí: {{link}}. Responda STOP para cancelar."
 
 ## 5. Keeping pros (what to promise only when it is true)
 - First payouts on time and explained line by line.

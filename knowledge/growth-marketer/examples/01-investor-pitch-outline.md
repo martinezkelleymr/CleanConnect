@@ -21,7 +21,7 @@ Sources: `docs/01-business-model.md` (labels in the right-hand column), YC seed 
 "Every short-term-rental host in South Florida knows the 4 pm panic: guests arrive tonight and the cleaner just canceled. CleanConnect gives hosts, landlords and homeowners vetted local pros, a photo checklist and a backup cleaner, and gives pros steady work with no lead fees: they pay only when they get paid. We start with hosts in Miami-Dade because they rebook every week. We are pre-launch: today we have {{pilot_status}}. We are raising {{raise_amount}} to reach {{next_milestone}} in {{months}} months."
 
 ### ES
-"Todo anfitrión de alquileres de corta estancia en el sur de Florida conoce el pánico de las 4 de la tarde: los huéspedes llegan esta noche y la persona de limpieza acaba de cancelar. CleanConnect ofrece a anfitriones, propietarios y dueños de casa profesionales locales verificados, una lista de fotos y una persona de respaldo, y ofrece a los profesionales trabajo constante sin cobrar por contactos: solo pagan cuando les pagan. Empezamos con anfitriones de Miami-Dade porque reservan cada semana. Estamos en etapa previa al lanzamiento: hoy tenemos {{pilot_status}}. Buscamos {{raise_amount}} para llegar a {{next_milestone}} en {{months}} meses."
+"Todo anfitrión de alquileres a corto plazo en el sur de Florida conoce el pánico de las 4 de la tarde: los huéspedes llegan esta noche y la persona de limpieza acaba de cancelar. CleanConnect ofrece a anfitriones, propietarios y dueños de casa profesionales locales verificados, una lista de verificación con fotos y una persona de limpieza de respaldo. A los profesionales les ofrece trabajo constante sin cobrarles por contactos: solo pagan cuando les pagan. Empezamos con anfitriones de Miami-Dade porque reservan cada semana. Todavía no hemos lanzado: hoy tenemos {{pilot_status}}. Buscamos {{raise_amount}} para llegar a {{next_milestone}} en {{months}} meses."
 
 ## Five likely questions (answer: acknowledge, evidence, mitigation, what we will measure)
 ### EN
@@ -32,11 +32,11 @@ Sources: `docs/01-business-model.md` (labels in the right-hand column), YC seed 
 5. **"What if you are wrong about unit economics?"** The $24 contribution per booking [A] is modeled. The first pilot jobs will replace it with measured data and we will share it.
 
 ### ES
-1. **"¿Qué impide que los anfitriones lo hagan sin ustedes?"** Es un riesgo real. Solo la plataforma ofrece la garantía, el seguro, la persona de respaldo, la sincronización de calendario, las facturas y los pagos rápidos, y los profesionales leales pagan una comisión menor. Mediremos cuántas reservas repetidas se quedan en la plataforma.
-2. **"¿Por qué no Turno?"** Turno es fuerte en programación. Competimos con presencia local, rapidez de respuesta y atención bilingüe, y también atendemos a propietarios y administradores. Mediremos la tasa de cumplimiento y el tiempo para asignar.
+1. **"¿Qué impide que los anfitriones los salten y contraten directamente?"** Es un riesgo real. Solo la plataforma ofrece la garantía, el seguro, la persona de respaldo, la sincronización de calendario, las facturas y los pagos rápidos, y los profesionales leales pagan una comisión menor. Mediremos cuántas reservas repetidas se quedan en la plataforma.
+2. **"¿Por qué no Turno?"** Turno es fuerte en la programación de limpiezas. Competimos con presencia local, rapidez de respuesta y atención bilingüe, y también atendemos a propietarios y administradores. Mediremos la tasa de solicitudes cubiertas y el tiempo para asignar.
 3. **"¿Cuáles son sus cifras?"** Diga las reales, aunque sean cero: {{real_traction}}. Después, el plan, presentado como plan.
-4. **"¿Las personas de limpieza son empleadas?"** No. Son profesionales independientes que fijan su propia disponibilidad, con acuerdos escritos, y un abogado está revisando la redacción.
-5. **"¿Y si se equivocan en la economía por reserva?"** La contribución de $24 por reserva [A] es un modelo. Los primeros trabajos piloto la reemplazarán con datos medidos y los compartiremos.
+4. **"¿Los profesionales de limpieza son empleados?"** No. Son profesionales independientes que fijan su propia disponibilidad, con acuerdos escritos, y un abogado está revisando el texto.
+5. **"¿Y si se equivocan en la rentabilidad por reserva?"** La contribución de $24 por reserva [A] es una estimación del modelo. Los primeros trabajos piloto la reemplazarán con datos medidos y los compartiremos.
 
 ## Do not say [avoid]
 - "We already have thousands of users" when we do not [avoid]
