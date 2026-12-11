@@ -16,12 +16,7 @@ const ROOT = resolve(__dirname, '..', '..');
 // The lists written out again, so a change to the policy must be a change here too (row PP10).
 // CL-3 (Argus): no .html, .htm, .xhtml, .svg or .xml under public/.
 const PUBLIC_STATIC = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,ico,woff,woff2,ttf,otf,webmanifest,txt}';
-const PUBLIC_STATIC_W2_5 = 'public/**/*.{png,jpg,jpeg,gif,webp,avif,svg,ico,woff,woff2,ttf,otf,webmanifest,txt,xml}';
 const CANONICAL_ALLOW = ['src/**', PUBLIC_STATIC, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
-// W2-3 / W2-5 (Argus, 2026-12-10): not yet in the knowledge copy; agent-builder syncs it, then this drift goes away.
-const KNOWLEDGE_ALLOW_BEFORE_W2 = ['src/**', 'public/**', '/*.html', 'styles/**', 'docs/**', 'tests/**'];
-const PENDING_KNOWLEDGE_DENY = ['src/pages/account.ts', '.claude', 'CLAUDE*.md', 'public/auth/**', 'public/console/**',
-  'public/offline/**', 'public/account/**', 'public/pro/**'];
 const CANONICAL_DENY: Record<string, string[]> = {
   '.github/**': ['.github/workflows/ci.yml', '.github/CODEOWNERS'],
   '.claude/**': ['.claude/agents/orchestrator.md', '.claude/skills/x/SKILL.md', '.claude/settings.json'],
@@ -84,13 +79,9 @@ describe('console path policy: lists', () => {
     expect([...DENY_GLOBS].sort()).toEqual(Object.keys(CANONICAL_DENY).sort());
   });
 
-  it('PP10: the knowledge copy is a subset; the only additions are the W2-3/W2-5 decisions (agent-builder syncs it)', () => {
-    const kAllow = [...knowledge.ALLOW_GLOBS];
-    const before = (pub: string) => ['src/**', pub, '/*.html', 'styles/**', 'docs/**', 'tests/**'];
-    expect([CANONICAL_ALLOW, KNOWLEDGE_ALLOW_BEFORE_W2, before(PUBLIC_STATIC_W2_5)]).toContainEqual(kAllow);
-    for (const g of knowledge.DENY_GLOBS as string[]) expect(DENY_GLOBS).toContain(g);
-    const added = DENY_GLOBS.filter((g) => !(knowledge.DENY_GLOBS as string[]).includes(g));
-    for (const g of added) expect(PENDING_KNOWLEDGE_DENY).toContain(g);
+  it('PP10: the knowledge copy holds exactly the same lists as paths.ts', () => {
+    expect([...knowledge.ALLOW_GLOBS]).toEqual([...ALLOW_GLOBS]);
+    expect([...knowledge.DENY_GLOBS].sort()).toEqual([...DENY_GLOBS].sort());
   });
 
   it('W2-5: public/ accepts only static file types', () => {

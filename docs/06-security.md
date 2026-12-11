@@ -1149,6 +1149,184 @@ Before the lead applies the two migrations to the live project:
 
 ---
 
+## 22. Final review before the push to `main` (`a7b8cdd..be131fe`, 2026-12-10)
+
+**Scope.** What I had not signed off yet: (1) Linus's console functions and page (`console.ts`, `agent-chat.ts`, `agent-job-background.ts`, `_lib/console/{runtime,deploys,jobs,agent-loop}.ts`, `console/index.html`, `src/console/**`, the console CSP plugin and `cssCodeSplit` in `vite.config.ts`, the `data` field of `HttpError`); (2) Rowan's late migration changes (the `assign_pro` sub-block, `unassign_pro`, the invoker switch of `check_pro_zips` and `check_pro_availability`, `private.rate_counters`, `private.prune_counters` and the pg_cron block); (3) Piper's marketplace pages and the shell's Agents link; (4) the deleted probe functions. Plus two questions from Lloyd (22.5).
+
+**What I ran.** HEAD moved from `80470ee` to `be131fe` during the review (Piper's choose-a-pro sheet, the synced path-policy twin, the `llm-safety` skill text), so I ran the gates twice. Both times:
+- `npm run build`: passes (stamp, headers, module graph, agents bundle, secret scan of `dist/` and `netlify/functions/_generated/`).
+- `node tests/secret-scan.mjs`: clean (`.`, `dist`).
+- `npx tsc --noEmit`: clean.
+- `npx vitest run`: 38 files, **893 tests pass**.
+- `supabase/tests/run-local.sh` (throwaway Postgres 16): 6 migrations apply; 9 files, **639 assertions pass**. pg_cron is not in the local image, so its block took the "notice" branch (22.3).
+- `knowledge/run-all.sh`: see the hand-off report.
+- `netlify/functions/` holds exactly `agent-chat.ts`, `console.ts`, `agent-job-background.ts`, `_lib/` and the git-ignored `_generated/`. `zz-probe.mts` and `zz-flat.mts` are gone, and `function-inventory` passes (20.4 #8 is met).
+
+Not run: Playwright (`tests/e2e/console.spec.ts` and the marketplace specs). Tessa owns that run.
+
+### 22.1 Console conditions CL-1 to CL-17
+
+My CL list was given in hand-offs, not in this file. Below it is reconstructed from the CL tags in the code and tests. **CL-15 and CL-16 carry no tag anywhere in the repository**, so I cannot show their status (Z7).
+
+| # | Condition | Status | Evidence |
+|---|---|---|---|
+| CL-1 | No hunk is ever dropped from review: a diff that would be cut short is refused when prepared, and a stored record with a short or missing diff is never committed | **Met** | `proposals.ts` `prepareProposal`, `approveProposal` (`diff_incomplete`); `console-wave2.test.ts` |
+| CL-2 | Module graph: the console closure must be fully inside the write-deny list, with no exceptions (CSS and JSON included, no `@import`). HTML entries are followed. A `.claude` segment and `CLAUDE*.md` are denied at any depth | **Met** | `scripts/check-module-graph.mjs`; `build-checks.test.ts`; `paths.ts`. The built `/console/` loads only console and `src/auth/**` chunks |
+| CL-3 | `public/` is a static-type allow-list (no html, svg, xml). `public/` folders that would shadow `/auth/`, `/console/`, `/offline/`, `/account/` and `/pro/` are denied. Every `dist/` file under those folders comes from a Vite page entry | **Met** | `paths.ts` and its twin; `console-paths.test.ts`; `build-checks.test.ts` |
+| CL-4 | Usage is counted on every outcome (done, refusal, error, timeout, abort), with a fallback key when the counter write fails | **Met** | `claude.ts`, `agent-loop.ts`, `budget.ts` `recordUsageSafe`; `console-wave2.test.ts` |
+| CL-5 | `X-Console-CSRF` is required on every console route after login, GET included. Only `login` returns the token. Login must be a POST with `Origin` | **Met** | `cookie.ts` `checkConsoleCsrf`, `runtime.ts` `passGate`; `console-cookie.test.ts`, `console-functions.test.ts` |
+| CL-6 | Build chain and function bundle: the agents bundle goes into the function only (never `dist/`) and is secret-scanned | **Met** | `build-checks.test.ts` (CL-6 block); build log |
+| CL-7 | Wider invisible-character set in paths and diffs | **Met** | `paths.ts`; `console-hardening.test.ts` |
+| CL-8 | Repository content cannot close or open its data wrapper in the prompt | **Met** | `claude.ts` `wrapFileContent`; `console-wave2.test.ts` |
+| CL-9 | Test overrides (GitHub mock URL and others) follow `context.deploy.context`, never a `CONTEXT` env var; an unset context counts as production | **Met** | `runtime.ts` `envWithDeployContext`, `common.ts`; all three functions use it; `console-functions.test.ts` |
+| CL-10 | `readSession` refuses to run without the revoked-sid store | **Met** | `cookie.ts`; `console-cookie.test.ts` |
+| CL-11 | The full `content_hash` goes into the audit log, and the pre-commit `approve` entry is strict: no audit record, no commit | **Met** | `audit.ts`, `proposals.ts`; `console-hardening.test.ts` |
+| CL-12 | The `last_committed` pointer moves forward by compare-and-swap, never back. Revert reads it | **Met** | `proposals.ts` `advanceLastCommitted`; `console-hardening.test.ts` |
+| CL-13 | The diff the human reviews is stored inside the write-once proposal record. Only `job` and `revert` sources exist, **checked at run time** | **Met** | `proposals.ts` `prepareProposal` refuses any other `source.kind` or an empty id; `console-hardening.test.ts`. The content hash does not cover `diffs`, but the record is write-once and Approve re-hashes it (accepted) |
+| CL-14 | `Skip-checks:` and the other trailers, plus every CI and Netlify skip marker, are stripped from model text in the commit message | **Met** | `github.ts` `buildCommitMessage`; `console-hardening.test.ts` |
+| CL-15 | Not traceable (no tag) | **Unknown** | Z7 |
+| CL-16 | Not traceable (no tag) | **Unknown** | Z7 |
+| CL-17 | scrypt never gets 256 MiB or more, whatever the env hash says. It fails closed before running | **Met** | `cookie.ts` `verifyPassword`; `console-cookie.test.ts`; same cap in my knowledge example |
+
+**The section 20 rows for the console:**
+- **W2-2 Met:** (a) COOP `same-origin` on `/console/*` and `/auth/*` only, checked by the build; (b) the console refuses to start when `window.opener` is set; (c) see CL-5; (d) Playwright row (Tessa).
+- **W2-3 Met:** the build check uses `paths.ts` itself; `src/pages/account.ts` is denied.
+- **W2-4 Met:** the header policy and the meta policy are the exact list I asked for; the build checks every directive. The meta `connect-src` gets the Supabase origin from the build. Without `SUPABASE_URL` it stays `'self'`, which fails closed.
+- **W2-5 Met:** see CL-3.
+- **W2-7 Met:** every form in the repository has `method="post"`, and the site policy has `form-action 'none'`.
+
+**The 19.3 rows I re-checked in the new files:**
+- **C1 Met:** a wrong method is a 405 before the guard runs.
+- **C5 Met in intent, with a different code:** a non-JSON body is `400 invalid_input`, not 415. `logout` and `revert` read no body, but they need `X-Console-CSRF` and `Origin`, and a plain form cannot send those.
+- **C6, C7, C8 Met.**
+- **K1 Met.**
+- **K2 Met in code, not tested:** a Blobs read error fails closed (Z5).
+- **K3 and P10 Not met** (Z1).
+- **K5 Met:** the deploy slot is reserved by compare-and-swap and given back on failure.
+- **K6 Met.**
+- **S6 Met:** the job is polled every 3 s, and every 6 s after a network error.
+- **X1, X8 Met:** `el()` uses `setAttribute` and text nodes only and refuses `on*` attributes. Links come only from `safeGitHubUrl` (`https://github.com`).
+- **`HttpError.data`:** only server-made values (`status`, `commit_sha`, `commit_url`). `error` is written last, so a data field cannot replace the code.
+
+### 22.2 Console runtime: what the new files do
+
+The order on every console request is: kill switch → route and method → `guard(super_admin)` → cookie (bound to `sub`, `session_id` and `aal2`; revoked on a mismatch) → CSRF → the action's limits → validation → work. Both `console.ts` and `agent-chat.ts` follow it.
+
+- **The background job** trusts only the signed trigger. It is HMAC over `jobId.ts`, in constant time, with a 60 s window and a single `queued → running` compare-and-swap.
+- **The tool loop** offers exactly `list_files`, `read_file` and `propose_change`. It allows one proposal per job, never runs a tool after `max_tokens`, and checks the budget before every call. It stops at 12 steps or 13 minutes with a checkpoint.
+- **Resume** is checked against the job's owner and agent.
+
+The one gap is Z1: the job never reads the **Blobs** kill switch, and it reads `CONSOLE_ENABLED` only at start.
+
+### 22.3 Migrations: Rowan's late changes
+
+**`assign_pro`.** The rate counter is incremented outside the inner `BEGIN … EXCEPTION` block, so the increment commits and a failed probe still costs budget (W4-1).
+- The block catches only P0001, 22023, P0002 and 55000. It **returns** the word only when `sqlerrm` is one of our five words, and re-raises everything else.
+- The trigger's `pro_unavailable` and `invalid_transition` are caught the same way, and the inner block's writes roll back.
+- `rate_limited` and `not_authenticated` still raise.
+
+**Correct.**
+
+**`unassign_pro`** follows the same pattern and the §13 checklist:
+- definer, `search_path = ''`;
+- `revoke … from public, anon, authenticated`, then `grant … to authenticated`;
+- the `auth.uid()` check comes first, and only the customer may call it (anyone else gets `not_found`);
+- only `requested` bookings; idempotent; audited through the one-shot flag.
+
+The catch-all test pins **13** definer functions, and the `anon` list is still `keepalive` and `quote_price`. **Correct.**
+
+**Invoker switch (W4-9).**
+- `check_pro_zips` now runs as the writer, who can read `service_areas`.
+- `check_pro_availability` counts, checks overlap and locks under the pro's own RLS. Every writer is the pro themself (`with check pro_id = auth.uid()`) or the owner, so the rows it sees are all the rows that matter. If the lock or the read were refused, the write would fail, which fails closed.
+- `check_pro_application` and `check_pro_name` stay definer for the reasons stated in the migration.
+
+**Accepted.**
+
+**`private.rate_counters`, `rate_limit_hit` and `prune_counters`.** All are in `private`, with RLS on, no policies and no client grant or execute. `prune_counters` is invoker, so it runs as the pg_cron owner. The pg_cron block never fails the migration, but it also **hides** a failure behind a notice (Z4). **Accepted, with a post-apply check.**
+
+Other section 21 findings now fixed in the migration:
+- W4-1: the quota;
+- W4-3: `db_user`, plus an audit row for every pro change;
+- W4-4: `max_assignments`;
+- W4-5: `cleanName` and `textContent`;
+- W4-8: reserved names plus a name-change audit, with look-alike letters as a stated limit.
+
+### 22.4 Marketplace pages and the shell
+
+**Met:**
+- The address, access notes and customer name stay in module memory only. They are cleared on `pagehide` and when the hash changes.
+- Names pass through `cleanName`, which strips bidi, invisible and control characters, and are shown with `textContent`.
+- No HTML sink in `src/`.
+- `h()` sets `text` with `textContent`.
+- The pro-profile back link is a fixed `/pros/` path plus a stored `location.search`, so it cannot become a scheme.
+- Every form is `method="post"`.
+- The application draft in `sessionStorage` holds no consent fields; the consent boxes start unchecked every time.
+- The shell shows the Agents link only when `profiles.role === 'super_admin'`. It is cosmetic; the server decides.
+- `/agents/` is a 301 to `/console/`, so the console headers always apply.
+
+One gap: the draft holds the legal name and phone and is not cleared on sign-out (Z3).
+
+### 22.5 Lloyd's questions
+
+1. **`unassign_pro` does not check `scheduled_at`: confirmed harmless, not a finding.** It changes only a `requested` booking of the caller's own.
+   - A pending pro never had the address or the notes, which start at `accepted`.
+   - No money moves.
+   - The outcome, a past-dated `requested` booking with no pro, is exactly what lazy expiry (E3) already handles.
+   - The call still costs rate budget, and `max_assignments` still bounds re-assignment.
+
+   Adding the same check as `assign_pro` would be symmetry only. Optional.
+2. **docs/03 §4 console error tables:** accurate against the code, except for the items in Z2.
+
+### 22.6 Findings
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| Z1 | **Medium** | **The background job ignores the Blobs kill switch** (K2, K3, P10 not met). `agent-job-background` reads `CONSOLE_ENABLED` once at start and never reads `console-flags/enabled`. `runJob` checks nothing before each Claude call. In an incident, turning the Blobs flag off (the fast switch) leaves running jobs going for up to 13 minutes and 12 Claude calls (at most 2 jobs). An env change needs a redeploy and does not stop a running invocation either. No commit is possible, because Approve passes `assertEnabled`; the exposure is spend, reads through the PAT and a saved proposal | `agent-job-background.ts`, `_lib/console/agent-loop.ts` | Inject an `isEnabled()` dependency (the same rule as `assertEnabled`: env exactly `"true"`, and the Blobs flag read with strong consistency, failing closed on an error). Call it after the claim and before every Claude call; when it is off, stop with a checkpoint and `status: "error"`, code `disabled`, and audit it. Vitest: flag off before step 2 → no second call to the Claude mock; a Blobs read error → stop | Linus; test Tessa |
+| Z2 | Low | **docs/03 §4 is wrong about CSRF.** The router row says "CSRF on POST", and the actions table shows "—" for `session`, `agents`, `job` and `proposal`. The code correctly requires `X-Console-CSRF` on every action after login (CL-5, W2-2c). Someone "fixing" the code to match the doc would reopen W2-2. Smaller items: the `agents` response also has `knowledge_files` (a count; accepted, but A4 said four keys); `405 method_not_allowed` is missing from the general table; `413 payload_too_large` applies to every JSON body, not only the webhook; a non-JSON body is `400 invalid_input` (C5 said 415) | `docs/03-architecture.md` §4 | Fix the router row and the four action rows ("X-Console-CSRF"). Add the `agents` field, the 405 row and the wider 413. Note that C5 uses 400 | Lloyd, Linus |
+| Z3 | Low | **The pro application draft survives sign-out.** `cc.applyDraft` (legal name, phone) stays in `sessionStorage`. On a shared device, the next person in the same tab sees it prefilled | `src/auth/flows.ts` `ACCOUNT_STATE_KEYS` (denied path), `src/pages/pro-apply.ts` | Add `cc.applyDraft` to the keys cleared on sign-out, through Git. Unit test | Vera (Piper informs) |
+| Z4 | Low | **The pg_cron block can fail silently.** `exception when others` turns any error into a notice, so on live the prune job may simply not exist | migration `…100400` | Post-apply check for the lead: `select jobname, schedule from cron.job where jobname = 'cleanconnect-prune-counters'` returns one row. If not, enable pg_cron in the Dashboard and run the `cron.schedule` line by hand | Lead (Rowan writes the line in the runbook) |
+| Z5 | Low | **K2 has no test:** a Blobs error while reading the kill switch is not tested (the code fails closed) | `tests/unit/console-functions.test.ts` | Add it, plus the Z1 tests | Tessa |
+| Z6 | Low | **A corrupt record uses up an approval.** Approve takes the daily approval before `approveProposal` re-hashes the record and checks the diff. A corrupt record (`proposal_changed`, `diff_incomplete`) therefore costs one of the 5 approvals. Nothing can create such a record today | `console.ts` `approve` | Optional: run the record checks before `take`. Accepted as is | Linus |
+| Z7 | Low | **CL-15 and CL-16 cannot be traced.** No code, test or doc names them | — | The orchestrator gives me the two texts from my earlier hand-off, or Linus names the tests. I then update 22.1 | Orchestrator, Linus |
+
+No Critical or High finding.
+
+### 22.7 Risks that remain accepted (status at the push)
+
+- **W2-1:** an unknown `kid` costs two upstream calls. Accepted for the console. The local JWKS cache is needed before the first claims-mode route ships (bookings).
+- **Guard #3 (lead action):** the legacy JWT secret and the legacy API keys stay live until the lead runs the runbook (W2-6 order) on both projects.
+- **TOTP freshness (#6):** still a lead decision.
+- **Console gates that only the lead can meet** (before `CONSOLE_ENABLED=true` in production):
+  - G1: the PAT scope screenshot;
+  - G3: the `main` ruleset (no force push, no deletion);
+  - G6: no branch or fork builds;
+  - G7: the Functions scope only;
+  - S7: Production-only secrets;
+  - K9: the kill-switch drill.
+- **W4-2:** a phase 5 gate.
+- **W4-6:** `jobs_completed` can be inflated while payments are off. Rank or display carefully.
+- **W4-7:** a pending pro still reads the booking row; column grants are needed before phase 5.
+- **W4-8:** look-alike letters in public names; backed by the audit table.
+- **B9:** owner-editable size drives the price. No money moves while payments are off.
+- **The site and its migrations:** the site stays behind visitor protection. Migrations are applied to live only by the lead, after the 21.5 pre-flight, plus Z4's post-apply check.
+
+### 22.8 Verdict
+
+**GO for the push to `main`, with conditions.** No Critical or High finding.
+
+The console fails closed in production until it is configured:
+- `CONSOLE_ENABLED` unset → `503` on every route;
+- no `ANTHROPIC_API_KEY` → no Claude call;
+- no `JOB_SIGNING_SECRET` → no job.
+
+Conditions:
+1. **Z1 blocks enabling agent jobs**, not the push. Until Linus's fix and tests land, production must not have both `ANTHROPIC_API_KEY` and `JOB_SIGNING_SECRET` set with `CONSOLE_ENABLED=true`. If they are already set, unset `JOB_SIGNING_SECRET`: `agent-job` then answers `503 jobs_not_configured`, while chat, login, Approve and Reject keep their full gate.
+2. The 22.7 lead items are done before `CONSOLE_ENABLED=true` in production.
+3. Z2 to Z7: fix, or a dated owner, before public launch. Z3 before the pro application leaves visitor protection.
+4. The uncommitted working-tree changes I saw at `be131fe` were reviewed as docs: `.claude/skills/netlify-platform/SKILL.md`, docs 03, 04, 05 and 07, ADR 0003, `pro-flows.md`, the Netlify knowledge note, and `playwright.config.ts`, which only turns off server reuse. Anything else committed after `be131fe` is outside this sign-off.
+
+---
+
 ## Sources
 
 Supabase (canonical page, then the raw source actually fetched on 2026-12-08):

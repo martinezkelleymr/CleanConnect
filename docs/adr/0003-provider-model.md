@@ -594,7 +594,7 @@ New states that need EN/ES copy (Wren): "Choose a pro" / "Any available pro"; "W
 19. P1 calls `assign_pro` on C's booking (a pro assigning themself) → `not_found`. A stranger → `not_found`. `anon` → `42501`.
 20. Replace pending P1 with P1b → `reassign_pro`. After P1 accepts, any assign → `invalid_transition`. On a cancelled or expired booking → `invalid_transition`.
 21. After P1 declines, C re-assigns P1 → `pro_unavailable`; the lead's update to P1 → ok.
-21b. `unassign_pro` (built; 09 "unassign_pro" block): authenticated-only execute, definer with an empty `search_path`; a pending assigned booking → `unassigned`, `pro_id` and `pro_assigned_at` null, status still `requested`, one `unassign_pro` event; again → `unassigned` (no new event); a never-assigned booking → `unassigned`; accepted or cancelled → `invalid_transition`; null → `invalid_input`; unknown or someone else's → `not_found` (all returned, not raised); every call (success, no-op or refusal) counts toward the shared rate budget, and the 61st in the hour raises `rate_limited` and changes nothing; a pro or another customer → `not_found`. **Not yet asserted:** that an `unassign_pro` row does not count toward `assignment_limit` (follow-up for Tessa).
+21b. `unassign_pro` (built; 09 "unassign_pro" block): authenticated-only execute, definer with an empty `search_path`; a pending assigned booking → `unassigned`, `pro_id` and `pro_assigned_at` null, status still `requested`, one `unassign_pro` event; again → `unassigned` (no new event); a never-assigned booking → `unassigned`; accepted or cancelled → `invalid_transition`; null → `invalid_input`; unknown or someone else's → `not_found` (all returned, not raised); every call (success, no-op or refusal) counts toward the shared rate budget, and the 61st in the hour raises `rate_limited` and changes nothing; a pro or another customer → `not_found`. Also asserted: `unassign_pro` rows do not count toward `assignment_limit` (4 assigns and 3 unassigns still allow the 5th assign; the 6th is refused).
 22. Two parallel assignments of P1 to two overlapping bookings (two sessions, or `lock_timeout` plus sequential with the first uncommitted): exactly one wins.
 23. The trigger, as owner with no JWT claims: assigning an inactive pro → `pro_unavailable`; assigning a paused pro (trust-only) → ok, with a `lead_assign_pro` event (actor null); assigning on an `accepted` booking → `invalid_transition`; unassign from `accepted` with status back to `requested` → ok, `lead_unassign_pro`, `pro_assigned_at` null.
 
@@ -716,8 +716,23 @@ drop function public.complete_job(uuid);
 drop function public.get_job_access(uuid);
 drop function public.my_jobs();
 drop function public.unassign_pro(uuid);
+drop function public.unassign_pro(uuid);
 drop function public.assign_pro(uuid, uuid);
 drop function public.list_available_pros(uuid, text, timestamptz);
+-- 2b. Rate limit and scheduled prune (W4-1, W4-10). The two RPC families above called rate_limit_hit, so drop it after them.
+--     pg_cron is optional (the up migration skips it where it does not exist), so unschedule only if the job is there.
+--     The pg_cron extension itself stays installed (Supabase manages it, and other jobs may use it).
+do $down$
+begin
+  if exists (select 1 from pg_namespace where nspname = 'cron') then
+    if exists (select 1 from cron.job where jobname = 'cleanconnect-prune-counters') then
+      perform cron.unschedule('cleanconnect-prune-counters');
+    end if;
+  end if;
+end $down$;
+drop function private.prune_counters();
+drop function private.rate_limit_hit(uuid);
+drop table private.rate_counters;
 -- 3. bookings.
 drop trigger bookings_check_pro on public.bookings;
 drop function private.check_booking_pro();
@@ -730,6 +745,9 @@ drop table public.pro_applications;  drop function private.check_pro_application
 drop table public.pro_availability;  drop function private.check_pro_availability();
 drop table public.pro_services;
 -- 5. pros.
+drop trigger pros_check_name on public.pros;                    -- W4-8: reserved names and the name-change audit
+drop function private.check_pro_name();
+drop table private.pro_name_changes;                            -- audit history of name changes goes with it (export first if wanted)
 drop trigger pros_check_zips on public.pros;
 drop function private.check_pro_zips();
 drop policy "pros: a customer reads the pro on their own booking" on public.pros;
@@ -739,7 +757,10 @@ alter table public.pros drop column public_name, drop column languages, drop col
 revoke select, update on public.pros from anon, authenticated;
 grant select (id, bio, service_zips, hourly_floor_cents, rating, active) on public.pros to anon, authenticated;
 grant update (bio, service_zips) on public.pros to authenticated;
--- 6. Reference data and constants.
+-- 6. Audit-table additions (W4-3, F10). booking_events keeps its rows; only the added column and index go.
+drop index private.booking_events_booking_idx;
+alter table private.booking_events drop column db_user;
+-- 7. Reference data and constants.
 drop table public.service_areas;
 drop function private.provider_rules();
 commit;
