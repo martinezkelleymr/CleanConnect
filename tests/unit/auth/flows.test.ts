@@ -249,16 +249,17 @@ describe('logOut', () => {
       sessionStorage.setItem('cc.next', '/x');
       sessionStorage.setItem('cc.recovery', '1');
       sessionStorage.setItem('cc.pendingEmail', 'ana@example.com');
+      sessionStorage.setItem('cc.applyDraft', JSON.stringify({ legalName: 'Ana Perez', phone: '305-555-0100' }));
       localStorage.setItem('cc.pendingReset', JSON.stringify({ email: 'ana@example.com', at: Date.now() }));
       localStorage.setItem('cc.quoteDraft', 'keep');
     };
     const expectCleared = () => {
-      for (const k of ['cc.next', 'cc.recovery', 'cc.pendingEmail']) expect(sessionStorage.getItem(k)).toBeNull();
+      for (const k of ['cc.next', 'cc.recovery', 'cc.pendingEmail', 'cc.applyDraft']) expect(sessionStorage.getItem(k)).toBeNull();
       expect(localStorage.getItem('cc.pendingReset')).toBeNull();
       expect(localStorage.getItem('cc.quoteDraft')).toBe('keep'); // the anonymous draft is not account data
     };
 
-    it.each(['local', 'global'] as const)("'%s' clears pendingEmail, pendingReset and the app caches", async (scope) => {
+    it.each(['local', 'global'] as const)("'%s' clears pendingEmail, pendingReset, applyDraft and the app caches", async (scope) => {
       seed();
       expect(await logOut(scope)).toEqual({ ok: true, data: undefined });
       expectCleared();
@@ -283,6 +284,7 @@ describe('logOut', () => {
       c.auth.signOut.mockResolvedValueOnce({ error: authError(undefined, 0, 'AuthRetryableFetchError') });
       expect((await logOut('global')).ok).toBe(false);
       expect(sessionStorage.getItem('cc.pendingEmail')).toBe('ana@example.com');
+      expect(sessionStorage.getItem('cc.applyDraft')).not.toBeNull();
       expect(localStorage.getItem('cc.pendingReset')).not.toBeNull();
       expect(pwa.clearAppCaches).not.toHaveBeenCalled();
     });
@@ -470,6 +472,7 @@ describe('onAuthChange', () => {
   it('on SIGNED_OUT clears account state in both stores and the app caches (also for another tab)', () => {
     vi.useFakeTimers();
     sessionStorage.setItem('cc.pendingEmail', 'ana@example.com');
+    sessionStorage.setItem('cc.applyDraft', '{"legalName":"Ana Perez","phone":"305-555-0100"}');
     localStorage.setItem('cc.pendingReset', '{}');
     onAuthChange(vi.fn());
     const handler = c.auth.onAuthStateChange.mock.calls[0]![0] as (e: string, s: unknown) => void;
@@ -477,6 +480,7 @@ describe('onAuthChange', () => {
     expect(pwa.clearAppCaches).not.toHaveBeenCalled();
     handler('SIGNED_OUT', null);
     expect(sessionStorage.getItem('cc.pendingEmail')).toBeNull();
+    expect(sessionStorage.getItem('cc.applyDraft')).toBeNull();
     expect(localStorage.getItem('cc.pendingReset')).toBeNull();
     expect(pwa.clearAppCaches).toHaveBeenCalledTimes(1);
   });

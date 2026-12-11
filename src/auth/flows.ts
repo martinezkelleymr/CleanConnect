@@ -227,12 +227,13 @@ export async function updateProfile(input: { display_name?: string | null; local
   }
 }
 
-const ACCOUNT_STATE_KEYS = ['cc.next', 'cc.recovery', 'cc.pendingEmail', 'cc.pendingReset'];
+const ACCOUNT_STATE_KEYS = ['cc.next', 'cc.recovery', 'cc.pendingEmail', 'cc.pendingReset', 'cc.applyDraft'];
 
 /**
- * Drops what is tied to the account from this tab (B6): the saved `next`, the recovery flag and the prefilled
- * addresses. cc.pendingEmail is in sessionStorage; cc.pendingReset may sit in localStorage (installed app), so both
- * stores are cleared. The anonymous quote draft is not touched.
+ * Drops what is tied to the account from this tab (B6): the saved `next`, the recovery flag, the prefilled
+ * addresses and the pro application draft (cc.applyDraft: legal name and phone, docs/06 §22 Z3). cc.pendingEmail and
+ * cc.applyDraft are in sessionStorage; cc.pendingReset may sit in localStorage (installed app), so both stores are
+ * cleared. The anonymous quote draft is not touched.
  */
 function clearAccountState(): void {
   for (const store of ['sessionStorage', 'localStorage'] as const) {
