@@ -11,7 +11,7 @@
   "account.lead": "Reserve una limpieza o revise las que ya reservó.",
   "account.loading": "Cargando su cuenta...",
   "account.logout.action": "Cerrar sesión",
-  "account.logout.hint": "Cierra la sesión solo en este dispositivo.",
+  "account.logout.hint": "Se cierra la sesión solo en este dispositivo.",
   "account.logoutAll.action": "Cerrar sesión en todos los dispositivos",
   "account.logoutAll.hint": "Termina su sesión en todos lados, incluido este dispositivo.",
   "account.meta.title": "Su cuenta",
