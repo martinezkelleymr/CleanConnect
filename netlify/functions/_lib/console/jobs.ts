@@ -83,7 +83,14 @@ const clip = (s: string, n: number) => {
 /** Argus budget ruling 3: at most this many jobs queued or running (not stalled) at once. */
 export const MAX_ACTIVE_JOBS = 2;
 
-/** Jobs that are queued or running and not stalled (stalled jobs no longer call Claude). */
+/**
+ * Jobs that are queued or running and not stalled (stalled jobs no longer call Claude, and a stalled queued job can
+ * no longer start).
+ * Known limit: the store lists keys in key order and the keys are random UUIDs, so `slice(-limit)` is NOT the newest
+ * `limit` jobs. Past `limit` stored jobs, an active job can be missed and the count can read low (more than
+ * MAX_ACTIVE_JOBS could run). Fine at today's volume (10 jobs a day per user); a time-ordered index key or pruning of
+ * old job records is needed before the store holds 500 jobs.
+ */
 export async function countActiveJobs(store: BlobStore, now: number, limit = 500): Promise<number> {
   const { blobs } = await store.list({ prefix: 'j/' });
   let n = 0;
@@ -154,9 +161,16 @@ export interface JobView {
   resumable: boolean;
 }
 
-/** What `GET /api/console/job/:id` returns. Running with no update for 2 minutes is reported as stalled. */
+/**
+ * What `GET /api/console/job/:id` returns. `running` with no update for 2 minutes is reported as stalled, and so is
+ * `queued` (Lloyd's review): Netlify answers 202 to every background trigger, so a run that fails before the claim
+ * (bad or late signature, bad body, a Blobs error, the function never starting) leaves the job `queued` for ever.
+ * Without this, two such jobs would count as active against MAX_ACTIVE_JOBS and block every new job with 429.
+ * A stalled `queued` job can never start later: its only trigger is minted at creation and is refused once it is
+ * older than TRIGGER_MAX_AGE_S (60 s), well before STALL_MS (120 s). So resuming it cannot run the same work twice.
+ */
 export function jobView(job: JobRecord, now: number): JobView {
-  const stalled = job.status === 'running' && now - Date.parse(job.updated_at) > STALL_MS;
+  const stalled = (job.status === 'running' || job.status === 'queued') && now - Date.parse(job.updated_at) > STALL_MS;
   const status = stalled ? 'stalled' : job.status;
   return {
     id: job.id, agent: job.agent, status, events: job.events, proposal_id: job.proposal_id ?? null,
