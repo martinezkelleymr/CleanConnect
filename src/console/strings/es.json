@@ -87,6 +87,7 @@
   "console.job.stalled": "La tarea dejó de responder. Puedes reanudarla.",
   "console.job.start": "Iniciar tarea del agente",
   "console.job.starting": "Iniciando la tarea del agente...",
+  "console.job.stopped": "La tarea se detuvo porque se desactivó la consola. Puedes reanudarla cuando la consola vuelva a estar activa.",
   "console.job.title": "Tarea del agente",
   "console.job.working": "{name} está trabajando en ello. Puede tardar unos minutos.",
   "console.loading": "Comprobando su acceso...",

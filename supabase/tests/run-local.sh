@@ -23,3 +23,5 @@ for f in "$ROOT"/migrations/*.sql; do
 done
 echo "pgTAP:"
 pg_prove --ext .sql -h "$DATA" -p "$PORT" -U postgres -d t "$ROOT"/tests/database/*.test.sql
+echo "parallel assignment (two sessions):"
+bash "$ROOT/tests/concurrency/parallel-assign.sh" "$DATA" "$PORT" t postgres

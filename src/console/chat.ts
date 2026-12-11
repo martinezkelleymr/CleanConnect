@@ -181,7 +181,8 @@ function jobStatusText(v: JobView | null, err: string | null): string {
     case 'done': return t('console.job.done');
     case 'paused': return t('console.job.paused');
     case 'stalled': return t('console.job.stalled');
-    case 'error': return errorText(new ApiError(200, v.error === 'refusal' ? 'agent_error' : (v.error ?? 'agent_error')), 'job');
+    case 'error': if (v.error === 'disabled') return t('console.job.stopped'); // Z1: stopped by the kill switch
+      return errorText(new ApiError(200, v.error === 'refusal' ? 'agent_error' : (v.error ?? 'agent_error')), 'job');
     default: return t('console.error.generic');
   }
 }

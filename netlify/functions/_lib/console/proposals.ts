@@ -239,22 +239,38 @@ async function forceState(store: BlobStore, id: string, next: ProposalState): Pr
   throw new ConsoleError(503, 'retry_later', { details: ['could not record proposal state'] });
 }
 
+/**
+ * The record checks of Approve, with no state change: row C6 (bound to what the human saw, and the record still being
+ * what was hashed) and CL-1 (a stored diff cut short or missing is never committed). Audits and throws 409.
+ */
+async function assertRecordSound(proposal: Proposal, input: ApproveInput, audit: AuditWriter | null): Promise<void> {
+  if (typeof input.contentHash !== 'string' || input.contentHash !== proposal.content_hash || contentHash(proposal) !== proposal.content_hash) {
+    await audit?.({ event: 'approve_failed', userId: input.userId, proposalId: proposal.id, code: 'proposal_changed' });
+    throw new ConsoleError(409, 'proposal_changed');
+  }
+  if (!Array.isArray(proposal.diffs) || proposal.diffs.length !== proposal.files.length || proposal.diffs.some((d) => d.truncated)) {
+    await audit?.({ event: 'approve_failed', userId: input.userId, proposalId: proposal.id, code: 'diff_incomplete' });
+    throw new ConsoleError(409, 'diff_incomplete');
+  }
+}
+
+/**
+ * Z6: the same record checks as approveProposal, run by console.ts BEFORE it takes one of the day's approvals or a
+ * deploy slot, so a corrupt record (proposal_changed, diff_incomplete) costs neither. approveProposal runs them again.
+ */
+export async function checkProposalRecord(store: BlobStore, input: ApproveInput, audit: AuditWriter | null): Promise<void> {
+  const { proposal } = await load(store, input.id);
+  await assertRecordSound(proposal, input, audit);
+}
+
 export async function approveProposal(store: BlobStore, github: Committer, input: ApproveInput,
   audit: AuditWriter | null, now = Date.now()): Promise<{ commit_sha: string; commit_url: string; already_committed: boolean }> {
   const { proposal, state, etag } = await load(store, input.id);
   const id = proposal.id;
   const stamp = new Date(now).toISOString();
 
-  // Row C6: bound to what the human saw, and to the record still being what was hashed. No GitHub call otherwise.
-  if (typeof input.contentHash !== 'string' || input.contentHash !== proposal.content_hash || contentHash(proposal) !== proposal.content_hash) {
-    await audit?.({ event: 'approve_failed', userId: input.userId, proposalId: id, code: 'proposal_changed' });
-    throw new ConsoleError(409, 'proposal_changed');
-  }
-  // CL-1: a stored proposal whose diff was cut short is never committed (nothing like it is created any more).
-  if (!Array.isArray(proposal.diffs) || proposal.diffs.length !== proposal.files.length || proposal.diffs.some((d) => d.truncated)) {
-    await audit?.({ event: 'approve_failed', userId: input.userId, proposalId: id, code: 'diff_incomplete' });
-    throw new ConsoleError(409, 'diff_incomplete');
-  }
+  // Row C6 and CL-1, again here (Z6 runs them before the approval is taken too). No GitHub call otherwise.
+  await assertRecordSound(proposal, input, audit);
   if (state.status === 'committed') {
     throw new ConsoleError(409, 'already_committed', { data: { commit_sha: state.commit_sha ?? null, commit_url: state.commit_url ?? null } });
   }

@@ -20,7 +20,7 @@ import { createAuditLog, hashIp } from './audit';
 import type { BlobStore } from './common';
 import { STRONG } from './common';
 import type { ConsoleSession, TokenFacts } from './cookie';
-import { MIN_SECRET_BYTES, checkConsoleCsrf, clearCookie, readSession, revokeSid } from './cookie';
+import { MIN_SECRET_BYTES, SECRET_ENV, checkConsoleCsrf, clearCookie, readSession, revokeSid } from './cookie';
 
 export type Env = Record<string, string | undefined>;
 
@@ -64,7 +64,6 @@ export interface Gate {
   ip: string | null;
 }
 
-/** CONSOLE_COOKIE_SECRET, or null when unset or short (the console is then off). */
 /**
  * CL-9 (Argus, lead 2026-12-10): the deploy context comes from the function's `context.deploy.context`, never from a
  * CONTEXT environment variable. Any CONTEXT in the base env is dropped; without a deploy context there is none, so
@@ -76,8 +75,9 @@ export function envWithDeployContext(base: Env, context: unknown): Env {
   return typeof c === 'string' && c ? { ...rest, CONTEXT: c } : rest;
 }
 
+/** CONSOLE_COOKIE_SECRET (cookie.ts SECRET_ENV, CL-15), or null when unset or short (the console is then off). */
 export function cookieSecret(env: Env): string | null {
-  const s = env.CONSOLE_COOKIE_SECRET;
+  const s = env[SECRET_ENV];
   return s && Buffer.byteLength(s) >= MIN_SECRET_BYTES ? s : null;
 }
 
@@ -92,20 +92,34 @@ export function siteOriginOf(env: Env): string | null {
 }
 
 /**
- * Kill switch, fastest layer last read: CONSOLE_ENABLED must be exactly "true" (unset = off, .env.example), the
- * cookie secret and the site URL must be set, and the Blobs flag `console-flags/enabled` must not be false.
- * A Blobs failure counts as off (fail closed).
+ * The kill switch itself (docs/04 section 3.5, docs/06 rows K1, K2, K3), the one reader for every console function
+ * and the background job (Z1):
+ * - K1: CONSOLE_ENABLED must be exactly "true" (unset, "TRUE", " true", "1" are off; .env.example).
+ * - K2: the Blobs flag `console-flags/enabled`, read with strong consistency, must read as on. No key at all is on
+ *   (the flag is only set to turn the console off); `true` and `{ "enabled": true }` are on. Anything else (`false`,
+ *   `{ "enabled": false }`, a number, a string, a value that is not JSON) is off.
+ * - Any read error is off (fail closed). Never throws.
+ */
+export async function killSwitchAllows(env: Env, flags: BlobStore): Promise<boolean> {
+  if (env.CONSOLE_ENABLED !== 'true') return false;
+  let flag: unknown;
+  try {
+    flag = await flags.get('enabled', STRONG);
+  } catch {
+    return false;
+  }
+  if (flag === null || flag === undefined || flag === true) return true;
+  return typeof flag === 'object' && !Array.isArray(flag) && (flag as { enabled?: unknown }).enabled === true;
+}
+
+/**
+ * Step 0 of every console route: the kill switch (killSwitchAllows), plus the cookie secret and the site URL must be
+ * set. Off → 503 disabled.
  */
 export async function assertEnabled(deps: ConsoleDeps): Promise<void> {
   const off = () => httpError(503, 'disabled', retryAfter(60));
-  if (deps.env.CONSOLE_ENABLED?.trim() !== 'true' || !cookieSecret(deps.env) || !siteOriginOf(deps.env)) throw off();
-  let flag: unknown;
-  try {
-    flag = await deps.store('console-flags').get('enabled', STRONG);
-  } catch {
-    throw off();
-  }
-  if (flag === false || (flag && typeof flag === 'object' && (flag as { enabled?: unknown }).enabled === false)) throw off();
+  if (!cookieSecret(deps.env) || !siteOriginOf(deps.env)) throw off();
+  if (!(await killSwitchAllows(deps.env, deps.store('console-flags')))) throw off();
 }
 
 const ipOf = (req: Request, context: unknown): string | null => {

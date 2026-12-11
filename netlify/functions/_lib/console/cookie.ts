@@ -5,7 +5,8 @@
 // Ported from knowledge/security-expert/examples/01-console-session.mjs (Argus's reference, with tests).
 // Differences: TypeScript, async scrypt (does not block the event loop), the hash format from the skill
 // (`scrypt$N$r$p$salt$hash`), and the revoked-sid list in the `console-sessions` Blobs store. The HMAC key is the env
-// var CONSOLE_COOKIE_SECRET (canonical name in .env.example; docs/04 and docs/06 still call it CONSOLE_SESSION_SECRET).
+// var CONSOLE_COOKIE_SECRET (CL-15: the one name in .env.example, docs/04 and docs/06; earlier drafts said
+// CONSOLE_SESSION_SECRET).
 //
 // The cookie payload is { sid, sub, session_id, aal, iat, last, exp }. sub, session_id and aal come from the verified
 // access token at login (aal is always aal2). On EVERY request the guard's verified values must match; a mismatch

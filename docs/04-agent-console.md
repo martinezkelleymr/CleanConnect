@@ -184,8 +184,8 @@ export const config: Config = {
 ### 3.5 Kill switch: three layers (fastest first)
 
 1. **Provider revoke** (seconds, no deploy): revoke the GitHub PAT in GitHub; disable the Anthropic API key in the Anthropic Console. Approve and chat then fail closed.
-2. **Blobs flag** (seconds, no deploy): set `console-flags` → `enabled = false` with the Netlify CLI. Every console function reads it first (strong consistency) and returns `503 disabled`.
-3. **Env + redeploy** (minutes, costs one deploy): `CONSOLE_ENABLED=false` in the Production context, then redeploy.
+2. **Blobs flag** (seconds, no deploy): set `console-flags` → `enabled = false` with the Netlify CLI. Every console function reads it first (strong consistency) and returns `503 disabled`. A running background job reads it before each Claude call and stops with code `disabled` (§5). The flag reads as **on** only when the key is absent, `true` or `{"enabled": true}`; any other value, or a read error, is off (fail closed). To turn the console back on, delete the key or set it to `true`.
+3. **Env + redeploy** (minutes, costs one deploy): `CONSOLE_ENABLED=false` in the Production context, then redeploy. Only the exact value `"true"` is on. A running job keeps the env it started with, so use layer 2 to stop jobs that are already running.
 
 A fourth lever is always available: demote the lead's role or delete their sessions in the SQL editor (06 §3). After an incident, follow the release-and-incident skill.
 
@@ -355,6 +355,7 @@ The function **validates the input itself** (the path policy in §3.6, sizes, UT
    - After each step it writes progress events to Blobs with `consistency: "strong"`, e.g. `{status:"running", events:[...], updatedAt}`.
    - It stops by about **13 min** of wall-clock time and saves a "continue" checkpoint (the message history) so the user can resume the job in a new run.
    - On a budget error (§3.4) it stops at once, saves the checkpoint and ends with `status:"error"`, code `budget_reached`. It never retries the step.
+   - **Kill switch (§3.5, docs/06 Z1, K3, P10):** it reads the switch right after the claim and again **before every Claude call**, with the same reader as every console route (`runtime.ts` `killSwitchAllows`). When it is off, or the read fails, the job stops at once, saves the checkpoint, ends with `status:"error"`, code `disabled`, and writes a `kill_switch` audit entry (code `job_stopped`). The console shows "The job stopped because the console was turned off" (EN/ES) and offers Resume once the console is back on.
 3. The client polls `GET /api/console/job/:id` every 2–3 s, or uses exponential backoff up to 10 s, and renders the events. When the job ends with `status:"proposal_ready"`, the diff view opens (`GET /api/console/proposal/:id`).
 4. Background functions are fire-and-forget and give no automatic retry guarantee to the client. The job record is the source of truth: if `updatedAt` is older than 2 min while the status is `running`, report `stalled` and offer a resume from the checkpoint.
 5. Polling counts against Netlify rule 2 (30 per 60 s). Polling every 3 s uses 20 of them; keep it at that pace or slower.

@@ -178,8 +178,8 @@ test('320px: no sideways scroll on the shell pages', async ({ page }) => {
   }
 });
 
-// Known gap (Sable): a long unbreakable word in .env-table cells makes /guide/ 3px wider than 320px.
-test.fixme('320px: /guide/ has no sideways scroll', async ({ page }) => {
+// Was a known gap (a long word in .env-table cells made /guide/ 3px too wide); fixed, so now a normal test.
+test('320px: /guide/ has no sideways scroll', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await open(page, '/guide/', 'en');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);

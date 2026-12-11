@@ -87,6 +87,7 @@
   "console.job.stalled": "The job stopped responding. You can resume it.",
   "console.job.start": "Start agent job",
   "console.job.starting": "Starting the agent job...",
+  "console.job.stopped": "The job stopped because the console was turned off. You can resume it once the console is back on.",
   "console.job.title": "Agent job",
   "console.job.working": "{name} is working on it. This can take a few minutes.",
   "console.loading": "Checking your access...",

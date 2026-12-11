@@ -26,7 +26,7 @@ import { clearCookie, csrfToken, issueSession, revokeSid, verifyPassword } from 
 import { DEPLOY_LIMIT, DEPLOY_WARN_AT, causesDeploy, deploysThisMonth, releaseDeploy, reserveDeploy } from './_lib/console/deploys';
 import { GitHubClient, readGitHubConfig, tokenExpiresSoon } from './_lib/console/github';
 import { MAX_ACTIVE_JOBS, countActiveJobs, createJob, getJob, jobView, signTrigger, updateJob, validateJobBody } from './_lib/console/jobs';
-import { approveProposal, getProposalView, lastCommitted, prepareProposal, rejectProposal, saveProposal } from './_lib/console/proposals';
+import { approveProposal, checkProposalRecord, getProposalView, lastCommitted, prepareProposal, rejectProposal, saveProposal } from './_lib/console/proposals';
 import type { ConsoleDeps, Gate } from './_lib/console/runtime';
 import { assertEnabled, blobsStore, defaultCounters, envWithDeployContext, passGate, reply } from './_lib/console/runtime';
 
@@ -243,6 +243,8 @@ async function approve(req: Request, deps: ConsoleDeps, gate: Gate, id: string):
   if (view.status === 'committed') throw new ConsoleError(409, 'already_committed', { data: { commit_sha: view.commit_sha, commit_url: view.commit_url } });
   if (view.status !== 'pending' && view.status !== 'committing') throw new ConsoleError(409, 'invalid_transition', { data: { status: view.status } });
   if (contentHash !== view.content_hash) throw new ConsoleError(409, 'proposal_changed');
+  // Z6: re-hash the stored record and check its diffs before taking an approval or a deploy slot.
+  await checkProposalRecord(proposals, { id, contentHash, userId: gate.userId }, gate.audit);
 
   const now = deps.now();
   const counters = deps.counters();

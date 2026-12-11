@@ -11,7 +11,7 @@
 // constant time, refuses a ts more than 60 s old or 5 s in the future, and runs the job only if it wins the single
 // queued → running compare-and-swap. A replayed or duplicated trigger therefore never runs a job twice.
 //
-// Job status codes (in-band, never an HTTP status; docs/03 section 4): error codes are budget_reached,
+// Job status codes (in-band, never an HTTP status; docs/03 section 4): error codes are disabled (kill switch, Z1), budget_reached,
 // token_budget_exhausted, agent_busy, agent_timeout, agent_error, refusal, max_tokens, github_*, no_proposal.
 
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
