@@ -135,7 +135,10 @@ test('CSRF: same Origin, Sec-Fetch-Site same-origin when present, and the sessio
   const mk = (h, method = 'POST') => new Request(`${site}/api/console/approve`, { method, headers: h });
   assert.ok(checkCsrf(mk(good), site, SECRET, sid));
   assert.ok(checkCsrf(mk({ origin: site, 'x-console-csrf': good['x-console-csrf'] }), site, SECRET, sid), 'Sec-Fetch-Site absent is allowed');
-  assert.ok(checkCsrf(mk({}, 'GET'), site, SECRET, sid), 'reads are not CSRF-checked');
+  assert.ok(checkCsrf(mk({ 'x-console-csrf': good['x-console-csrf'] }, 'GET'), site, SECRET, sid), 'GET needs the token but no Origin');
+  assert.ok(!checkCsrf(mk({}, 'GET'), site, SECRET, sid), 'GET without the token is rejected (CL-5)');
+  assert.ok(!checkCsrf(mk({ 'x-console-csrf': csrfToken(SECRET, 'c'.repeat(32)) }, 'GET'), site, SECRET, sid), 'GET with another session\'s token');
+  assert.ok(!checkCsrf(mk({ 'x-console-csrf': good['x-console-csrf'], 'sec-fetch-site': 'cross-site' }, 'GET'), site, SECRET, sid));
   assert.ok(!checkCsrf(mk({ ...good, origin: 'https://evil.example' }), site, SECRET, sid));
   assert.ok(!checkCsrf(mk({ 'x-console-csrf': good['x-console-csrf'] }), site, SECRET, sid), 'missing Origin is rejected');
   assert.ok(!checkCsrf(mk({ origin: site }), site, SECRET, sid), 'missing token');

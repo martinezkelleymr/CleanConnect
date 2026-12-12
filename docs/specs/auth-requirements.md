@@ -2,7 +2,7 @@
 
 > Owner: product-strategist (Marco). Date: 2026-12-08. Status: draft for the project lead.
 > Builds on D6 (no Supabase secret key) and D7 (Supabase Auth) in the wave context. Those two entries are not yet in `docs/decisions.md`, so this spec treats them as given and does not restate their mechanics.
-> Updated 2026-12-08 with the lead's decisions: 12-character password (rule in `docs/06-security.md` section 5), support@cleanconnect.com, TOTP for super_admin, custom SMTP before launch, Maria approves the Spanish sign-in text.
+> Updated 2026-12-08 with the lead's decisions: 12-character password (rule in `docs/06-security.md` section 5), support@cleanconnect.com, TOTP for super_admin, custom SMTP before launch, Maria approves the Spanish sign-in text. **Revised 2026-12-12 for D14: no TOTP for super_admin; `aal1` is enough. TOTP scenarios are marked RETIRED (D14, 2026-12-12) and kept as history. To turn TOTP back on, see D14 in `docs/decisions.md`.**
 > Numbers are marked **[A]** (assumption, no source yet) or cite a source. No new external numbers are used in this file.
 
 ## 1. Goal and who it is for
@@ -355,7 +355,7 @@ Feature: super_admin-only Agents page, chat and Approve
     Given I am signed in as super_admin
     When I open the Agents page
     Then the server confirms my session with getUser and reads my role fresh from profiles
-    And my session is at aal2 (TOTP verified), otherwise I am refused
+    And my session at aal1 (email and password, or Google) is enough; there is no authenticator step (RETIRED (D14, 2026-12-12))
     And I then pass the console password gate (second factor, D8)
     And I see the agents
 
@@ -382,33 +382,43 @@ Feature: super_admin-only Agents page, chat and Approve
     When I try to change my own role through the API or any screen
     Then it fails and my role stays "user"
 
-  Scenario: Enroll the authenticator app (first time)
-    Given I am super_admin, signed in at aal1, and I have no TOTP factor
+  # RETIRED (D14, 2026-12-12): the three scenarios below are history, not acceptance criteria. To turn TOTP back on, see D14 in `docs/decisions.md`.
+  Scenario: [RETIRED D14] Enroll the authenticator app (first time)
+  # Given I am super_admin, signed in at aal1, and I have no TOTP factor
+  # When I open the Agents page
+  # Then I am sent to enroll an authenticator app and see no agent data
+  # And I enroll by scanning a QR code (or typing the setup key) and entering a 6-digit code
+  # And after a valid code my session is at aal2 and I can continue
+  # And the setup key is shown only on this screen and is never logged
+
+  # Scenario: Challenge on every sign-in
+  # Given I am super_admin with an enrolled TOTP factor
+  # When I log in with my password
+  # Then my session is aal1 and Agents, chat and Approve return 403 with a "verify your authenticator" code
+  # And after I enter a valid 6-digit code the session is aal2 and the same calls work
+  # And a wrong or reused code is refused with a calm message
+
+  # Scenario: Lost device
+  # Given I lost the phone that holds my authenticator
+  # Then I cannot use the console
+  # And the lead recovers the account in the Supabase SQL editor, demoting me to user first
+  # And then removes my factors and sessions, I enroll two new authenticators, and the lead grants super_admin again
+  # And there is no self-service recovery path in the app
+
+
+  Scenario: super_admin signs in without an authenticator (D14)
+    Given I am super_admin and signed in at aal1
     When I open the Agents page
-    Then I am sent to enroll an authenticator app and see no agent data
-    And I enroll by scanning a QR code (or typing the setup key) and entering a 6-digit code
-    And after a valid code my session is at aal2 and I can continue
-    And the setup key is shown only on this screen and is never logged
-
-  Scenario: Challenge on every sign-in
-    Given I am super_admin with an enrolled TOTP factor
-    When I log in with my password
-    Then my session is aal1 and Agents, chat and Approve return 403 with a "verify your authenticator" code
-    And after I enter a valid 6-digit code the session is aal2 and the same calls work
-    And a wrong or reused code is refused with a calm message
-
-  Scenario: Lost device
-    Given I lost the phone that holds my authenticator
-    Then I cannot use the console
-    And the lead recovers the account in the Supabase SQL editor, demoting me to user first
-    And then removes my factors and sessions, I enroll two new authenticators, and the lead grants super_admin again
-    And there is no self-service recovery path in the app
+    Then I am never sent to enroll or enter an authenticator code
+    And I see the console password gate (D8), and after it the agents
+    And a wrong role is still refused with 403 on every call, read fresh from profiles
+    And a factor I enrolled before D14 is not asked for a code
 
   Scenario: Audit
     Then every chat start, Approve and refusal is written to the audit log with the user id and time
 ```
 
-The aal2 gate itself (guard code, error code and routes) is specified in `docs/04-agent-console.md`, which Linus is updating. Tessa tests the criteria above against that gate. These criteria close the earlier open item on TOTP for super_admin: it is now required, not recommended.
+The aal2 gate and its error code are RETIRED (D14, 2026-12-12) (D14): the guard order is in D8 and `docs/04-agent-console.md`, with no aal2 check. Tessa tests the criteria above against the D14 guard. History: these criteria once closed the open item on TOTP for super_admin (required, not recommended); D14 reverses that.
 
 Deploy-credit note: the Approve screen keeps its "this commits to main and deploys" warning and the deploy counter (interaction-design skill).
 
@@ -465,7 +475,7 @@ Wren owns the final strings and `src/i18n/en.json` / `es.json` (same keys in bot
 8. **Email confirmation.** Required before first login (proposed). It adds friction but stops fake accounts and bad receipts. Agree? **Custom SMTP part: RESOLVED 2026-12-08.** Custom SMTP is approved and required before launch, with the provider chosen during implementation. Still open: confirm that email confirmation is required before first login.
 9. **Google.** Who owns the Google Cloud project and consent screen, and is a brand-verified consent screen needed before launch (a real name and logo, not "unverified app")?
 10. **Same email on Google and password.** Do you want accounts merged automatically when Google has verified the email? (Needs confirmation of Supabase behaviour from Rowan.)
-11. **super_admin recovery.** Partly answered 2026-12-08: a lost authenticator device is recovered by the lead in SQL with the break-glass path (demote first, remove the factors, delete sessions, re-enroll two authenticators, re-grant; 06 §16 item 4 (b)). Still open: confirm super_admin is held on one account only, and the plan if the lead loses the account or SQL editor access.
+11. **super_admin recovery.** Since D14 there is no authenticator to lose, so the break-glass path (06 §16 item 4 (b)) is RETIRED (D14, 2026-12-12). Containment of a compromised admin is in D14. Still open: confirm super_admin is held on one account only, and the plan if the lead loses the account or SQL editor access.
 12. **Webhook and scheduled functions.** The Stripe webhook and scheduled functions have no user token. OK to document them as the only exceptions, protected by the Stripe signature and a scheduled-only entry point?
 
 ## 9. Dependencies and hand-offs (via the orchestrator)
@@ -476,7 +486,7 @@ Wren owns the final strings and `src/i18n/en.json` / `es.json` (same keys in bot
 - **Tessa:** convert the Gherkin into Playwright (mobile and desktop, EN and ES, axe) and pgTAP tests (role cannot be changed; non-super_admin cannot reach console functions).
 - **Nell:** quote throttling under the 2-rule Free limit; env vars (URL and publishable key only).
 - **Piper:** booking-draft persistence across sign-up, and confirmation-link behaviour between Safari and an installed PWA on iOS.
-- **Linus:** the aal2 gate in `docs/04-agent-console.md` must match the S8 TOTP criteria (403 with a "verify your authenticator" code at aal1).
+- **Linus:** no aal2 gate and no "verify your authenticator" 403 (RETIRED (D14, 2026-12-12)); `docs/04-agent-console.md` must match the D14 guard order.
 - **Maria (via the orchestrator):** review and approve all Spanish sign-in strings.
 - **Agent-builder:** update the interaction-design skill (OTP wording) and the product-strategist knowledge notes after D6/D7 are logged.
 
@@ -488,4 +498,4 @@ Auth does not launch until all of these are true:
 2. **Custom SMTP live.** Real confirmation, reset and security emails send from the chosen provider and domain, with SPF, DKIM and DMARC passing.
 3. **Support mailbox ready.** support@cleanconnect.com exists, is configured and is monitored.
 4. **Password rule in force.** The Supabase setting matches `docs/06-security.md` section 5 (12 characters, lowercase, uppercase, digit), and the sign-up and reset screens show it.
-5. **TOTP gate in force.** A super_admin at aal1, or without an enrolled factor, cannot use the console (S8).
+5. ~~TOTP gate in force.~~ RETIRED (D14, 2026-12-12): replaced by the D14 guard order (role read fresh, then the console password). No authenticator is required.

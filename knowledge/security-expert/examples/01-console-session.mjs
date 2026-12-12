@@ -90,13 +90,12 @@ export function readSession(cookieHeader, secret, token, now = Date.now(), opts 
 // CSRF token bound to the session, returned by login and kept in page memory only (never in storage).
 export const csrfToken = (secret, sid) => sign(`csrf.${sid}`, secret);
 
-// State-changing console requests: Origin must equal the site (reject if missing), Sec-Fetch-Site must be same-origin
-// when present, and X-Console-CSRF must equal the token for this sid.
+// Every console request after login, GET included (CL-5, W2-2c): X-Console-CSRF must equal the token for this sid, and
+// Sec-Fetch-Site must be same-origin when present. On POST (any non-GET/HEAD method) Origin must also equal the site
+// (reject if missing); browsers send no Origin on a same-origin GET, so it is not required there.
 export function checkCsrf(req, siteOrigin, secret, sid) {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
-  const origin = req.headers.get('origin');
   const header = req.headers.get('x-console-csrf');
-  return origin === siteOrigin
-    && (req.headers.get('sec-fetch-site') ?? 'same-origin') === 'same-origin'
-    && header !== null && sameString(header, csrfToken(secret, sid));
+  if (header === null || !sameString(header, csrfToken(secret, sid))) return false;
+  if ((req.headers.get('sec-fetch-site') ?? 'same-origin') !== 'same-origin') return false;
+  return ['GET', 'HEAD'].includes(req.method) || req.headers.get('origin') === siteOrigin;
 }
