@@ -396,7 +396,7 @@ test.describe('sign-in has no authenticator step', () => {
     expect(touched.filter((p) => p.includes('/factors'))).toEqual([]);
   });
 
-  test('the /auth/mfa pages are gone (404), so nothing can send anyone to them', async ({ request }) => {
+  test('the /auth/mfa pages and their script entries are gone from the build', async ({ request }) => {
     for (const p of ['/auth/mfa/', '/auth/mfa/enroll/']) {
       const res = await request.get(p);
       const body = await res.text();

@@ -127,8 +127,8 @@
         <section class="guide-step" id="guide-step-5" aria-labelledby="guide-step-5-title">
           <p class="guide-step__eyebrow" data-progress-n="5">Step 5 of 7</p>
           <h2 class="steps__title steps__title--h2" id="guide-step-5-title" tabindex="-1" data-i18n="guide.step5.title">Create your account</h2>
-          <p data-i18n="guide.step5.body">Sign up with your email and confirm it, or continue with Google. Sign in once so your account exists.</p>
-          <p class="cluster"><a class="btn btn--secondary" href="/auth/signup/" data-i18n="auth.signup.title">Sign up</a></p>
+          <p data-i18n="guide.step5.body">Sign up with your email and confirm it. You will give yourself the super_admin role in the next step.</p>
+          <p class="cluster"><a class="btn btn--secondary" href="/auth/signup/" data-i18n="guide.step5.signup.action">Open the sign-up page</a></p>
         </section>
       </li>
       <li>
@@ -144,7 +144,7 @@ where id = 'YOUR-USER-ID';</code></pre>
             <p class="code-block__status" role="status"></p>
           </div>
         </div>
-          <p class="note" data-i18n="guide.step6.result">UPDATE 1 means it worked. UPDATE 0 means no account was found for that user id.</p>
+          <p class="note" data-i18n="guide.step6.result">UPDATE 1 means it worked. UPDATE 0 means the user id was not found: check the id in Authentication, then Users.</p>
         </section>
       </li>
       <li>
