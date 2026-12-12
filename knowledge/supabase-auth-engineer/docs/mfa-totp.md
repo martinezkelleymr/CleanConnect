@@ -1,6 +1,8 @@
 # MFA with an authenticator app (TOTP) for super_admin
 
-CleanConnect rule (lead decision 2026-12-08, D10.3): every `super_admin` uses TOTP in addition to the password. `super_admin` routes need `aal2`; an `aal1` session gets `403 mfa_required`. Supabase reports the level; **our guard enforces it**.
+**Status (D14, 2026-12-12): TOTP is NOT required for `super_admin`.** The project lead removed it (D14 in `docs/decisions.md` supersedes D10.3, the TOTP part of D8 and D13.4). The guard accepts `aal1`, does not read `aal`, `amr` or `factors`, no route returns `mfa_required`, and the console cookie has no `aal` field. **Everything below is kept as the design to restore** if the lead turns TOTP back on, and as reference on how Supabase MFA works; read "claims", "guard requires all three" and the enrollment sections as the old D10.3 design, not as current behavior. Order to turn it back on (D14, after a new decision entry by the lead): (a) each `super_admin` enrolls an authenticator and a backup at `aal1`, and the lead's read-only query shows a verified TOTP factor for each; (b) restore the guard step after the role check, the cookie `aal` check and the `/auth/mfa` screens (the runnable design is `requireTotp` in `examples/02-function-guard.mjs` and `{ aal2: true }` in `knowledge/security-expert/examples/01-console-session.mjs`); (c) rotate `CONSOLE_COOKIE_SECRET` after that deploy; (d) decide TOTP freshness again.
+
+Former rule (lead decision 2026-12-08, D10.3, superseded by D14): every `super_admin` uses TOTP in addition to the password. `super_admin` routes need `aal2`; an `aal1` session gets `403 mfa_required`. Supabase reports the level; **our guard enforces it**.
 
 Sources (read 2026-12-08 by `supabase-auth-engineer` from supabase.com, the Management API reference and the `master` branch of `supabase/auth` and `supabase/supabase`; no commit SHA, GitHub was not reachable; the live Dashboard was not opened):
 - https://supabase.com/docs/guides/auth/auth-mfa
@@ -34,7 +36,7 @@ Dashboard: Authentication > Multi-Factor, select "TOTP (App Authenticator)" with
 - `aal`: a string, `"aal1"` or `"aal2"`. Quote: "This assurance level is encoded in the `aal` claim in the JWT associated with the user." **A token without `aal` is aal1.** After a TOTP verify the session is promoted and the refreshed token carries `"aal": "aal2"`. The level belongs to the session: a new sign-in starts at aal1.
 - `amr`: an array of objects, **most recent first**: `[{"method":"totp","timestamp":...},{"method":"password","timestamp":...}]`. Methods include `password`, `oauth`, `totp`. Quote: "Access tokens issued by Supabase Auth contain an `amr` (Authentication Methods Reference) claim."
 - A function reads `claims.aal` and `claims.amr` from the token it has already verified with `getClaims()` or `getUser()`: **no extra call**. Do **not** call `mfa.getAuthenticatorAssuranceLevel(jwt)` per request: with a JWT argument it makes a network request.
-- **The guard requires all three** (`examples/02-function-guard.mjs`): `aal === 'aal2'`, an `amr` entry with `method === 'totp'`, and a verified `totp` factor on the user object. `amr` is an array of objects, not strings.
+- **Under D10.3 (restore path only, `requireTotp: true`) the guard requires all three** (`examples/02-function-guard.mjs`): `aal === 'aal2'`, an `amr` entry with `method === 'totp'`, and a verified `totp` factor on the user object. `amr` is an array of objects, not strings.
 - A user object from `GET /auth/v1/user` has a `factors` array (omitted when empty). Each entry has `id`, `factor_type` (`totp`, `phone`, `webauthn`, `recovery_code`), `status` (`verified` or `unverified`), `friendly_name`, `created_at`, `updated_at`. **A `recovery_code` factor is created already verified**, so a guard must check `factor_type === 'totp'` and `status === 'verified'`, not just "has a verified factor". The reference guard (`knowledge/supabase-auth-engineer/examples/02-function-guard.mjs`) does and tests it.
 - After a factor is unenrolled, existing tokens drop to aal1 only at the next refresh. That is why the guard also requires a verified TOTP factor in the `getUser()` answer (the guard asks Auth on every super_admin request).
 
@@ -50,7 +52,7 @@ Dashboard: Authentication > Multi-Factor, select "TOTP (App Authenticator)" with
 ## Rate limit
 Challenge and verify share a **fixed limit of 15 per minute per IP (burst 30)**, not customizable and separate from the `/verify` email-code limit. Show a friendly "wait a minute" message (EN and ES) on 429.
 
-## The first-factor gap, and the enrollment order (decision D10.3)
+## The first-factor gap, and the enrollment order (decision D10.3; not needed while D14 stands)
 Supabase rules in the Auth server (`mfa.go`): enrolling a **second** factor needs an aal2 session ("AAL2 required to enroll a new factor"), but enrolling the **first** factor works at **aal1**. So anyone who holds a super_admin's password could enroll their own authenticator before the real owner does.
 
 How CleanConnect closes it (proposed default; the lead may override):
@@ -58,7 +60,7 @@ How CleanConnect closes it (proposed default; the lead may override):
 2. The guard also requires a verified TOTP factor, so a `super_admin` with no factor cannot use the console.
 3. Lock enrollment afterwards on production ("Verify Enabled", above); this is Argus's recommendation (`docs/06-security.md` §16 item 4, and `knowledge/security-expert/docs/supabase-mfa-totp.md`), as is `mfa_max_enrolled_factors = 2`. The grant statement should also test for a verified factor (`UPDATE 0` means do not grant).
 
-## Lost authenticator
+## Lost authenticator (not needed while D14 stands; the runbook to use if TOTP is restored)
 - The docs point to a knowledge-base article that was not read. The Auth server source has recovery-code routes under `/factors/recovery-codes`, but **no docs page was found**, so do not plan on recovery codes.
 - **Both authenticators lost: one runbook, in this order** (`docs/06-security.md` §16 item 4b, finding F19). The lead runs it in the dashboard SQL editor. There is no app or API path (no secret key, D6).
   1. **Confirm identity out of band** (voice or in person), never by email alone.

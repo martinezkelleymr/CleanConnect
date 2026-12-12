@@ -109,8 +109,8 @@ describe('signUp', () => {
 });
 
 describe('logIn', () => {
-  it('returns no MFA flags for an ordinary user', async () => {
-    expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: { needsMfa: false, needsEnroll: false } });
+  it('signs in with the email and password', async () => {
+    expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: undefined });
     expect(c.auth.signInWithPassword).toHaveBeenCalledWith({ email: 'a@b.co', password: 'x' });
   });
 
@@ -162,57 +162,33 @@ describe('logIn', () => {
     spy.mockRestore();
   });
 
-  describe('super_admin authenticator step (role read from profiles)', () => {
-    it('needsEnroll when a super_admin has no verified TOTP factor', async () => {
-      setRole(c, 'super_admin');
-      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: { needsMfa: false, needsEnroll: true } });
-    });
+  describe('no authenticator step (removed on purpose by the project lead)', () => {
+    const mfaCalls = () => (Object.values(c.auth.mfa) as Array<{ mock: { calls: unknown[][] } }>).flatMap((fn) => fn.mock.calls);
 
-    it('a verified phone or recovery-code factor does not count as TOTP', async () => {
-      setRole(c, 'super_admin');
-      c.auth.mfa.listFactors.mockResolvedValue({
-        data: {
-          all: [
-            { id: 'p', factor_type: 'phone', status: 'verified' },
-            { id: 'r', factor_type: 'recovery_code', status: 'verified' },
-          ],
-          totp: [],
-        },
-        error: null,
-      });
-      expect((await logIn({ email: 'a@b.co', password: 'x' }))).toEqual({ ok: true, data: { needsMfa: false, needsEnroll: true } });
-    });
-
-    it('needsMfa when a super_admin has a verified factor and the session is aal1', async () => {
-      setRole(c, 'super_admin');
-      c.auth.mfa.listFactors.mockResolvedValue({ data: { all: [verifiedTotp], totp: [verifiedTotp] }, error: null });
-      c.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal1', nextLevel: 'aal2' }, error: null });
-      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: { needsMfa: true, needsEnroll: false } });
-    });
-
-    it('neither flag when the session is already aal2', async () => {
-      setRole(c, 'super_admin');
-      c.auth.mfa.listFactors.mockResolvedValue({ data: { all: [verifiedTotp], totp: [verifiedTotp] }, error: null });
-      c.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal2', nextLevel: 'aal2' }, error: null });
-      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: { needsMfa: false, needsEnroll: false } });
-    });
-
-    it.each(['user', 'pro', 'host'])('no flags for the %s role, even with a verified factor', async (role) => {
+    it.each(['super_admin', 'user', 'pro', 'host'])('a %s signs in and nothing asks for a second step', async (role) => {
       setRole(c, role);
+      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: undefined });
+      expect(mfaCalls()).toEqual([]);
+    });
+
+    it('a super_admin with no factor is not sent to enrollment', async () => {
+      setRole(c, 'super_admin');
+      const res = await logIn({ email: 'a@b.co', password: 'x' });
+      expect(res).toEqual({ ok: true, data: undefined });
+      expect(res).not.toHaveProperty('data.needsEnroll');
+    });
+
+    it('a user who still has a verified factor (Supabase says nextLevel aal2) is NOT challenged: sign-in ends at aal1', async () => {
+      setRole(c, 'super_admin');
       c.auth.mfa.listFactors.mockResolvedValue({ data: { all: [verifiedTotp], totp: [verifiedTotp] }, error: null });
       c.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal1', nextLevel: 'aal2' }, error: null });
-      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: { needsMfa: false, needsEnroll: false } });
+      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: undefined });
+      expect(mfaCalls()).toEqual([]); // not even looked at: the server no longer asks for aal2
     });
 
-    it('reads the role from the profiles table, not from user_metadata or the token', async () => {
+    it('does not read the profile at sign-in (the role is the server guard\'s business)', async () => {
       await logIn({ email: 'a@b.co', password: 'x' });
-      expect(c.from).toHaveBeenCalledWith('profiles');
-      expect(c.profileQuery.select).toHaveBeenCalledWith('role, display_name, locale');
-    });
-
-    it('no flags (and no crash) when the profile cannot be read; the server guard still decides', async () => {
-      c.profileRow.current = { data: null, error: { message: 'boom' } };
-      expect(await logIn({ email: 'a@b.co', password: 'x' })).toEqual({ ok: true, data: { needsMfa: false, needsEnroll: false } });
+      expect(c.from).not.toHaveBeenCalled();
     });
   });
 });

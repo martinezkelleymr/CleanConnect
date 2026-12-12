@@ -11,7 +11,7 @@ const SECRET = 'k'.repeat(48);
 const SUB = '11111111-2222-4333-8444-555555555555';
 const SESSION = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const T0 = Date.UTC(2026, 11, 10, 15, 0, 0);
-const token = { sub: SUB, session_id: SESSION, aal: 'aal2' };
+const token = { sub: SUB, session_id: SESSION };
 const cookieOf = (setCookie: string) => setCookie.split(';')[0] as string;
 const FAST = { N: 2 ** 14, r: 8, p: 1 }; // test speed only; production uses N=2^17
 
@@ -51,12 +51,19 @@ describe('console cookie', () => {
     expect(setCookie.startsWith(`${COOKIE_NAME}=`)).toBe(true);
     expect(setCookie).toContain('; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800');
     expect(setCookie.toLowerCase()).not.toContain('domain=');
-    expect(session).toMatchObject({ sub: SUB, session_id: SESSION, aal: 'aal2', iat: T0, last: T0, exp: T0 + ABSOLUTE_MS });
+    expect(session).toMatchObject({ sub: SUB, session_id: SESSION, iat: T0, last: T0, exp: T0 + ABSOLUTE_MS });
     expect(session.sid).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  it('login needs aal2 and UUID sub/session_id', () => {
-    expect(() => issueSession(SECRET, { ...token, aal: 'aal1' }, T0)).toThrow(/aal2/);
+  it('the payload carries no assurance level: the cookie is bound to sub and session_id only', () => {
+    const { setCookie, session } = issueSession(SECRET, token, T0);
+    expect(Object.keys(session).sort()).toEqual(['exp', 'iat', 'last', 'session_id', 'sid', 'sub']);
+    const body = cookieOf(setCookie).split('=')[1]!.split('.')[0]!;
+    expect(JSON.parse(Buffer.from(body, 'base64url').toString())).not.toHaveProperty('aal');
+  });
+
+  it('login needs UUID sub/session_id (and no aal2: the session may be aal1)', () => {
+    expect(() => issueSession(SECRET, { ...token, aal: 'aal1' } as typeof token, T0)).not.toThrow();
     expect(() => issueSession(SECRET, { ...token, session_id: null }, T0)).toThrow();
     expect(() => issueSession(SECRET, { ...token, sub: 'not-a-uuid' }, T0)).toThrow();
   });
@@ -85,14 +92,28 @@ describe('console cookie', () => {
     throw new Error('cookie outlived the absolute limit');
   });
 
-  it('a cookie for another user, another session or an aal1 token is refused and its sid is to be revoked', async () => {
+  it('a cookie for another user or another session is refused and its sid is to be revoked', async () => {
     const { setCookie, session } = issueSession(SECRET, token, T0);
     const c = cookieOf(setCookie);
     expect(await readSession(c, SECRET, { ...token, sub: '99999999-2222-4333-8444-555555555555' }, { now: T0, revoked: createMemoryStore() }))
       .toEqual({ ok: false, reason: 'user_mismatch', revoke: session.sid });
     expect(await readSession(c, SECRET, { ...token, session_id: '99999999-bbbb-4ccc-8ddd-eeeeeeeeeeee' }, { now: T0, revoked: createMemoryStore() }))
       .toEqual({ ok: false, reason: 'session_mismatch', revoke: session.sid });
-    expect(await readSession(c, SECRET, { ...token, aal: 'aal1' }, { now: T0, revoked: createMemoryStore() })).toEqual({ ok: false, reason: 'aal_too_low', revoke: session.sid });
+    // An aal1 token is fine: the assurance level is not part of the binding any more.
+    expect((await readSession(c, SECRET, { ...token, aal: 'aal1' } as typeof token, { now: T0, revoked: createMemoryStore() })).ok).toBe(true);
+  });
+
+  it('a cookie signed before the authenticator step was removed (it still has aal: aal2) is accepted and re-signed without aal', async () => {
+    const { session } = issueSession(SECRET, token, T0);
+    const { createHmac } = await import('node:crypto');
+    const old = Buffer.from(JSON.stringify({ ...session, aal: 'aal2' })).toString('base64url');
+    const sig = createHmac('sha256', SECRET).update(old).digest('base64url');
+    const r = await readSession(`${COOKIE_NAME}=${old}.${sig}`, SECRET, token, { now: T0 + 1000, revoked: createMemoryStore() });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.session).not.toHaveProperty('aal');
+    const body = r.setCookie.split(';')[0]!.split('=')[1]!.split('.')[0]!;
+    expect(JSON.parse(Buffer.from(body, 'base64url').toString())).not.toHaveProperty('aal');
   });
 
   it('a tampered, foreign-key or garbage cookie is refused; a revoked sid is refused', async () => {

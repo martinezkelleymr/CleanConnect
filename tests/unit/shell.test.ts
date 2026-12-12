@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '../..');
 const read = (p: string) => readFileSync(path.join(root, p), 'utf8');
 const PAGES = ['index.html', '404.html', 'account/index.html', 'book/index.html', 'bookings/index.html', 'how-it-works/index.html',
   'resources/index.html', 'guide/index.html', 'pros/index.html', 'services/index.html',
-  ...['callback', 'check-email', 'forgot', 'login', 'mfa', 'reset', 'signup', 'mfa/enroll'].map((n) => `auth/${n}/index.html`)];
+  ...['callback', 'check-email', 'forgot', 'login', 'reset', 'signup'].map((n) => `auth/${n}/index.html`)];
 
 const block = (html: string, tag: string) => html.match(new RegExp(`<${tag} class="site-${tag}">[\\s\\S]*?</${tag}>`))?.[0] ?? '';
 

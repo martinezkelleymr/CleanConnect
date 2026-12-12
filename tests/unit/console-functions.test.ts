@@ -38,10 +38,10 @@ describe('gate order (kill switch, guard, cookie, CSRF)', () => {
     expect(r.status).toBe(503);
     expect((await json(r)).error).toBe('disabled');
   });
-  it('401 without a token, 403 forbidden for a non-admin, 403 mfa_required at aal1', async () => {
+  it('401 without a token, 403 forbidden for a non-admin', async () => {
     const h = await createHarness();
     const c = new ConsoleClient(h);
-    for (const [who, status, code] of [['anon', 401, 'no_token'], ['customer', 403, 'forbidden'], ['admin_aal1', 403, 'mfa_required']] as const) {
+    for (const [who, status, code] of [['anon', 401, 'no_token'], ['customer', 403, 'forbidden']] as const) {
       h.who = who;
       const r = await c.send('GET', '/api/console/agents');
       expect([r.status, (await json(r)).error]).toEqual([status, code]);

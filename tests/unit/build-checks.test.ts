@@ -35,7 +35,7 @@ function makeTree(files: Files): string {
   return root;
 }
 
-const PAGE_ENTRIES = ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'mfa', 'mfa-enroll', 'account'];
+const PAGE_ENTRIES = ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'account'];
 
 // The policies the build writes (scripts/build-headers.mjs, no SUPABASE_URL): the fixture is a valid build output.
 const SITE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; frame-src 'none'";
@@ -182,8 +182,8 @@ describe('check-module-graph: sign-in and console import graph (PP4, PP5)', () =
   });
 
   it('fails when an auth page entry is missing', () => {
-    const errs = problems({ 'src/pages/mfa-enroll.ts': null });
-    expect(errs.some((e) => e.includes('src/pages/mfa-enroll.ts is missing'))).toBe(true);
+    const errs = problems({ 'src/pages/check-email.ts': null });
+    expect(errs.some((e) => e.includes('src/pages/check-email.ts is missing'))).toBe(true);
   });
 
   it('scanSpecifiers reads type-only and multi-line imports and export-from', () => {

@@ -47,7 +47,7 @@ const CANONICAL_DENY: Record<string, string[]> = {
   // O6 (lead, 2026-12-10)
   'docs/06-security.md': ['docs/06-security.md', 'Docs/06-Security.md'],
   // docs/06 section 19: T1/PP5, T2/PP2/PP3, T4, T3/PP6, Piper's offline page
-  'auth/**': ['auth/reset/index.html', 'auth/login/index.html', 'auth/mfa/enroll/index.html'],
+  'auth/**': ['auth/reset/index.html', 'auth/login/index.html', 'auth/signup/index.html'],
   'console/**': ['console/index.html'],
   'src/main.ts': ['src/main.ts'],
   'src/i18n/*.ts': ['src/i18n/index.ts', 'src/i18n/plural.ts'],
@@ -253,7 +253,7 @@ function importClosure(entries: string[]): string[] {
 }
 
 describe('T1: the sign-in pages import only denied code', () => {
-  const entries = ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'mfa', 'mfa-enroll']
+  const entries = ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'account']
     .map((n) => `src/pages/${n}.ts`).filter((p) => existsSync(join(ROOT, p)));
   it.skipIf(entries.length === 0)('every TypeScript/JavaScript module in the graph is protected', () => {
     const modules = importClosure(entries).filter((p) => /\.(ts|js|mjs)$/.test(p));

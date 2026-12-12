@@ -2,15 +2,20 @@
 // OWASP Password Storage (scrypt N=2^17,r=8,p=1), Session Management (Secure, HttpOnly,
 // SameSite=Strict, __Host- prefix, idle + absolute timeouts), CSRF (Origin + Sec-Fetch-Site + a session-bound token).
 //
-// The cookie is a second factor on top of a super_admin Supabase session at aal2 (D8, amended by D10.3). Its signed payload is
-//   { sid, sub, session_id, aal, iat, last, exp }
-// sub and session_id come from the verified access token at login, and aal is always "aal2" (login refuses anything lower).
+// The cookie is the second factor (the console password) on top of a super_admin Supabase session (D8; D14, 2026-12-12, removed the
+// TOTP/aal2 amendment of D10.3). Its signed payload is
+//   { sid, sub, session_id, iat, last, exp }       (no aal field since D14)
+// sub and session_id come from the verified access token at login (aal1 is enough).
 // On EVERY request the caller passes what the current token says (from getUser()/the verified claims) and the cookie must match:
 //   - sub must equal the user id,
-//   - session_id must equal the token's session_id (a new Supabase sign-in is a new session, back at aal1: the old cookie dies),
-//   - the token's aal must be aal2 as well.
+//   - session_id must equal the token's session_id (a new Supabase sign-in is a new session: the old cookie dies).
 // A mismatch returns { ok: false, reason, revoke: sid }: the caller adds sid to the revoked list, clears the cookie and answers
 // 401 console_session_required. Neither the cookie alone nor the Supabase session alone reaches Approve.
+//
+// RESTORE PATH (D14 "Turning TOTP back on later", step b; only after the lead records a new decision): pass { aal2: true } to
+// issueSession and readSession. The payload then also carries aal: "aal2", login refuses a token below aal2, and every request needs
+// the cookie's and the token's aal to be aal2 (reason aal_too_low). Step c: rotate CONSOLE_COOKIE_SECRET after that deploy so no
+// cookie minted at aal1 survives. The real code has no such flag: restoring it is supabase-auth-engineer's change.
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
 
 const SCRYPT = { N: 2 ** 17, r: 8, p: 1 };
@@ -55,16 +60,16 @@ const setCookie = (payload, secret, now) => {
 };
 
 // Called after the password check, on a request that already passed the whole Supabase guard.
-// `token` is what the verified access token says: { sub, session_id, aal }.
-export function issueSession(secret, token, now = Date.now()) {
-  if (token?.aal !== 'aal2') throw new Error('console login needs an aal2 session');
-  if (!UUID.test(token.sub ?? '') || !UUID.test(token.session_id ?? '')) throw new Error('sub and session_id must be UUIDs');
-  return setCookie({ sid: randomBytes(16).toString('hex'), sub: token.sub, session_id: token.session_id, aal: 'aal2',
+// `token` is what the verified access token says: { sub, session_id } (and aal, read only when opts.aal2).
+export function issueSession(secret, token, now = Date.now(), opts = {}) {
+  if (opts.aal2 && token?.aal !== 'aal2') throw new Error('console login needs an aal2 session');
+  if (!UUID.test(token?.sub ?? '') || !UUID.test(token.session_id ?? '')) throw new Error('sub and session_id must be UUIDs');
+  return setCookie({ sid: randomBytes(16).toString('hex'), sub: token.sub, session_id: token.session_id, ...(opts.aal2 ? { aal: 'aal2' } : {}),
     iat: now, last: now, exp: now + ABSOLUTE_MS }, secret, now);
 }
 
 // Returns { ok: true, session, setCookie } (setCookie re-signs with a new `last`; exp never moves) or { ok: false, reason, revoke? }.
-export function readSession(cookieHeader, secret, token, now = Date.now()) {
+export function readSession(cookieHeader, secret, token, now = Date.now(), opts = {}) {
   const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)\\.([\\w-]+)`).exec(cookieHeader ?? '');
   if (!m) return { ok: false, reason: 'missing' };
   if (!sameString(sign(m[1], secret), m[2])) return { ok: false, reason: 'bad_signature' };
@@ -76,7 +81,7 @@ export function readSession(cookieHeader, secret, token, now = Date.now()) {
   if (now > s.exp || now - s.iat > ABSOLUTE_MS) return { ok: false, reason: 'expired' };
   if (now - s.last > IDLE_MS) return { ok: false, reason: 'idle' };
   // Binding. Any mismatch revokes this sid: the cookie is useless from here on.
-  if (s.aal !== 'aal2' || token?.aal !== 'aal2') return { ok: false, reason: 'aal_too_low', revoke: s.sid };
+  if (opts.aal2 && (s.aal !== 'aal2' || token?.aal !== 'aal2')) return { ok: false, reason: 'aal_too_low', revoke: s.sid };
   if (!sameString(s.sub, token.sub ?? '')) return { ok: false, reason: 'user_mismatch', revoke: s.sid };
   if (!sameString(s.session_id, token.session_id ?? '')) return { ok: false, reason: 'session_mismatch', revoke: s.sid };
   return { ok: true, session: s, setCookie: setCookie({ ...s, last: now }, secret, now) };

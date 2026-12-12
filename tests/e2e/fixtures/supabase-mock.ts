@@ -3,7 +3,7 @@
 //
 // Use it BEFORE page.goto():
 //   const sb = await supabase('super_admin_aal1');          // fixture from ./index
-//   await page.goto('/auth/mfa/');
+//   await page.goto('/account/');
 // Requirements for the page under test: the app must be BUILT with SUPABASE_URL = TEST_SUPABASE_URL and
 // SUPABASE_PUBLISHABLE_KEY = TEST_PUBLISHABLE_KEY (the default test build blanks them, so the app then shows
 // "not available yet"). Never point a test at a real project: any other *.supabase.co host is aborted here.

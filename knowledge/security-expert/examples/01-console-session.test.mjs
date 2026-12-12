@@ -6,7 +6,8 @@ import { hashPassword, verifyPassword, issueSession, readSession, checkCsrf, csr
 const SECRET = 'test-session-secret';
 const SUB = '11111111-1111-1111-1111-111111111111';
 const SESSION = '33333333-3333-3333-3333-333333333333';
-const TOKEN = { sub: SUB, session_id: SESSION, aal: 'aal2' };      // what the verified access token says on this request
+const TOKEN = { sub: SUB, session_id: SESSION };                   // what the verified access token says on this request (D14: aal1 is enough, aal is not read)
+const AAL2 = { aal2: true };                                       // the D14 restore path: the cookie carries aal and every check needs aal2
 const cookieOf = (setCookie) => setCookie.split(';')[0];
 const payloadOf = (cookie) => JSON.parse(Buffer.from(cookie.split('=')[1].split('.')[0], 'base64url').toString());
 const hmac = (data, secret) => createHmac('sha256', secret).update(data).digest('base64url');
@@ -25,15 +26,14 @@ test('scrypt hash verifies the right password only', () => {
   assert.ok(!verifyPassword('x', 'scrypt$1048576$16$4$AAAAAAAAAAAAAAAAAAAAAA==$AA=='), 'out-of-range parameters fail closed');
 });
 
-test('the cookie has the OWASP attributes and a payload of { sid, sub, session_id, aal, iat, last, exp }', () => {
+test('the cookie has the OWASP attributes and a payload of { sid, sub, session_id, iat, last, exp } (no aal, D14)', () => {
   const set = issueSession(SECRET, TOKEN, 1000);
   for (const attr of ['__Host-cc_console=', 'Secure', 'HttpOnly', 'SameSite=Strict', 'Path=/']) assert.ok(set.includes(attr), attr);
   assert.ok(!/Domain=/i.test(set), 'the __Host- prefix forbids Domain');
   const p = payloadOf(cookieOf(set));
-  assert.deepEqual(Object.keys(p).sort(), ['aal', 'exp', 'iat', 'last', 'session_id', 'sid', 'sub']);
+  assert.deepEqual(Object.keys(p).sort(), ['exp', 'iat', 'last', 'session_id', 'sid', 'sub']);
   assert.equal(p.sub, SUB);
   assert.equal(p.session_id, SESSION);
-  assert.equal(p.aal, 'aal2');
   assert.equal(p.exp, 1000 + ABSOLUTE_MS);
   assert.match(p.sid, /^[0-9a-f]{32}$/);
 });
@@ -48,8 +48,11 @@ test('round trip: a matching token is accepted, and each accepted request re-sig
   assert.equal(renewed.sid, r.session.sid);
 });
 
-test('login refuses anything below aal2 and a token without UUIDs', () => {
-  for (const aal of ['aal1', undefined, 'AAL2', 2]) assert.throws(() => issueSession(SECRET, { ...TOKEN, aal }), /aal2/, String(aal));
+test('D14: login works at aal1, whatever the token says about aal, and still refuses a token without UUIDs', () => {
+  for (const aal of ['aal1', 'aal2', undefined, 'AAL2', 2]) {
+    const r = readSession(cookieOf(issueSession(SECRET, { ...TOKEN, aal }, 1000)), SECRET, { ...TOKEN, aal: 'aal1' }, 2000);
+    assert.equal(r.ok, true, String(aal));
+  }
   assert.throws(() => issueSession(SECRET, { ...TOKEN, session_id: undefined }), /UUID/);
   assert.throws(() => issueSession(SECRET, { ...TOKEN, sub: 'admin' }), /UUID/);
 });
@@ -68,17 +71,27 @@ test('a sub mismatch is rejected and the sid is revoked', () => {
   assert.deepEqual([r.ok, r.reason, r.revoke], [false, 'user_mismatch', payloadOf(cookie).sid]);
 });
 
-test('aal below aal2 is rejected: a token at aal1 (or without aal) cannot use an aal2 cookie, and a cookie that says aal1 is refused', () => {
-  const cookie = cookieOf(issueSession(SECRET, TOKEN, 1000));
+test('D14: an old cookie that still carries aal: "aal2" (minted before D14) is accepted and the field is ignored', () => {
+  const old = forge({ sid: 'a'.repeat(32), sub: SUB, session_id: SESSION, aal: 'aal2', iat: 1000, last: 1000, exp: 1000 + ABSOLUTE_MS });
+  assert.equal(readSession(old, SECRET, TOKEN, 2000).ok, true);
+});
+
+test('restore path ({ aal2: true }): the cookie carries aal, login refuses anything below aal2, and every request needs aal2 on both sides', () => {
+  for (const aal of ['aal1', undefined, 'AAL2', 2]) assert.throws(() => issueSession(SECRET, { ...TOKEN, aal }, 1000, AAL2), /aal2/, String(aal));
+  const cookie = cookieOf(issueSession(SECRET, { ...TOKEN, aal: 'aal2' }, 1000, AAL2));
+  assert.equal(payloadOf(cookie).aal, 'aal2');
+  assert.equal(readSession(cookie, SECRET, { ...TOKEN, aal: 'aal2' }, 2000, AAL2).ok, true);
   for (const aal of ['aal1', undefined, 'aal3', null]) {
-    const r = readSession(cookie, SECRET, { ...TOKEN, aal }, 2000);
+    const r = readSession(cookie, SECRET, { ...TOKEN, aal }, 2000, AAL2);
     assert.deepEqual([r.ok, r.reason], [false, 'aal_too_low'], String(aal));
     assert.ok(r.revoke);
   }
-  // Even a validly signed cookie (a secret leak) whose payload says aal1 is refused.
-  const low = readSession(forge({ sid: 'a'.repeat(32), sub: SUB, session_id: SESSION, aal: 'aal1', iat: 1000, last: 1000, exp: 1000 + ABSOLUTE_MS }),
-    SECRET, TOKEN, 2000);
-  assert.deepEqual([low.ok, low.reason], [false, 'aal_too_low']);
+  // Even a validly signed cookie (a secret leak) whose payload says aal1, or has no aal (minted at aal1), is refused.
+  for (const aal of ['aal1', undefined]) {
+    const low = readSession(forge({ sid: 'a'.repeat(32), sub: SUB, session_id: SESSION, aal, iat: 1000, last: 1000, exp: 1000 + ABSOLUTE_MS }),
+      SECRET, { ...TOKEN, aal: 'aal2' }, 2000, AAL2);
+    assert.deepEqual([low.ok, low.reason], [false, 'aal_too_low'], String(aal));
+  }
 });
 
 test('signature, tampering and rotation: a changed payload, another secret and garbage are all refused', () => {
@@ -91,7 +104,7 @@ test('signature, tampering and rotation: a changed payload, another secret and g
   assert.equal(readSession(undefined, SECRET, TOKEN, 2000).reason, 'missing');
   assert.equal(readSession('other=1', SECRET, TOKEN, 2000).reason, 'missing');
   // Validly signed but malformed payloads.
-  const base = { sid: 'a'.repeat(32), sub: SUB, session_id: SESSION, aal: 'aal2', iat: 1000, last: 1000, exp: 1000 + ABSOLUTE_MS };
+  const base = { sid: 'a'.repeat(32), sub: SUB, session_id: SESSION, iat: 1000, last: 1000, exp: 1000 + ABSOLUTE_MS };
   for (const bad of [{ ...base, sid: 'x' }, { ...base, sub: 'admin' }, { ...base, session_id: undefined }, { ...base, exp: 'soon' }, { ...base, last: undefined }, null, []]) {
     assert.equal(readSession(forge(bad), SECRET, TOKEN, 2000).reason, 'bad_payload', JSON.stringify(bad));
   }

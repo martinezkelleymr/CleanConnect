@@ -1,6 +1,8 @@
 # MFA with TOTP for super_admin: the security review view
 
-Decision D10.3: every `super_admin` uses an authenticator app (TOTP) in addition to the password; `super_admin` routes need `aal2`. This note is the reviewer's checklist. The implementation notes (field names, calls, rate limits) are in `knowledge/supabase-auth-engineer/docs/mfa-totp.md`, and the full recommendations are in `docs/06-security.md` section 16, item 4.
+**Status (D14, 2026-12-12): no TOTP for `super_admin`.** D14 in `docs/decisions.md` supersedes D10.3 (and D13.4, and the TOTP part of D8). The gate is the Supabase sign-in at `aal1`, the role read fresh, the console password and the `__Host-cc_console` cookie bound to `sub` and `session_id` (no `aal` field). The lead accepted the risk: a stolen `super_admin` password is one factor, the console password, from approving to `main`. The reviewer's job now is the compensating controls in D14 (console password rules, cookie binding, CSRF and `Origin`, kill switch, budgets, Approve gate, at most 2 `super_admin`, the lead's weekly role check). **The rest of this note is the checklist to use if TOTP is turned back on** (D14 "Turning TOTP back on later": enroll first, restore the guard step, the cookie `aal` check and the screens, rotate `CONSOLE_COOKIE_SECRET`, decide freshness again).
+
+Former decision D10.3 (superseded): every `super_admin` uses an authenticator app (TOTP) in addition to the password; `super_admin` routes need `aal2`. This note is the reviewer's checklist. The implementation notes (field names, calls, rate limits) are in `knowledge/supabase-auth-engineer/docs/mfa-totp.md`, and the full recommendations are in `docs/06-security.md` section 16, item 4.
 
 Sources (read 2026-12-08):
 - https://supabase.com/docs/guides/auth/auth-mfa (`aal` and `amr` claims, enrolling, unenrolling)
@@ -31,7 +33,7 @@ Sources (read 2026-12-08):
 | Challenge and verify rate limit | fixed 15 per minute per IP (burst 30) | Not customizable; separate from the email-code `/verify` limit |
 
 ## Reviewer checks
-- The guard tests cover: aal1, no `aal` claim, aal2 without `totp` in `amr`, aal2 with no verified factor (including a verified phone or recovery-code factor, which is born verified), and a non-admin at aal1 getting `forbidden` first. They are in `knowledge/supabase-auth-engineer/examples/02-function-guard.test.mjs`.
-- The console cookie carries `session_id` and `aal` (`knowledge/security-expert/examples/01-console-session.mjs`); a new Supabase sign-in is a new session at `aal1`, so the old cookie stops matching.
+- The guard tests (D10.3 restore path, `requireTotp: true`) cover: aal1, no `aal` claim, aal2 without `totp` in `amr`, aal2 with no verified factor (including a verified phone or recovery-code factor, which is born verified), and a non-admin at aal1 getting `forbidden` first. They are in `knowledge/supabase-auth-engineer/examples/02-function-guard.test.mjs`.
+- The console cookie carries `sub` and `session_id` (`knowledge/security-expert/examples/01-console-session.mjs`; `aal` only on the restore path); a new Supabase sign-in is a new session, so the old cookie stops matching.
 - The lead's own Supabase, GitHub, Netlify, Stripe and Anthropic accounts each have MFA: whoever controls the lead's Supabase dashboard can undo all of this.
 - Not verified: the dashboard's factor-removal button, whether deleting a factor row also cleans its challenges, and whether a user can unenroll while enrollment is locked. Test the reset path on the preview project before launch. Do not rely on the undocumented recovery-code routes in the Auth source.

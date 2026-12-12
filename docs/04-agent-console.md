@@ -2,12 +2,12 @@
 
 > Research date: 2026-12-08. Sources are at the bottom. This is a **design**; no code exists yet.
 > **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4), no Supabase secret key (D6), Supabase Auth with `profiles.role` (D7), the console password as a second factor on top of a `super_admin` session (D8, provisional).
-> **Lead decisions, 2026-12-08:** every `super_admin` must verify with an authenticator app (TOTP), so the console requires a session at `aal2` (closes O1; §3, §3.1). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4, part 1; §3.4). **Lead decisions, 2026-12-10 ([D13](decisions.md)):** the daily Claude budget is 150 cents of estimated spend plus 1,000,000 tokens as a backstop (closes O4, D13.1), the console opens read-only with no `ANTHROPIC_API_KEY` (D13.2), and `docs/06-security.md` is always denied to the console (closes O6, D13.3).
+> **Lead decisions, 2026-12-08:** every `super_admin` had to verify with an authenticator app (TOTP, `aal2`; closes O1). **Reversed by the lead on 2026-12-12 ([D14](decisions.md)): no TOTP; the console needs a Supabase sign-in (`aal1` is enough) plus the console password** (§3, §3.1). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4, part 1; §3.4). **Lead decisions, 2026-12-10 ([D13](decisions.md)):** the daily Claude budget is 150 cents of estimated spend plus 1,000,000 tokens as a backstop (closes O4, D13.1), the console opens read-only with no `ANTHROPIC_API_KEY` (D13.2), and `docs/06-security.md` is always denied to the console (closes O6, D13.3).
 > Security rules this doc follows: [06-security.md](06-security.md) §§9, 11, 12, 16. Function routes and error codes: [03-architecture.md](03-architecture.md) §4. Build order and checklist: [07-build-plan.md](07-build-plan.md) phase 4.
 
 ## 1. What it does
 
-A page at `/console` in the deployed app, **only for a `super_admin` who verified TOTP in this session (`aal2`)**:
+A page at `/console` in the deployed app, **only for a signed-in `super_admin` who has also entered the console password (D8, D14)**:
 
 1. **Lists every agent** in `.claude/agents/*.md`, with its name, model and personality (the Agents page).
 2. **Chat with any agent.** Claude is called **only from a Netlify Function**; the Anthropic API key is an environment variable and never reaches the browser.
@@ -22,7 +22,7 @@ Browser /console ── Authorization: Bearer <Supabase access token>  (every re
    │
    ├─ POST /api/agent-chat                       agent-chat.ts (streaming, ≤ 60 s)   Netlify rule 1: 10 / 60 s
    └─ /api/console/:action[/:id]                 console.ts (router)                 Netlify rule 2: 30 / 60 s
-        ├─ POST login            password (needs aal2) → signed console cookie + CSRF token
+        ├─ POST login            password (needs a super_admin session) → signed console cookie + CSRF token
         ├─ POST logout           revoke the console session
         ├─ GET  session          expiry times, approvals left today, deploys this month, AI budget
         ├─ GET  agents           agents.json (generated at build time)
@@ -66,60 +66,45 @@ The gate covers **the Agents page data, chat, jobs, proposals and Approve**. Eve
 1. **Kill switch** (§3.5). Off → `503 disabled`, nothing else runs.
 2. **Supabase session, checked with `getUser()`.** The Bearer access token is verified by Supabase Auth on every console request, not just its signature: a signed-out, deleted or banned user is refused at once even though their JWT has not expired. A new Supabase client is built per request with the publishable key and the caller's token. No secret key exists (D6).
 3. **Role read fresh:** `select role from public.profiles where id = <user id>` with the caller's client, under RLS, on **this** request. Anything but `super_admin` → `403 forbidden`. No role from the request body, `user_metadata`, a JWT claim or a cache. Demoting the role in the SQL editor stops console access on the next request (06 §3).
-4. **`aal2` (TOTP verified in this session).** Read the `aal` claim from the access token. `getUser()` has just verified that token, so its claims can be trusted. The value must be `aal2`; a missing `aal` means `aal1`. The `getUser()` response must also list at least one **verified TOTP factor** (§3.1). Otherwise → `403 mfa_required`. Checked again on every request; never cached.
-5. **Console cookie** (D8, every action except `login`): valid signature, not past `exp`, not idle too long, `sid` not revoked, **`cookie.sub` equals the user id from `getUser()`**, and **`cookie.session_id` equals the token's `session_id` claim** (§3.2). Missing, expired or bound to another session → `401 console_session_required`.
-6. **CSRF** on every route after login, GET included (§3.2). Failure → `403 csrf_failed`.
-7. **Rate limits and budgets** (Blobs counters keyed by the verified user id, §3.4).
-8. **Input validation**, then the work.
+4. **Console cookie** (D8, every action except `login`): valid signature, not past `exp`, not idle too long, `sid` not revoked, **`cookie.sub` equals the user id from `getUser()`**, and **`cookie.session_id` equals the token's `session_id` claim** (§3.2). Missing, expired or bound to another session → `401 console_session_required`.
+5. **CSRF** on every route after login, GET included (§3.2). Failure → `403 csrf_failed`.
+6. **Rate limits and budgets** (Blobs counters keyed by the verified user id, §3.4).
+7. **Input validation**, then the work.
 
-The role check runs before the `aal2` check, so a non-admin always gets `forbidden` and never learns that the console wants a second factor.
+**There is no MFA step (D14, 2026-12-12; it superseded the `aal2` step of D10.3).** A Supabase sign-in at `aal1` is enough; the guard does not read `aal`, `amr` or factors to decide (an `aal2` token passes too), and no route returns `mfa_required`. A non-admin always gets `forbidden` at step 3.
 
-The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8). A `super_admin` who gets `403 mfa_required` is sent to the TOTP step (§3.1), not to the "no access" page.
+The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8). A `super_admin` goes straight to the console password step (§3.1).
 
-### 3.1 Two factors on top of the session: TOTP (`aal2`) and the D8 console password
+### 3.1 One factor on top of the session: the D8 console password (no TOTP, D14)
 
-To reach the console a `super_admin` needs, in this order: a Supabase sign-in, a TOTP code verified **in this session** (`aal2`), and the console password (D8).
+To reach the console a `super_admin` needs, in this order: a Supabase sign-in (`aal1` is enough) and the console password (D8).
 
-#### TOTP: required for every `super_admin` (lead, 2026-12-08)
+#### No authenticator (lead, 2026-12-12, [D14](decisions.md))
 
-How Supabase reports it [S1][S2]:
-- The access token carries an `aal` claim. `aal1` means a normal sign-in (password, email code, Google). `aal2` means the user also verified a second factor in this session. A token without `aal` is `aal1`.
-- The level belongs to the session. A refreshed token in the same session keeps `aal2`. A new sign-in starts a new session at `aal1`.
-- After a factor is unenrolled, tokens drop to `aal1` only at the next refresh. That is why step 4 also requires a verified TOTP factor in the `getUser()` response (supabase-js `listFactors()` reads the same `user.factors` list; the guard tests confirm the field).
-- Phone MFA stays off, so `aal2` here always means TOTP.
-
-What the UI does on `403 mfa_required`:
-1. It calls `supabase.auth.mfa.listFactors()` in the browser.
-2. **No verified TOTP factor:** it shows **enrollment** first (`mfa.enroll()` → QR code → the user enters a code → `mfa.challenge()` + `mfa.verify()`).
-3. **A verified factor exists:** it shows the **challenge** (enter the 6-digit code → `mfa.challenge()` + `mfa.verify()`).
-4. On success supabase-js holds a new `aal2` token. The UI retries the request once. It never loops.
-
-- The enroll and challenge screens live in `src/auth/`, which the console cannot edit (§3.6). Owner: `supabase-auth-engineer`.
-- Copy (EN/ES; Maria approves the Spanish before launch):
-  - Challenge: "Enter the 6-digit code from your authenticator app." / "Ingresa el código de 6 dígitos de tu app de autenticación."
-  - Enrollment: "Set up an authenticator app to use the console." / "Configura una app de autenticación para usar la consola."
-- **Backup:** enroll a second authenticator (for example a second device) right after the first. If both are lost, the lead runs the break-glass path: **demote first** (role back to `user`), then remove the factors, delete the user's sessions, open enrollment, enroll two authenticators, check, re-grant `super_admin` with the factor-checked SQL, and lock enrollment again (06 §16 item 4b). There is no API path for this (no secret key, D6). The audit log cannot see a dashboard change, so record the reset in the weekly review.
-- Every `mfa_required` refusal on `login` is written to the audit log.
+- The lead removed the TOTP requirement of D10.3 after being told the risk: with a stolen sign-in password (or Google account), an attacker is **one factor, the console password, away from Approve**.
+- The guard does not check `aal`, `amr` or factors, and no route returns `mfa_required` (the code stays reserved). There are no enroll or challenge screens. Authenticators already enrolled may stay; nothing checks them.
+- There is no backup authenticator and no lost-authenticator reset. A compromised admin account is handled as an incident: **demote first** in the SQL editor (`403 forbidden` on the next request), delete the user's sessions (`getUser()` then refuses the token, and the cookie is bound to that `session_id`), rotate `CONSOLE_PASSWORD_HASH` and `CONSOLE_COOKIE_SECRET`, check the audit log, and record it in the weekly review (the audit log cannot see a dashboard change). There is no API path for any of this (no secret key, D6).
+- The compensating controls (console password, cookie, CSRF, origin checks, kill switch, budgets, the Approve gate, at most 2 `super_admin` accounts, the weekly role check) and the steps to turn TOTP back on are in D14. The earlier TOTP design (the `aal2` step, enroll and challenge screens, their EN/ES copy, the backup authenticator and the break-glass reset) is in D10.3 and in this file's git history before 2026-12-12.
 
 #### D8: the console password
 
 **Kept, with Argus's conditions (06 §16):**
 
-- **Console login requires a `super_admin` session at `aal2` first.** `POST /api/console/login` runs steps 1–4 above before it even looks at the password, so the password form is never reachable from the open internet or from an `aal1` session.
-- **The cookie is bound to the user and to the `aal2` session.** Its signed payload is `{ sid, sub, session_id, aal, iat, last, exp }`. `session_id` and `aal` are copied from the access token at login, and `aal` is always `aal2` (login refuses anything else). On every request `sub` must equal the `getUser()` id, and `session_id` must equal the token's `session_id`. If the user signs in again (a new session, back at `aal1`), the old cookie no longer matches: the server revokes its `sid`, clears it and returns `401 console_session_required`. The user then does TOTP and the console password again. Neither the cookie alone nor the Supabase session alone reaches Approve.
+- **Console login requires a `super_admin` session first.** `POST /api/console/login` runs steps 1–3 above (kill switch, `getUser()`, role read fresh) before it even looks at the password, so the password form is never reachable from the open internet or by a non-admin. An `aal1` session is enough (D14).
+- **The cookie is bound to the user and to the Supabase session.** Its signed payload is `{ sid, sub, session_id, iat, last, exp }`. `sub` and `session_id` are copied from the access token at login. On every request `sub` must equal the `getUser()` id, and `session_id` must equal the token's `session_id`. If the user signs in again (a new session), the old cookie no longer matches: the server revokes its `sid`, clears it and returns `401 console_session_required`. The user then enters the console password again. Neither the cookie alone nor the Supabase session alone reaches Approve. A cookie signed before D14 may still carry an `aal` field; it is ignored and not written back.
 - **The password is at least 20 random characters and unique**: different from the lead's Supabase and Google passwords, generated by a password manager. Otherwise D8 adds nothing.
 - **Storage:** `CONSOLE_PASSWORD_HASH` is a scrypt hash (`N=2^17, r=8, p=1`, random salt), compared with `crypto.timingSafeEqual`. Functions scope, **Production context only**.
 - **Failures:** 5 per 15 minutes per user **and** per IP (Blobs), then a 15-minute lockout. Every success and failure goes to the audit log.
 
-TOTP is something you have; the console password is something you know. With both, a stolen Supabase password alone never reaches Approve.
+Since D14 the console password is the only factor on top of the Supabase sign-in: a stolen sign-in password **plus** the console password reaches Approve. That is the risk the lead accepted; the controls that limit it are listed in D14.
 
 ### 3.2 Console cookie and CSRF
 
 | Item | Setting |
 |---|---|
 | Name and flags | `__Host-cc_console`; `Secure; HttpOnly; SameSite=Strict; Path=/`; **no `Domain`** (the `__Host-` prefix requires `Path=/` and no domain) |
-| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_COOKIE_SECRET, payload)>`; payload `{ sid, sub, session_id, aal, iat, last, exp }` |
-| Session binding | `session_id` and `aal` (`aal2`) come from the access token at login. Each request needs the token's `session_id` to match and the token to be at `aal2` (gate step 4 runs first). A mismatch revokes `sid`, clears the cookie and returns `401 console_session_required` |
+| Value | `<base64url payload>.<HMAC-SHA256(CONSOLE_COOKIE_SECRET, payload)>`; payload `{ sid, sub, session_id, iat, last, exp }` |
+| Session binding | `sub` and `session_id` come from the access token at login. Each request needs the `getUser()` id and the token's `session_id` to match (no `aal` check, D14). A mismatch revokes `sid`, clears the cookie and returns `401 console_session_required` |
 | Idle limit | **30 minutes**: `now - last > 30 min` → `401 console_session_required`. Each accepted request re-signs the cookie with a new `last` |
 | Absolute limit | **8 hours** from `iat` (`exp`), never extended |
 | Logout | `POST /api/console/logout` adds `sid` to the revoked list (Blobs `console-sessions`, strong consistency) and clears the cookie. The UI then signs out of Supabase with an explicit scope |
@@ -235,7 +220,7 @@ The read tools use a wider policy (`checkReadPath` in `paths.ts`): the write all
 // netlify/functions/agent-chat.ts  (sketch)
 import Anthropic from "@anthropic-ai/sdk";
 import type { Config, Context } from "@netlify/functions";
-import { consoleGuard } from "./_lib/console/runtime"; // kill switch → getUser → role → aal2 → cookie → CSRF
+import { consoleGuard } from "./_lib/console/runtime"; // kill switch → getUser → role → cookie → CSRF
 import { take, spendCheck } from "./_lib/ratelimit";
 import { getAgent } from "./_lib/agents";
 import { http, toResponse } from "./_lib/http";
@@ -246,7 +231,7 @@ const client = new Anthropic(); // reads ANTHROPIC_API_KEY; holds no per-user st
 
 export default async (req: Request, _ctx: Context) => {
   try {
-    const caller = await consoleGuard(req, { csrf: true });           // throws 503/401/403 (incl. mfa_required)
+    const caller = await consoleGuard(req, { csrf: true });           // throws 503/401/403
     if (!(await take("chat", caller.userId, 30, 3600))) throw http(429, "rate_limited");
     await spendCheck();             // monthly flag → 429 budget_reached; daily budget → 429 token_budget_exhausted
     const { agent: agentName, messages } = parseChat(await req.json()); // schema: roles, length, total size
@@ -414,8 +399,8 @@ The build checklist moved to [07-build-plan.md](07-build-plan.md), **phase 4 (co
 - Netlify — Blobs (consistency): https://docs.netlify.com/build/data-and-storage/netlify-blobs/
 - Netlify — Environment variables: https://docs.netlify.com/build/environment-variables/overview/
 - Netlify — Rate limiting: https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/
-- [S1] Supabase — MFA (`aal` and `amr` claims, server-side checks, unenroll downgrade): https://supabase.com/docs/guides/auth/auth-mfa (raw `.mdx` read 2026-12-08)
-- [S2] Supabase — TOTP MFA (enroll, challenge, verify): https://supabase.com/docs/guides/auth/auth-mfa/totp (raw `.mdx` read 2026-12-08)
+- [S1] (Not used since D14; kept for turning TOTP back on.) Supabase — MFA (`aal` and `amr` claims, server-side checks, unenroll downgrade): https://supabase.com/docs/guides/auth/auth-mfa (raw `.mdx` read 2026-12-08)
+- [S2] (Not used since D14.) Supabase — TOTP MFA (enroll, challenge, verify): https://supabase.com/docs/guides/auth/auth-mfa/totp (raw `.mdx` read 2026-12-08)
 - [A1] Claude API — Rate limits and spend limits (reaching a spend limit you set; tier cap): https://platform.claude.com/docs/en/api/rate-limits (read 2026-12-08)
 - [A2] Claude API — Errors, error codes and SDK retries: https://platform.claude.com/docs/en/api/errors and https://platform.claude.com/docs/en/api/handle-errors (read 2026-12-08)
 - OWASP — Cross-Site Request Forgery Prevention Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html

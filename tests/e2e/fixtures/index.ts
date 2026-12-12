@@ -1,9 +1,9 @@
 // Playwright fixtures for tests that need a signed-in (or signed-out) user without a real Supabase project.
 //
 //   import { test, expect } from './fixtures';        // from tests/e2e/*.spec.ts
-//   test('super_admin at aal1 is sent to the authenticator step', async ({ page, supabase }) => {
+//   test('a super_admin at aal1 can open the console sign-in', async ({ page, supabase }) => {
 //     const sb = await supabase('super_admin_aal1');   // BEFORE page.goto
-//     await page.goto('/auth/mfa/');
+//     await page.goto('/console/');
 //     expect(sb.unmocked).toEqual([]);
 //   });
 //

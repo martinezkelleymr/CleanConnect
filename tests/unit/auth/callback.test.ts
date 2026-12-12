@@ -113,25 +113,28 @@ describe('handleCallback', () => {
     expect(c.auth.exchangeCodeForSession).not.toHaveBeenCalled();
   });
 
-  describe('super_admin authenticator step', () => {
-    it('sends a super_admin without a factor to /auth/mfa/enroll and keeps next for later', async () => {
+  describe('no authenticator step (removed on purpose by the project lead)', () => {
+    const mfaCalls = () => (Object.values(c.auth.mfa) as Array<{ mock: { calls: unknown[][] } }>).flatMap((fn) => fn.mock.calls);
+
+    it('a super_admin without a factor goes straight to next (no /auth/mfa/enroll)', async () => {
       setRole(c, 'super_admin');
       sessionStorage.setItem('cc.next', '/agents/');
       setUrl(`/auth/callback?code=${code()}`);
-      expect(await handleCallback()).toEqual({ ok: true, data: { redirectTo: '/auth/mfa/enroll' } });
-      expect(sessionStorage.getItem('cc.next')).toBe('/agents/');
+      expect(await handleCallback()).toEqual({ ok: true, data: { redirectTo: '/agents/' } });
+      expect(mfaCalls()).toEqual([]);
     });
 
-    it('sends a super_admin with a factor at aal1 to /auth/mfa', async () => {
+    it('a super_admin with a verified factor and nextLevel aal2 is NOT sent to /auth/mfa: next is used', async () => {
       setRole(c, 'super_admin');
       c.auth.mfa.listFactors.mockResolvedValue({ data: { all: [verifiedTotp], totp: [verifiedTotp] }, error: null });
-      sessionStorage.setItem('cc.next', '/agents/');
+      c.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({ data: { currentLevel: 'aal1', nextLevel: 'aal2' }, error: null });
+      sessionStorage.setItem('cc.next', '/console/');
       setUrl(`/auth/callback?code=${code()}`);
-      expect(await handleCallback()).toEqual({ ok: true, data: { redirectTo: '/auth/mfa' } });
-      expect(sessionStorage.getItem('cc.next')).toBe('/agents/');
+      expect(await handleCallback()).toEqual({ ok: true, data: { redirectTo: '/console/' } });
+      expect(mfaCalls()).toEqual([]);
     });
 
-    it('does not send an ordinary user to the authenticator screens', async () => {
+    it('an ordinary user goes to next, or home', async () => {
       setRole(c, 'pro');
       setUrl(`/auth/callback?code=${code()}`);
       expect(await handleCallback()).toEqual({ ok: true, data: { redirectTo: '/' } });

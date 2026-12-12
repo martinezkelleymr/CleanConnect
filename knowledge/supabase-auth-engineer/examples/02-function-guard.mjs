@@ -1,19 +1,25 @@
-// Example 2: the per-request auth guard for a Netlify Function (decisions D6 and D7).
+// Example 2: the per-request auth guard for a Netlify Function (decisions D6, D7 and D14).
 // Sources: https://supabase.com/docs/guides/auth/jwts (verifying a JWT)
 //          https://supabase.com/docs/reference/javascript/auth-getuser
 //          https://supabase.com/docs/guides/database/postgres/row-level-security
-//          https://supabase.com/docs/guides/auth/auth-mfa (the aal claim; aal1 or aal2, a missing claim is aal1)
+//          https://supabase.com/docs/guides/auth/auth-mfa (the aal claim; aal1 or aal2, a missing claim is aal1; used only by the opt-in restore path)
 // No secret key exists: the guard uses the publishable key plus the caller's own Bearer token, so every
-// read runs as the caller under RLS. The steps for a super_admin action (decision D10.3):
+// read runs as the caller under RLS. The steps for a super_admin action (decision D14, 2026-12-12: no TOTP):
 //   1. take the Bearer token (401 if missing),
-//   2. getUser: ask the Auth server (GET /auth/v1/user), which also catches revoked sessions (401 if refused),
-//   3. read the role FRESH from public.profiles under RLS (403 forbidden unless super_admin),
+//   2. getUser: ask the Auth server (GET /auth/v1/user), which also catches revoked sessions (401 if refused).
+//      aal1 is enough: aal, amr and factors are NOT checked, and an aal2 token passes too,
+//   3. read the role FRESH from public.profiles under RLS (403 forbidden unless super_admin; a query error is 503).
+// No route returns mfa_required (the code stays reserved). On success the guard returns the user, the role and the token's
+// session_id (the console cookie is bound to sub and session_id; the cookie has no aal field).
+//
+// RESTORE PATH (D14 "Turning TOTP back on later", step b; only after the lead records a new decision, with enrolled
+// authenticators and security-expert sign-off): pass { requireTotp: true } and step 4 runs, as in D10.3 (superseded by D14):
 //   4. aal2: the token's aal claim must be "aal2" (a missing claim counts as aal1) AND the amr claim (an array of
 //      { method, timestamp }) must contain method "totp" AND getUser's user.factors must list a verified totp
 //      factor, else 403 mfa_required. The role check runs first, so a non-admin always gets
 //      "forbidden" and never learns that a second factor exists. The factor check matters because after a factor
-//      is unenrolled, tokens drop to aal1 only at the next refresh.
-// On success the guard returns the user, the role, the token's session_id and aal (the console cookie is bound to both).
+//      is unenrolled, tokens drop to aal1 only at the next refresh. The result then also carries aal.
+// The real guard has no such switch: restoring it there is Vera's change; this flag only keeps the tested design alive.
 // It calls the REST endpoints with fetch so the example needs no dependency; in the app,
 // supabase-js does the same with createClient(url, publishableKey, { global: { headers: { Authorization } },
 // auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } }).
@@ -77,7 +83,8 @@ export const amrHasTotp = (claims) =>
 export const hasVerifiedTotp = (user) =>
   Array.isArray(user?.factors) && user.factors.some((f) => f?.factor_type === 'totp' && f?.status === 'verified');
 
-// Returns { ok: true, user, role, session_id, aal } or { ok: false, response }. `deps.fetch` is injected so tests make no network calls.
+// Returns { ok: true, user, role, session_id } (plus aal when deps.requireTotp) or { ok: false, response }.
+// `deps.fetch` is injected so tests make no network calls. `deps.requireTotp` is the D14 restore path, off by default.
 export async function requireSuperAdmin(request, deps = {}) {
   const { url, key } = readConfig(deps.env ?? process.env);
   const doFetch = deps.fetch ?? globalThis.fetch;
@@ -121,13 +128,15 @@ export async function requireSuperAdmin(request, deps = {}) {
   if (rows.length === 0) return { ok: false, response: reply(403, 'forbidden') };
   const role = rows[0]?.role;
   if (typeof role !== 'string') return { ok: false, response: reply(503, 'auth_unavailable') };
-  if (role !== 'super_admin') return { ok: false, response: reply(403, 'forbidden') };   // before the MFA step: no hint to non-admins
+  if (role !== 'super_admin') return { ok: false, response: reply(403, 'forbidden') };   // before any MFA step: no hint to non-admins
 
-  // 4. D10.3: TOTP verified in THIS session (aal2, with totp in amr) and a verified factor still enrolled. All three, on every request, never cached.
+  const result = { ok: true, user: { id: user.id, email: user.email }, role, session_id: claims.session_id };
+  if (!deps.requireTotp) return result;   // D14: aal1 is enough
+
+  // 4. Restore path (D10.3 design): TOTP verified in THIS session (aal2, with totp in amr) and a verified factor still enrolled. All three, on every request, never cached.
   const aal = aalOf(claims);
   if (aal !== 'aal2' || !amrHasTotp(claims) || !hasVerifiedTotp(user)) return { ok: false, response: reply(403, 'mfa_required') };
-
-  return { ok: true, user: { id: user.id, email: user.email }, role, session_id: claims.session_id, aal };
+  return { ...result, aal };
 }
 
 // Wrap a function handler. Every admin function does this on every request.

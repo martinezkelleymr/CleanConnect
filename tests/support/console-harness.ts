@@ -21,7 +21,7 @@ export const COOKIE_SECRET = 'c'.repeat(48);
 export const JOB_SECRET = 'j'.repeat(48);
 const FAST = { N: 2 ** 14, r: 8, p: 1 }; // test speed only
 
-export type Who = 'admin' | 'admin_aal1' | 'customer' | 'anon';
+export type Who = 'admin' | 'customer' | 'anon';
 
 export const AGENTS_BUNDLE = {
   version: 1,
@@ -53,8 +53,7 @@ export function fakeGuard(who: () => Who, requireBearer = true): (req: Request) 
     const w = who();
     if (w === 'anon' || (requireBearer && !req.headers.get('authorization'))) return { ok: false, status: 401, code: 'no_token' };
     if (w === 'customer') return { ok: false, status: 403, code: 'forbidden' };
-    if (w === 'admin_aal1') return { ok: false, status: 403, code: 'mfa_required' };
-    return { ok: true, caller: { userId: ADMIN_ID, sessionId: SESSION_ID, aal: 'aal2', role: 'super_admin' } as never };
+    return { ok: true, caller: { userId: ADMIN_ID, sessionId: SESSION_ID, role: 'super_admin' } as never };
   };
 }
 
@@ -70,6 +69,8 @@ export interface HarnessOptions {
   site?: string;
   /** E2E builds have no Supabase project, so the browser sends no Bearer token; the fake guard then trusts `who`. */
   requireBearer?: boolean;
+  /** Replaces the fake guard, e.g. with the real `guard` over a mocked supabase-js (console-aal1.test.ts). */
+  guard?: ConsoleDeps['guard'];
 }
 
 export interface Harness {
@@ -110,7 +111,7 @@ export async function createHarness(o: HarnessOptions = {}): Promise<Harness> {
   const background = makeBackgroundHandler({ env, store, registry: () => registry, fetch: (...a) => fetch(...a), now });
   const deps: ConsoleDeps = {
     env,
-    guard: fakeGuard(() => h.who, o.requireBearer ?? true),
+    guard: o.guard ?? fakeGuard(() => h.who, o.requireBearer ?? true),
     store,
     counters: () => counters,
     registry: () => registry,
@@ -131,10 +132,12 @@ export async function createHarness(o: HarnessOptions = {}): Promise<Harness> {
 export class ConsoleClient {
   cookie = '';
   csrf: string | null = null;
+  /** The Bearer token this browser sends (the fake guard ignores its value; the real guard verifies it). */
+  token = 'test-token';
   constructor(private readonly h: Harness) {}
 
   request(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Request {
-    const headers: Record<string, string> = { authorization: 'Bearer test-token', 'sec-fetch-site': 'same-origin', ...(method !== 'GET' ? { origin: SITE } : {}), ...extra };
+    const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, 'sec-fetch-site': 'same-origin', ...(method !== 'GET' ? { origin: SITE } : {}), ...extra };
     if (this.cookie) headers.cookie = this.cookie;
     if (this.csrf) headers['x-console-csrf'] = this.csrf;
     if (body !== undefined) headers['content-type'] = 'application/json';

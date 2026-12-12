@@ -8,7 +8,7 @@ description: "Threat-model and security-review CleanConnect features (STRIDE, OW
 For each feature, list the assets (personal data, addresses and access notes, payments, tokens), the entry points (pages, `/api/*`, Supabase REST, webhooks), and the trust boundaries (browser ↔ function ↔ Supabase/Stripe/Claude/GitHub).
 
 ## STRIDE quick pass
-- **Spoofing:** auth on every function (token + role; `super_admin` also needs `aal2` TOTP, D10.3; documented exceptions: Stripe webhook, scheduled functions); the Stripe webhook is verified in the Netlify Function (raw body, `constructEvent`, 300 s both ways, `livemode`, object re-fetched with a read-only key) and writes only through `apply_stripe_event`, which needs a fresh HMAC under `STRIPE_DB_SECRET` (D9, ADR 0002); HMAC on internal job triggers.
+- **Spoofing:** auth on every function (token + role; `super_admin` adds the console password and a cookie bound to `sub` and `session_id`, with no TOTP since D14, so its accepted risk and compensating controls are in D14; documented exceptions: Stripe webhook, scheduled functions); the Stripe webhook is verified in the Netlify Function (raw body, `constructEvent`, 300 s both ways, `livemode`, object re-fetched with a read-only key) and writes only through `apply_stripe_event`, which needs a fresh HMAC under `STRIPE_DB_SECRET` (D9, ADR 0002); HMAC on internal job triggers.
 - **Tampering:** prices and statuses computed on the server; RLS `with check`; the stale-base check on commits.
 - **Repudiation:** audit log entries for logins, approvals, payouts and admin actions.
 - **Information disclosure:** RLS; signed URLs; no secrets in the bundle (CI scan); safe error messages.

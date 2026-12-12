@@ -112,15 +112,6 @@ test.describe('forms: labels, autocomplete, input types', () => {
       await everyControlHasName(page);
     });
 
-    test(`mfa [${locale}]: code field is one-time-code, numeric`, async ({ page }) => {
-      await open(page, '/auth/mfa/', locale);
-      await everyControlHasName(page);
-      const code = page.locator('input[autocomplete="one-time-code"]');
-      // With Supabase unconfigured the form may be hidden; the field must still exist in the DOM.
-      await expect(code).toHaveCount(1);
-      await expect(code).toHaveAttribute('inputmode', 'numeric');
-    });
-
     test(`check-email [${locale}]: code field is one-time-code`, async ({ page }) => {
       await open(page, '/auth/check-email/', locale);
       await everyControlHasName(page);

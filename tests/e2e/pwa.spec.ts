@@ -153,7 +153,7 @@ test.describe('manifest and head', () => {
   });
 
   test('every auth page sends no referrer (B4)', async ({ request }) => {
-    for (const p of ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'mfa', 'mfa/enroll']) {
+    for (const p of ['login', 'signup', 'forgot', 'reset', 'callback', 'check-email']) {
       const html = await (await request.get(`/auth/${p}/`)).text();
       expect(html, p).toContain('<meta name="referrer" content="no-referrer">');
     }

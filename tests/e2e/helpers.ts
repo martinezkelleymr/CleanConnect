@@ -82,8 +82,6 @@ export const PAGES: PageSpec[] = [
   { path: '/auth/callback/', name: 'callback', banner: false },
   { path: '/auth/reset/', name: 'reset', banner: true },
   { path: '/auth/check-email/', name: 'check-email', banner: false },
-  { path: '/auth/mfa/', name: 'mfa', banner: true },
-  { path: '/auth/mfa/enroll/', name: 'mfa-enroll', banner: true },
   { path: '/account/', name: 'account', banner: true },
   { path: '/book/', name: 'book', banner: true },
   { path: '/bookings/', name: 'bookings', banner: true },

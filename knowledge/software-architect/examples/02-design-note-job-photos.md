@@ -22,7 +22,7 @@ create index on public.job_photos (booking_id);
 1. Browser resizes to ≤ 1600 px WebP (~200 KB) — protects the 1 GB Free storage and 5 GB egress.
 2. Browser uploads straight to Storage with the user's JWT (no function needed: RLS guards it), then inserts the `job_photos` row.
 3. Customer views via `createSignedUrl(path, 3600)`.
-4. **Disputes (decided by D9, ADR 0002):** the Stripe webhook has no signed-in user and there is no secret key (D6), so it never reads `job_photos`. On `charge.dispute.created` it only records the dispute through `apply_stripe_event` (sets `disputed_at` on the booking) and raises an alert; a `super_admin` collects the evidence while signed in (and at `aal2`). A bypass key is not an option. If a later feature needs photos in an automated dispute reply, that needs its own narrow RPC and Argus's review.
+4. **Disputes (decided by D9, ADR 0002):** the Stripe webhook has no signed-in user and there is no secret key (D6), so it never reads `job_photos`. On `charge.dispute.created` it only records the dispute through `apply_stripe_event` (sets `disputed_at` on the booking) and raises an alert; a `super_admin` collects the evidence while signed in (`aal1` is enough since D14). A bypass key is not an option. If a later feature needs photos in an automated dispute reply, that needs its own narrow RPC and Argus's review.
 
 ## Non-functional
 - Budget: 1,000 bookings/month × 6 photos × 200 KB ≈ 1.2 GB/month → exceeds Free storage in a month: **retention job** (scheduled function) deletes photos 90 days after completion unless a dispute is open. Flag to product-strategist: Supabase Pro needed at ~800 bookings/month.

@@ -61,8 +61,8 @@ describe('HttpError', () => {
     const unauth = guardError({ status: 401, code: 'invalid_token' });
     expect(unauth).toMatchObject({ status: 401, code: 'invalid_token' });
     expect(unauth.headers['WWW-Authenticate']).toBe('Bearer');
-    const denied = guardError({ status: 403, code: 'mfa_required' });
-    expect(denied).toMatchObject({ status: 403, code: 'mfa_required' });
+    const denied = guardError({ status: 403, code: 'forbidden' });
+    expect(denied).toMatchObject({ status: 403, code: 'forbidden' });
     expect(denied.headers['WWW-Authenticate']).toBeUndefined();
     expect(guardError({ status: 503, code: 'auth_unavailable' }).status).toBe(503);
   });

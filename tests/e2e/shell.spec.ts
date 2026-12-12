@@ -251,7 +251,7 @@ test('every form in the pages uses method="post" and no page relies on a native 
   };
   walk(root);
   for (const f of files) for (const m of readFileSync(f, 'utf8').matchAll(/<form\b[^>]*>/g)) expect(m[0], f).toMatch(/method="post"/);
-  for (const n of ['account', 'book', 'check-email', 'forgot', 'login', 'mfa-enroll', 'mfa', 'reset', 'signup']) {
+  for (const n of ['account', 'book', 'check-email', 'forgot', 'login', 'reset', 'signup']) {
     expect(readFileSync(path.join(root, 'src/pages', `${n}.ts`), 'utf8'), n).toMatch(/preventDefault\(\)/);
   }
 });
