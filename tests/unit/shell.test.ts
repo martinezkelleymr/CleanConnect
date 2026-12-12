@@ -108,3 +108,19 @@ describe('header script', () => {
     expect(links).toEqual(['/pros/', '/services/', '/how-it-works/', '/resources/', '/console/']);
   });
 });
+
+describe('D14: the authenticator pages are gone and old links go to the console', () => {
+  it('no /auth/mfa page, controller or auth module remains', () => {
+    for (const p of ['auth/mfa/index.html', 'auth/mfa/enroll/index.html', 'src/pages/mfa.ts', 'src/pages/mfa-enroll.ts', 'src/auth/mfa.ts']) {
+      expect(existsSync(path.join(root, p)), p).toBe(false);
+    }
+  });
+
+  it('netlify.toml redirects /auth/mfa and everything under it to /console/ (301)', () => {
+    const toml = read('netlify.toml');
+    for (const from of ['/auth/mfa', '/auth/mfa/*']) {
+      const block = new RegExp(`\\[\\[redirects\\]\\]\\s+from = "${from.replace(/[*/]/g, '\\$&')}"\\s+to = "/console/"\\s+status = 301`);
+      expect(toml, from).toMatch(block);
+    }
+  });
+});

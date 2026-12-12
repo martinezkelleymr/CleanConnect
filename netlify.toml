@@ -36,6 +36,17 @@
   to = "/console/"
   status = 301
 
+# D14 (2026-12-12): the authenticator pages were removed. An old link or bookmark goes to the console.
+[[redirects]]
+  from = "/auth/mfa"
+  to = "/console/"
+  status = 301
+
+[[redirects]]
+  from = "/auth/mfa/*"
+  to = "/console/"
+  status = 301
+
 # One Referrer-Policy for the whole site (B4). Nothing we load needs a Referer, so the strictest value is safe
 # everywhere. The auth pages also carry <meta name="referrer" content="no-referrer"> (Piper).
 # B11: HSTS with includeSubDomains and preload is fine on netlify.app. Before a custom apex domain is attached,
