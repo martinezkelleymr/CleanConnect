@@ -1,6 +1,6 @@
 # 06 Security: sign-in, roles and the function guard
 
-Owner: `security-expert` (Argus). Date: 2026-12-08 (updated the same day for the lead's decisions **D9** and **D10**). Scope: decisions **D6** (no Supabase secret key), **D7** (Supabase Auth), **D8** (console password gate as a second factor), **D9** (Stripe webhook, [ADR 0002](adr/0002-stripe-webhook-verification.md)) and **D10** (launch settings: email codes, SMTP, TOTP, spend, passwords), plus earlier console findings.
+Owner: `security-expert` (Argus). Date: 2026-12-08 (updated the same day for the lead's decisions **D9** and **D10**). Scope: decisions **D6** (no Supabase secret key), **D7** (Supabase Auth), **D8** (console password gate as a second factor), **D9** (Stripe webhook, [ADR 0002](adr/0002-stripe-webhook-verification.md)) and **D10** (launch settings: email codes, SMTP, TOTP, spend, passwords), plus earlier console findings. **Updated 2026-12-12 for D14** (no TOTP for `super_admin`; it supersedes D10.3): sections 2, 11.2, 12, 15, 16 and 19 now describe the `aal1` gate, and section 24 is my review of the D14 change. Dated reviews (sections 17, 18, 20 and 22) describe the design at their date and are not rewritten.
 
 **How to read this doc.** Each section ends with a **Rule** (what we do) and, where useful, a **Why**. Numbers are the settings to use. Section 15 lists the findings with severity, fix and owner. Section 16 states my decisions. Sources are at the end.
 
@@ -30,7 +30,7 @@ Since D6, **no function holds a key that bypasses RLS.** Every database read and
 | **Spoofing** | Stolen or guessed password; credential stuffing (Free has no leaked-password check) | 12+ character passwords with mixed characters (5), Turnstile CAPTCHA (8), Supabase IP limits (9) |
 | Spoofing | Pre-account hijack: attacker signs up first with the victim's email | Email confirmation on (6); Supabase links Google only to verified emails and drops unconfirmed identities (7) |
 | Spoofing | Reset or OAuth code sent to an attacker's page | Exact redirect allow-list, no wildcards, no previews on the production project (4); PKCE (6) |
-| Spoofing | Stolen `super_admin` password | TOTP required (`aal2`, D10.3); factor enrolled before the role is granted; console password on top (16) |
+| Spoofing | Stolen `super_admin` password | **Accepted risk (D14):** no TOTP, so the sign-in password plus the console password is enough. Compensating controls: the console password (≥ 20 random characters, used nowhere else, 5 failures per 15 min per user and per IP), the cookie bound to `sub` and `session_id`, at most 2 `super_admin`, the weekly role check, 5 approvals a day, the kill switch (16, 24) |
 | Spoofing | Forged Stripe webhook or job trigger | Stripe signature checked in the Netlify Function; the database write needs a fresh HMAC under `STRIPE_DB_SECRET` (14, D9); HMAC on internal triggers |
 | **Tampering** | User makes themself `super_admin` or a `pro` | No update grant on `profiles.role`; a guard trigger; roles set only in dashboard SQL (3) |
 | Tampering | Agent proposes a change to sign-in code or the database | Console deny list includes `src/auth/**` and `supabase/**` (12) |
@@ -293,7 +293,7 @@ The code is `netlify/functions/_lib/guard.ts` (Vera; re-reviewed in section 20).
 | 5 | Claims: `aud = "authenticated"` (a string), `iss = <SUPABASE_URL>/auth/v1`, `role = "authenticated"`, `sub` a UUID, `is_anonymous !== true`, `exp` in the future | `401 invalid_token` |
 | 6 | Mode `user` (forced for any route that allows `super_admin`): `getUser(token)` asks Auth (catches signed-out, deleted and banned users); its `id` must equal `sub`, `aud` must be `authenticated`, not anonymous | `401` / `503` as in step 4 |
 | 7 | Role read **fresh** from `public.profiles` as the caller under RLS. Query error, more than one row or a non-string role is `503 auth_unavailable` (never "no role"); no row, an unknown role or a role not allowed is `403 forbidden` | `503` / `403` |
-| 8 | Only if the role is `super_admin` (D10.3), after step 7 so a non-admin never learns about MFA: `aal` exactly `aal2`, an `amr` entry with `method: "totp"` (anywhere in the list: `amr[0]` may be another method such as a token refresh), and a verified `totp` factor on the `getUser()` answer. Then a UUID `session_id` must be present (the console cookie binds to it) | `403 mfa_required`; no `session_id` `401 invalid_token` |
+| 8 | Only if the role is `super_admin`: `getUser()` has answered for this token (step 6, or `requireRole` calls it itself), and a UUID `session_id` must be present (the console cookie binds to it). **No `aal2` step (D14):** `aal`, `amr` and factors are not read; `aal1` is enough. To restore TOTP, D14 "Turning TOTP back on later" puts the old D10.3 check back here, after the role check | no `session_id` `401 invalid_token` |
 | 9 | Console routes: the `__Host-cc_console` cookie (signature, `exp`, idle, not revoked, `sub` and `session_id` match), then CSRF on POST (11.1) | `401 console_session_required` / `403 csrf_failed` |
 | 10 | Rate limits and budgets, keyed by the verified user id | `429` + `Retry-After` |
 | 11 | Input validation, then work | `400` |
@@ -301,7 +301,7 @@ The code is `netlify/functions/_lib/guard.ts` (Vera; re-reviewed in section 20).
 - **getClaims vs getUser:** `getClaims()` is local (JWKS) and cannot know about a sign-out, deletion or ban until `exp` (up to 1 hour). `getUser()` asks Auth. **Rule:** `getUser()` for every `super_admin` action (the `guard()` helper forces it); `getClaims()` for ordinary requests.
 - **Never cache decisions.** No module-level client, user, role or `guard()` result: warm instances serve different users. Caching the **public** JWKS keys is fine (auth-js keeps one per project for 10 minutes).
 - **Accepted limit (section 20, W2-1):** an ES256 token with a well-shaped but **unknown** `kid` passes step 3. auth-js 2.120.0 then fetches the JWKS **on every such request** (a cache miss always refetches; there is no negative cache) and falls back to one `GET /auth/v1/user`, which answers 401. The result is `401 invalid_token` with no access, but each forged request costs two upstream calls from our shared egress IP. Pinned by the "ACCEPTED LIMIT" test in `tests/unit/guard-real-lib.test.ts`.
-- **401 vs 403:** 401 (`no_token`, `invalid_token`, `console_session_required`, with `WWW-Authenticate: Bearer`) means we do not know who you are or the console factor is missing: refresh or sign in again. 403 (`forbidden`, `mfa_required`, `csrf_failed`) means we know who you are and you may not do this yet. 503 means we could not check: never treated as allowed.
+- **401 vs 403:** 401 (`no_token`, `invalid_token`, `console_session_required`, with `WWW-Authenticate: Bearer`) means we do not know who you are or the console factor is missing: refresh or sign in again. 403 (`forbidden`, `csrf_failed`; `mfa_required` is reserved and returned by no route since D14) means we know who you are and you may not do this yet. 503 means we could not check: never treated as allowed.
 - **Why this order:** the kill switch first, so a disabled console does no work; config before anything, so a forbidden key stops every request; the header pre-check before supabase-js, so forged tokens cost nothing; rate limits after auth, so they count per verified user (unauthenticated floods hit the Netlify IP rules, 9.2); validation last, so unauthenticated callers learn nothing from it.
 - **Signing key:** the project's current key is ECC P-256. Rotating to another algorithm needs the guard change first: `docs/runbooks/jwt-signing-keys.md` (Vera; the lead runs it).
 
@@ -320,8 +320,8 @@ Nell must confirm whether a deployed scheduled function can also be called by UR
 
 ## 12. Agent Console controls (earlier findings, folded in)
 
-- **D8 and D10.3, the extra factors:** console routes need a `super_admin` Supabase session (`getUser()`) at **`aal2`** (TOTP verified in this session, D10.3) **and** the console password cookie. Details and my position are in section 16.
-- **Console session:** `__Host-cc_console`, **30 minutes idle, 8 hours absolute**, checked on the server from the signed payload `{ sid, sub, session_id, aal, iat, last, exp }`. The cookie is re-signed with a new `last` on each request. Logout adds `sid` to a revoked list in Blobs.
+- **D8 and D14, the factors:** console routes need a `super_admin` Supabase session (`getUser()`; **`aal1` is enough**, D14 superseded the `aal2` step of D10.3) **and** the console password cookie. Details and my position are in sections 16 and 24.
+- **Console session:** `__Host-cc_console`, **30 minutes idle, 8 hours absolute**, checked on the server from the signed payload `{ sid, sub, session_id, iat, last, exp }` (no `aal` field since D14; a cookie signed before D14 that still carries `aal` is accepted and re-signed without it, see 24). The cookie is re-signed with a new `last` on each request. Logout adds `sid` to a revoked list in Blobs.
 - **Console password:** scrypt (`N=2^17, r=8, p=1`), compared in constant time. It must be **different** from the lead's Supabase or Google password: at least 20 random characters from a password manager.
 - **Secrets in the Production context only:** `CONSOLE_PASSWORD_HASH`, `CONSOLE_COOKIE_SECRET`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`, `JOB_SIGNING_SECRET`, `JOB_DB_SECRET`. Functions scope only. Deploy previews do not get them, so the console returns 503 on previews.
 - **Kill switch, three layers** (fastest first):
@@ -513,13 +513,13 @@ This blocks **payments go-live**, not the sign-in work.
 | F16 | Low | Sign-up and reset messages could reveal who has an account | One neutral message in EN/ES | Wren |
 | F17 | Low | `style-src 'unsafe-inline'` | Move inline styles to files, then drop it | Sable, Piper |
 | N1 | **High** until applied; **Low** after | `POST /auth/v1/verify` accepts any emailed code (sign-up, recovery, magic link, PKCE-flow tokens) with no CAPTCHA and no attempt counter, whatever the template shows (section 6) | **Decided (D10.1)** on both projects: OTP length 10, expiry 900 s, `rate_limit_verify` 10 (burst 30, fixed). Read back with `GET`; count the digits in a real preview email | Lead (settings), Vera (list and tests) |
-| F18 | Medium | Supabase lets an `aal1` session enroll the **first** TOTP factor. Someone who has an admin's password could plant their own authenticator before the real owner | Enroll and verify TOTP **before** the role is granted; the grant SQL refuses without a verified factor; the guard requires `aal2`, a verified factor and `totp` in `amr`; lock enrollment ("Verify Enabled") afterwards (16, item 4a) | Lead, Vera (guard), Rowan (SQL check) |
-| F19 | Medium | A lost-authenticator reset leaves the account with no factor for a while; anyone with the password could enroll one in that window. **Runbooks aligned 2026-12-10** (specs, 03, 04, 05, 07, the `auth-roles-rls` and `agent-console-ops` skills, `mfa-totp.md`): all now demote first. Still a console go-live gate until the preview-project test (05 §3.15) has run | One runbook everywhere, as in 16 item 4b: **demote first**, then remove the factors, delete the sessions, open enrollment, enroll two authenticators, check, re-grant with the factor-checked SQL, lock enrollment again. Blocks console go-live | Lead; Vera (spec and runbook), Linus (04), Lloyd (03), agent-builder (skill and knowledge) |
+| F18 | ~~Medium~~ **Closed by D14 (not applicable)** | ~~Supabase lets an `aal1` session enroll the first TOTP factor, so someone with an admin's password could plant their own authenticator.~~ With no TOTP (D14) nothing checks a factor, so a planted one gives nothing more than the password already does. The enroll-before-grant order, the factor-checked grant and the "Verify Enabled" lock are dropped; the wider risk D14 accepts is covered in 16 and 24 | Comes back only with TOTP (D14 "Turning TOTP back on later", step a) | Lead |
+| F19 | ~~Medium~~ **Dormant while D14 stands** | The lost-authenticator reset. Nothing checks authenticators, so there is nothing to reset. If TOTP is turned back on, 16 item 4b applies again (demote first) and becomes a console go-live gate | Kept in 16 item 4b for the restore path | Lead; Vera |
 | F20 | Medium | The Supabase Management API token is an account-level credential. A classic token can read the project's API keys (`GET /v1/projects/{ref}/api-keys?reveal=true`), including the RLS-bypassing secret key D6 forbids | Dashboard first; if a token is needed, a scoped, short-lived token without key-reading permissions, on the lead's machine only, revoked after use; add the `sbp_` shape to the CI secret scan (16, item 4c) | Lead; Tessa and Nell (CI scan); agent-builder (skills) |
 | F21 | Low | A 1,000,000-token daily budget lets one bad day (stolen admin session, injected agent loop) spend $4 to $20 and drain the $50 month in 3 to 13 days | Daily limit of 150 cents of estimated spend, 1,000,000 tokens as a backstop (section 12; lead decides O4) | Lead, Linus |
 | S2–S11 | Low (all Medium ones addressed) | ADR 0002 review findings. S1, S7 closed; S2, S3, S4, S5, S8, S9 addressed; S6 partly; S10, S11 new | See 14.1 | See 14.1 |
 
-**Release gate:** F1 to F4 and N1 block the launch of sign-in. F18 and F19 block console go-live. F5 blocks payments go-live (the ADR 0002 design conditions S9 and S2 are met, 14.1 round 3; the build and its tests still need my review). Medium items must be done or have a dated owner before launch.
+**Release gate:** F1 to F4 and N1 block the launch of sign-in. F18 and F19 no longer gate console go-live (D14, section 24); the D14 conditions in 24 do. F5 blocks payments go-live (the ADR 0002 design conditions S9 and S2 are met, 14.1 round 3; the build and its tests still need my review). Medium items must be done or have a dated owner before launch.
 
 ---
 
@@ -531,47 +531,37 @@ This blocks **payments go-live**, not the sign-in work.
 - To make the rule mean something, the Supabase client factory (where `flowType` and storage are set) **must live in `src/auth/`**.
 - Limits: any code under `src/**` runs on the same origin and can still read `localStorage`. So the real defences stay the pinned CSP and the human reading the diff. The console diff view should flag new `localStorage`, `fetch(`, `sb-` key access and new external URLs outside `src/auth/` (Linus).
 
-**2. D8: keep it, with three conditions. The addition is now decided: TOTP (D10.3).**
+**2. D8: keep it, with three conditions. Since D14 (2026-12-12) the console password is again the second factor: there is no TOTP.**
 - Keep it because the Free plan cannot time-limit Supabase sessions; the console cookie is what gives the admin a **30-minute idle and 8-hour absolute** limit. It also stops a stolen Supabase token, by itself, from reaching Approve.
-- Condition 1: the console password is different from every other password the lead uses (≥ 20 random characters).
+- Condition 1: the console password is different from every other password the lead uses (≥ 20 random characters). Since D14 this is the condition that carries the most weight: keep it in a separate password-manager entry from the Supabase or Google sign-in, so one leak does not give both.
 - Condition 2: the cookie carries the user id (`sub`) and the Supabase `session_id`, and both must match the verified token on every request (04 §3.2), so neither the cookie alone nor the session alone is enough.
-- Condition 3: the console login route itself needs a valid `super_admin` session at `aal2`, so the password form is never exposed to the open internet.
-- **TOTP is required for every `super_admin` (D10.3).** The guard refuses anything below `aal2` with `403 mfa_required` (03 §5.2). TOTP is free on every Supabase plan. It is a true second factor (something you have), which the console password is not. Supabase does **not** enforce it for us: it only reports `aal`, so the guard is the control. My recommendations for the gaps are in item 4.
+- Condition 3: the console login route itself needs a valid `super_admin` session checked with `getUser()` (**`aal1` is enough**, D14), so the password form is never exposed to the open internet.
+- **TOTP is not required (D14, which supersedes D10.3).** The lead decided it on 2026-12-12 after being told the risk: whoever holds a `super_admin`'s sign-in password (or Google account) is one factor, the console password, from approving to `main`. The guard checks no `aal`, `amr` or factor and no route returns `mfa_required`. My review of the change and the conditions it rests on are in section 24. Supabase only reports `aal`; if TOTP comes back, the guard is again the control (D14 "Turning TOTP back on later").
 
 **3. Stripe webhook under D6: ADR 0002 (D9).** The signature is checked in the Netlify Function (two routes, two secrets); the database write goes through the HMAC-checked `apply_stripe_event`. I sign off the final design (14.1); its conditions S9 and S2 are met (round 3). Option D (a secret key just for the webhook) and a Supabase Edge Function stay rejected.
 
-**4. TOTP for `super_admin` (D10.3): my recommendations.**
+**4. Granting `super_admin`, and TOTP (D14; D10.3 superseded).**
 
-**(a) The first-factor gap.** Supabase lets an `aal1` session enroll the **first** factor (a second factor needs `aal2`). So anyone who knows an admin's password could enroll their own authenticator before the real owner does. I recommend the proposed default, done in this order:
-1. The new admin signs up as a normal `user` and confirms their email.
-2. With the lead on a call, they enroll TOTP and verify one code. They must see the **enroll** screen. If the app shows a code challenge instead, a factor already exists: stop, and treat it as an incident.
-3. Right away they enroll a **second** authenticator as a backup, on another device (this needs `aal2`, which they now have).
-4. The lead checks in the SQL editor that the user has exactly the expected verified factors, created minutes ago:
-   `select id, friendly_name, factor_type, status, created_at from auth.mfa_factors where user_id = '<uuid>';`
-5. Only then the lead grants the role, with a statement that changes nothing if no verified factor exists:
+**(a) Granting the role.** There is no TOTP step (D14), so there is no enroll-before-grant order, no factor-checked grant and no enrollment lock. The lead grants the role in the dashboard SQL editor, by user id:
+1. The new admin signs up as a normal `user` and confirms their email. The lead confirms who they are out of band (voice or in person), never on the strength of an email alone.
+2. The lead looks up the id and checks it is the expected person: `select id, email, created_at from auth.users where email = '<email>';`
+3. The lead grants the role:
    ```sql
-   update public.profiles set role = 'super_admin'
-   where id = '<uuid>'
-     and exists (select 1 from auth.mfa_factors f
-                 where f.user_id = '<uuid>' and f.factor_type = 'totp' and f.status = 'verified');
+   update public.profiles set role = 'super_admin' where id = '<uuid>';
    ```
-   "UPDATE 0" means no verified factor: do not grant.
-6. The guard requires **all three** on every `super_admin` request: the token's `aal` is `aal2`; the `getUser()` response lists at least one verified TOTP factor; and, as defence in depth, the token's `amr` list contains `totp`. Any miss is `403 mfa_required`.
-7. **Lock enrollment afterwards: yes**, on the production project. Set TOTP to **"Verify Enabled"** (Management API `mfa_totp_enroll_enabled = false`, `mfa_totp_verify_enabled = true`). Then nobody can enroll a new factor, so the gap stays closed against later password theft too. Open enrollment only while a new admin enrolls, then lock it again.
-   - **Never** set TOTP to "Disabled" or `mfa_totp_verify_enabled = false`: that blocks the code check for every admin.
-   - Side effect: an admin cannot add a replacement authenticator alone. That is intended; the lead does it (b).
-   - Also set `mfa_max_enrolled_factors = 2` (Vera's suggestion): one phone plus one backup.
-   - The preview project has no console (its console secrets are not set), so the lock is needed on production only.
-- Not verified: the `auth.mfa_factors` column names (`factor_type`, `status`) come from the Auth server schema, not from our project. Vera or Rowan runs both statements on the preview project first.
+   "UPDATE 0" means **no such user id** (no profile row for that id): check the id, grant nothing else. "UPDATE 1" is the grant; `private.role_changes` records it.
+4. At most **2** `super_admin` rows (section 3). The weekly role check (section 3, D14 control 9) reads the `super_admin` rows and the week's `private.role_changes`; anything unexpected is an incident (section 3, "How it is revoked").
+- Dashboard: keep the TOTP option **Enabled** (the default). **Never** set it to "Disabled": if TOTP is turned back on, that would block every enrolled admin. Authenticators already enrolled may stay; nothing checks them.
+- If TOTP is turned back on (a new decision by the lead), the D10.3 enrollment order, the factor-checked grant and the "Verify Enabled" lock come back first, as D14 step (a) says; the exact design is in D10.3, `knowledge/security-expert/docs/supabase-mfa-totp.md` and this file's history before 2026-12-12.
 
-**(b) Lost authenticator: the break-glass path.**
-- **Prevent it:** every admin has two verified authenticators from day one (a, step 3), on different devices. Losing one is then not an emergency: sign in with the other (`aal2`), remove the lost one, and the lead opens enrollment briefly to add a new backup. (Whether a user can unenroll while enrollment is locked is not verified; if not, use the steps below.)
+**(b) Lost authenticator: the break-glass path. Dormant while D14 stands** (nothing checks authenticators). Kept for the restore path; when TOTP is back, step 5 below re-grants with the factor-checked SQL of D10.3, not the plain grant in (a).
+- **Prevent it:** (restore path) every admin has two verified authenticators from day one (D10.3 order), on different devices. Losing one is then not an emergency: sign in with the other (`aal2`), remove the lost one, and the lead opens enrollment briefly to add a new backup. (Whether a user can unenroll while enrollment is locked is not verified; if not, use the steps below.)
 - **Both lost.** The lead runs this in the dashboard SQL editor, in this order:
   1. Confirm who is asking, out of band (voice or in person). Never on the strength of an email alone.
   2. **Demote first:** `update public.profiles set role = 'user' where id = '<uuid>';`. This closes the window: while the account has no factor, anyone with the password could enroll one, but without the role it reaches nothing. `private.role_changes` records it.
   3. Remove the factors: use the dashboard (Authentication → Users) if it offers it; otherwise `delete from auth.mfa_factors where user_id = '<uuid>';`.
   4. Sign the user out everywhere: `delete from auth.sessions where user_id = '<uuid>';`. No `aal2` token and no console cookie (it is bound to the `session_id`) then outlives the reset.
-  5. Re-enroll and re-grant exactly as in (a), steps 2 to 7: open enrollment, enroll two authenticators, check, grant, lock enrollment again.
+  5. Re-enroll and re-grant as in the D10.3 enrollment order (restore path only): open enrollment, enroll two authenticators, check, grant with the factor-checked SQL, lock enrollment again.
   6. Write it down in the weekly review. The console audit log cannot see SQL changes; `private.role_changes` shows the demote and the re-grant.
 - **The real root of trust is the lead's own accounts.** Whoever controls the lead's Supabase dashboard login can do all of the above. So the lead's Supabase, GitHub, Netlify, Stripe and Anthropic accounts each need their own MFA (Supabase production checklist).
 - Not verified: the dashboard's factor-removal button, and that deleting a factor row also cleans up its challenges. Test the whole path on the preview project before launch (Vera, Rowan). Do not rely on the undocumented recovery-code routes in the Auth source.
@@ -814,12 +804,12 @@ Owner: Argus. Status: **design requirements**. Nothing in this section is built 
 | C7 | **Approve is idempotent.** The proposal moves `pending` → `committing` → `committed` with conditional writes (`onlyIfMatch` on the ETag). Only the request that wins `committing` talks to GitHub. A second Approve while `committing` or after `committed` returns `409 already_committed` with the same commit SHA and never commits again. If GitHub succeeded but the final write failed, a retry finds the commit by its `proposal <id>` trailer on `main` before doing anything | Linus | Vitest: two parallel approves → exactly one `PATCH .../refs/heads/main`; a simulated failure after the ref update → the retry makes no second commit |
 | C8 | Reject is also a POST with the full gate and CSRF, moves `pending` → `rejected` once, and a rejected proposal can never be approved | Linus | Vitest |
 
-#### E. Session and `aal2` on every request
+#### E. Session on every request (no `aal2` since D14)
 
 | # | Requirement (testable) | Owner | How Tessa verifies |
 |---|---|---|---|
 | S1 | Every console route **and** `agent-chat` runs the full gate on **every** request, in the 04 §3 order, GETs and job polling included. Nothing is skipped because "the page already checked" | Linus | 07 phase 4 exit tests, run against each route in a table-driven test |
-| S2 | `getUser()` on every request; role read fresh from `profiles` under RLS; `aal` exactly `aal2`, `totp` in `amr` and a verified TOTP factor, else `403 mfa_required` after the role check | Vera (guard), Linus | `02-function-guard.test.mjs` matrix reused through the console router |
+| S2 | `getUser()` on every request; role read fresh from `profiles` under RLS; a UUID `session_id` present. **D14:** `aal1` is enough; `aal`, `amr` and factors never decide the answer, and no route returns `mfa_required` (the D10.3 check returns only through D14 "Turning TOTP back on later") | Vera (guard), Linus | `tests/unit/guard.test.ts` and `tests/unit/console-aal1.test.ts` (the real guard through the console router and chat); `02-function-guard.test.mjs` |
 | S3 | The console cookie: signature, 30 min idle and 8 h absolute checked on the server, `sid` not revoked, `sub` = the `getUser()` id, `session_id` = the token's `session_id`. A mismatch revokes `sid`, clears the cookie and answers `401 console_session_required` | Linus | `01-console-session.test.mjs` plus router tests |
 | S4 | The streaming chat checks the gate before it opens the stream. A stream is at most 60 s, so a demotion takes effect on the next message | Linus | Vitest: demote between two messages → the second gets 403 |
 | S5 | A background job re-checks the kill switch before each Claude call, and produces only a proposal. A job started by a user who is later demoted still cannot commit, because Approve runs the full gate | Linus | Vitest: demote mid-job, then approve → 403 |
@@ -837,7 +827,7 @@ Owner: Argus. Status: **design requirements**. Nothing in this section is built 
 | K5 | **Counters cannot be raced** (finding T8). Blobs has no atomic increment, so every counter (approvals 5 a day, deploys warn 15 / block 18, jobs 10 a day, chat 30 an hour, password failures, token budget) uses compare-and-swap (`onlyIfMatch` on the ETag) with a few retries, and **fails closed** when it cannot write | Linus | Vitest: 8 parallel approvals with 5 left → at most 5 reach GitHub; a CAS that keeps losing → 429/503, never "allowed" |
 | K6 | The background trigger is HMAC-signed over `jobId.ts` with `JOB_SIGNING_SECRET`; `ts` is at most 60 s old and at most 5 s in the future; the job runs only from `queued`, flipped once to `running` | Linus | 07 phase 4 exit tests |
 | K7 | Approve, Reject and Revert keep working when the AI budget is reached (they call only GitHub). The deploy block at 18 has an explicit, audited lead override | Linus | Vitest |
-| K8 | Audit entries for: console login ok/fail, `mfa_required`, chat start, job start/end, proposal created (id, hash, paths), approve/reject (user id, proposal id, hash, commit SHA), kill-switch changes, budget flag set. Never secrets, tokens, prompts with personal data or file content | Linus | Vitest: audit assertions per action; a scan of audit entries for token shapes |
+| K8 | Audit entries for: console login ok/fail and lockout (`mfa_required` removed with D14), chat start, job start/end, proposal created (id, hash, paths), approve/reject (user id, proposal id, hash, commit SHA), kill-switch changes, budget flag set. Never secrets, tokens, prompts with personal data or file content | Linus | Vitest: audit assertions per action; a scan of audit entries for token shapes |
 | K9 | The kill switch is drilled once before go-live: provider revoke, Blobs flag and env + redeploy, each timed | Lead, Tessa | Manual, results in the go/no-go report |
 
 #### G. The GitHub token and what an Approve can change
@@ -966,7 +956,7 @@ These are gaps in the current design or repository that the rows above fix. Seve
 | Pro application and pro dashboard | R1–R4, R9–R12; B8 (R6) in the same migration as assignment |
 | Assignment and the job window | R5–R8, T6; E1–E6 if payments are still off (D11 decided) |
 | Service worker | W1–W8, PP2, PP3 (T2); W2-5 (section 20) |
-| Agent Console | P1–P10, PP1–PP10 (PP8 when the lead decides O6), X1–X8, C1–C8, S1–S7, K1–K9, G1–G7, A1–A7, B7; plus the existing gates F18 and F19 (section 15) and O4 for the daily budget; W2-2, W2-3, W2-4 (section 20) |
+| Agent Console | P1–P10, PP1–PP10 (PP8 when the lead decides O6), X1–X8, C1–C8, S1–S7, K1–K9, G1–G7, A1–A7, B7; plus the D14 conditions in section 24 (F18 and F19 no longer gate it while D14 stands) and O4 for the daily budget; W2-2, W2-3, W2-4 (section 20) |
 
 **Verdict:** this is a design-stage model, so there is no code to sign off. The **High** rows (T1, T2, T6) and every row above **block** the wave that ships them until met. Medium rows need a fix or a dated owner before that wave goes live. I review each wave's code and tests against this table.
 
@@ -1393,6 +1383,36 @@ Conditions:
 | AG4 | Low | The knowledge notes say to "trigger a build by hand" but do not say which way is certain to build | `knowledge/netlify-engineer/docs/deploys-and-free-plan.md`, the Z8 runbook line | Name the build hook and quote the Netlify sentence above | Ada, Nell |
 
 **Verdict at `8318fd4`: GO.** There is no Critical or High finding. AG1 and AG2 existed before this commit and should be fixed before Sol's first real web-research task. AG3 and AG4 are documentation fixes.
+
+---
+
+## 24. Review of D14: no TOTP for `super_admin` (`b8e0555..a448777`, 2026-12-12)
+
+**Scope.** Branch `claude/brave-bell-ejvid2`, commits `3fa2b35` to `a448777`: Vera's code (`_lib/guard.ts`, `_lib/console/{cookie,runtime,audit}.ts`, `console.ts`, `agent-chat.ts`, `src/auth/**`, `src/console/**`, the `/auth/mfa` redirects in `netlify.toml`, the removed `/auth/mfa` pages, and the tests, including the new `tests/unit/console-aal1.test.ts`); Lloyd's D14 entry and docs 03, 04, 05 and 07; Ada's skills and `knowledge/**`; Wren's specs. The decision is the lead's (D14). I checked only that the change does what D14 says, weakens nothing else, and that the compensating controls hold.
+
+**What I ran.** `npx vitest run`: 39 files, 891 tests, all pass. `npm run build`: passes (module graph OK; `dist/` and `_generated/` scans clean; `dist/auth/` has no `mfa` page and `dist/` has no `qrcode` or `mfa_required`). The first build run failed inside its own `secret-scan` step with `ENOENT` on a `dist/assets` file that vanished mid-walk; a rerun passed. I read it as a parallel build racing on `dist/`, not a defect. `node tests/secret-scan.mjs`: clean (`.`, `dist`). `knowledge/security-expert/examples/run.sh`: 11 of 11. `02-function-guard.test.mjs`: 35 of 35.
+
+**Vera's five questions.**
+1. **Stolen Supabase password plus console password is enough.** Yes, by design: that is exactly the risk D14 accepts. The code removes nothing else: the console password (scrypt, constant-time compare, 5 failures per 15 min per user and per IP, then lockout, audited), the cookie bound to `sub` and `session_id`, CSRF on every route GET included, `Origin` and `Sec-Fetch-Site`, the kill switch, 5 approvals a day, the Approve gate and the path deny list are all unchanged and still tested (`console-aal1.test.ts` re-tests the password, CSRF, binding, demotion and non-admin cases through the real guard).
+2. **The guard still demands `getUser()` and `session_id` for `super_admin`.** Yes. `guard()` forces mode `user` whenever `super_admin` is allowed; `requireRole` calls `getUser()` itself if it gets a `claims` context; a token with no UUID `session_id` is `401 invalid_token`. The role check is still first and fresh. Only the three TOTP conditions (`aal`, `amr`, factors) were removed, and `aalOf`, `amrHasTotp` and `hasVerifiedTotp` are gone, so nothing half-checks them.
+3. **Old cookies carrying `aal` are accepted and re-signed, no forced logout.** Acceptable. Such a cookie was minted after an `aal2` login, which is stronger than what D14 now asks. It still has to pass the signature, the 8 h absolute and 30 min idle limits, the revoked list and the `sub` and `session_id` binding, so it dies with its Supabase session and within 8 hours at most. `readSession` rebuilds the payload field by field, so `aal` is never written back (tested). No rotation is needed now; D14 step (c) rotates `CONSOLE_COOKIE_SECRET` when TOTP comes back, which is the direction where old cookies would matter.
+4. **The `mfa` paths are still in the `paths.ts` deny glob.** Keep them. The files are gone, but denying `src/pages/{mfa,mfa-enroll}.ts` stops an agent from recreating a page under a sign-in name, costs nothing, and the twin in `02-path-policy.mjs` matches (PP10 passes). Removing them would be the only change here that weakens the policy.
+5. **The unused `qrcode` dependencies.** Not a risk while unused: nothing imports them and nothing from them is in `dist/`. Nell's removal (in the working tree, not committed by me) shrinks the supply-chain surface; I did not touch `package.json`. Run `npm audit` after it lands.
+
+**Also checked.** `src/auth/callback.ts` and `src/pages/{login,callback}.ts` now go straight to the validated `next` (the same-origin `takeNext` guard is unchanged). The `/auth/mfa` and `/auth/mfa/*` redirects have a fixed target (`/console/`), so they are not open redirects, and `/auth/*` keeps its COOP header. No added line uses `innerHTML`, a new `fetch(` or a new external origin (one new link on the Resources page to supabase.com, `noopener noreferrer`). No Supabase secret-key variable, `sb_secret_` value or `service_role` (D6).
+
+| # | Severity | Issue | Location | Fix | Owner |
+|---|---|---|---|---|---|
+| D14-1 | Low | The skill still lists `aal` in the cookie payload (`{ sid, sub, session_id, aal, iat, last, exp }`), and the generated bundle copies it. An agent following it could re-add half of the old check | `.claude/skills/netlify-functions/SKILL.md` line 21 (and `_generated/agents.json` at the next build) | Drop `aal`; say "no `aal` field since D14" as the other skills do | agent-builder (I review) |
+| D14-2 | Low | 07 phase 4 task 1 still says `requireRole(caller, "super_admin")` requires `aal2`, else `403 mfa_required`, which contradicts its own test list a few lines below and D14 | `docs/07-build-plan.md` line 140 | Replace with the D14 wording used at line 146 | orchestrator (per D14) |
+| D14-3 | Low | The acceptance criteria still require `aal2` for `super_admin` and a 6-digit authenticator code | `docs/specs/auth-requirements.md` (around lines 358 to 411) | Mark those scenarios retired by D14, as `auth-flow.md` does | ux-designer-apple-hig, with supabase-auth-engineer |
+| D14-4 | Low (existed before this range) | My reference `checkCsrf` returns `true` for GET, but W2-2 requires `X-Console-CSRF` on every console route, GET included. The real `checkConsoleCsrf` is correct and tested | `knowledge/security-expert/examples/01-console-session.mjs` | Check the header on every method; keep `Origin` for POST only; add a GET test | agent-builder (I review) |
+| D14-5 | Low (suggestion) | "At most 2 `super_admin`" is enforced only by the weekly check | `supabase/migrations` (the role guard trigger) | A check in the `after update of role` path that refuses a third `super_admin`, with a pgTAP test | supabase-integration-expert; the lead approves |
+| D14-6 | Low (suggestion; D14 notes the gap) | No alert on a new console login: detection waits for the weekly review | `console.ts` `login` | Later: an email or push to the lead on each `login_ok` from a new IP hash | agent-console-engineer |
+
+**Conditions before `CONSOLE_ENABLED=true` in production (not blockers for this change).** The lead keeps the console password in a separate password-manager entry from the Supabase or Google sign-in (16 item 2, condition 1); the K9 kill-switch drill is done; the lead's own Supabase, GitHub, Netlify, Stripe and Anthropic accounts have MFA (they are the root of trust, and D14 does not change that); and TOTP is revisited before payments go live (phase 5), as D14 suggests.
+
+**Verdict at `a448777`: GO (sign-off).** The change does what D14 says and nothing more: the guard, cookie and screens lose only the TOTP step, every other control is intact and tested, and nothing in D6 or the path policy is weakened. No Critical or High finding. D14-1 to D14-4 are documentation fixes for their owners; D14-5 and D14-6 are suggestions.
 
 ---
 
