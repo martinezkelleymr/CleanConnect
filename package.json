@@ -20,14 +20,12 @@
     "@anthropic-ai/sdk": "1.19.0",
     "@netlify/blobs": "11.1.13",
     "@netlify/functions": "7.0.0",
-    "@supabase/supabase-js": "2.120.0",
-    "qrcode": "^1.5.4"
+    "@supabase/supabase-js": "2.120.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "1.63.0",
     "@types/node": "^22.0.0",
-    "@types/qrcode": "^1.5.5",
     "jsdom": "^26.0.0",
     "netlify-cli": "27.27.0",
     "typescript": "^5.9.0",
