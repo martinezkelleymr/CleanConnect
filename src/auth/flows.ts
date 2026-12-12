@@ -1,7 +1,6 @@
 import type { AuthChangeEvent } from '@supabase/supabase-js';
 import { getSupabase } from './client';
 import { mapAuthError } from './errors';
-import { getMfaRequirement } from './mfa';
 import { checkPassword } from './password';
 import { getProfile } from './profile';
 import { clearAppCaches } from '../pwa';
@@ -63,7 +62,7 @@ export async function signUp(input: {
 export async function logIn(input: {
   email: string;
   password: string;
-}): Promise<AuthResult<{ needsMfa: boolean; needsEnroll: boolean }>> {
+}): Promise<AuthResult> {
   const supabase = getSupabase();
   if (!supabase) return notConfigured();
   const email = normalizeEmail(input.email);
@@ -72,7 +71,7 @@ export async function logIn(input: {
   try {
     const { error } = await supabase.auth.signInWithPassword({ email, password: input.password });
     if (error) return fail(mapAuthError(error, 'login'));
-    return ok(await getMfaRequirement());
+    return ok();
   } catch (e) {
     return fail(mapAuthError(e, 'login'));
   }

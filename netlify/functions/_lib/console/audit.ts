@@ -11,7 +11,7 @@ import type { BlobStore } from './common';
 import { utcMonthKey } from './common';
 
 export type AuditEvent =
-  | 'login_ok' | 'login_fail' | 'login_locked' | 'mfa_required' | 'logout' | 'session_revoked'
+  | 'login_ok' | 'login_fail' | 'login_locked' | 'logout' | 'session_revoked'
   | 'chat' | 'chat_not_configured'
   | 'job_start' | 'job_end'
   | 'proposal_created' | 'proposal_invalid'

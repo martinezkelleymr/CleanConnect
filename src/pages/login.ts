@@ -48,8 +48,6 @@ form.addEventListener('submit', async (e) => {
   if (res.ok) {
     try { localStorage.removeItem(PENDING_RESET); } catch { /* ignore */ }
     rememberEmail(address);
-    if (res.data.needsEnroll) return go('/auth/mfa/enroll/');
-    if (res.data.needsMfa) return go('/auth/mfa/');
     return go(takeNext());
   }
   setBusy(submit, false, 'auth.login.submitting', 'auth.login.submit');

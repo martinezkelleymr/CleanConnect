@@ -17,7 +17,7 @@ Design docs: [docs/README.md](docs/README.md). Project rules for agents: [CLAUDE
 | `/bookings/` | Customer bookings. Refreshes by polling (no Realtime yet) |
 | `/how-it-works/` | How it works |
 | `/resources/` | Resources |
-| `/auth/*` | Sign-in, sign-up, forgot and reset password, Google callback, check-email, MFA |
+| `/auth/*` | Sign-in, sign-up, forgot and reset password, Google callback, check-email |
 | `/account/` | Account (no-store) |
 | `/console/` | Agent Console, `super_admin` only, noindex. Its Agents page. `/agents/` redirects here (301) |
 | `/guide/` | Setup guide for the project lead, noindex |
@@ -116,7 +116,7 @@ Never add the Supabase secret key variable or any `service_role` key (decision D
      select cron.schedule('cleanconnect-prune-counters', '17 4 * * *', 'select private.prune_counters()');
      ```
 4. **JWT signing keys.** Follow [docs/runbooks/jwt-signing-keys.md](docs/runbooks/jwt-signing-keys.md) on both projects: confirm the ES256 key is current, disable the legacy API keys, then revoke the legacy JWT secret after the wait it describes.
-5. **Make the super_admin.** Enroll a TOTP factor first (`/auth/mfa/enroll/`). Only then grant the role in the SQL editor, following [docs/06-security.md §3](docs/06-security.md). Roles are set only by SQL; no app path grants them. A lost authenticator uses the break-glass path in [docs/06-security.md §16](docs/06-security.md).
+5. **Make the super_admin.** Sign up and sign in once so the account exists, then grant the role in the SQL editor, following [docs/06-security.md §3](docs/06-security.md). Roles are set only by SQL; no app path grants them. The console then asks for your console password on top of the Supabase sign-in (there is no authenticator step).
 
 ## Payments stay off
 

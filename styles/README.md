@@ -15,7 +15,6 @@ Plain `h1-h3, p, a, form, label, input, button` are already styled.
 - Password checklist: `ul.password-rules` > `li.rule` (add `.rule--met` when satisfied; a check mark appears, not color alone)
 - Feedback: `.alert` + `.alert--info | --error | --success` (add `role="alert"` or `aria-live="polite"`), `.banner` (full-width notice, e.g. "Sign-in is not available yet")
 - Other: `.lang-toggle` (buttons/links inside; `aria-pressed="true"` or `aria-current` marks the active one), `.skip-link` (first element in `<body>`, target `#main`), `.visually-hidden`, `.spinner` (add a `.visually-hidden` label next to it)
-- TOTP: `.qr` (wrap the SVG), `.secret-key` (the text secret)
 
 ## Tokens
 `styles/tokens.css`: `--cc-brand`, `--cc-accent`, `--cc-bg`, `--cc-surface`, `--cc-label`, `--cc-label-secondary`, `--cc-separator`, `--cc-success|warning|danger|info`, spacing `--cc-space-*`, radius `--cc-radius-*`, glass `--cc-glass-thin|regular|thick`, motion `--cc-dur-*`, `--cc-ease`.

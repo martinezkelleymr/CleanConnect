@@ -1,8 +1,8 @@
 // POST /api/agent-chat: one streamed chat turn with an agent (docs/04 section 4, docs/03 section 4).
 // Netlify rate-limit rule 1: 10 requests per 60 s per IP + domain.
 //
-// Order: kill switch (503 disabled) → POST only → guard(req, { role: 'super_admin' }) (getUser, role fresh, aal2 +
-// totp + verified factor) → console cookie (401) → X-Console-CSRF + Origin (403 csrf_failed) → ANTHROPIC_API_KEY set?
+// Order: kill switch (503 disabled) → POST only → guard(req, { role: 'super_admin' }) (getUser, role fresh;
+// no aal2 step) → console cookie (401) → X-Console-CSRF + Origin (403 csrf_failed) → ANTHROPIC_API_KEY set?
 // (503 chat_not_configured: no client is built and nothing is spent) → 30 chat turns per hour per user (429
 // rate_limited) → budget flag and daily budget (429 budget_reached / token_budget_exhausted, before any Claude call)
 // → body validation (400 invalid_input) → stream.

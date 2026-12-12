@@ -43,7 +43,7 @@ handleCallback().then((res) => {
   window.clearTimeout(timer);
   if (!res.ok) return fail(res.messageKey);
   const dest = res.data.redirectTo;
-  if (viaGoogle || dest.startsWith('/auth/mfa')) return go(dest);
+  if (viaGoogle) return go(dest);
   $<HTMLAnchorElement>('#confirmed-link').href = dest;
   showPanel('confirmed');
 });

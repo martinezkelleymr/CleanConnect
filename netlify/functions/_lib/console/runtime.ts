@@ -1,10 +1,10 @@
 // The shared console gate for console.ts and agent-chat.ts (docs/04 section 3, docs/03 section 5.2):
 //   kill switch (503 disabled) → guard(req, { role: 'super_admin' }) in the CALLING function (getUser, role read
-//   fresh, aal2 + totp + verified factor) → console cookie (401 console_session_required) → CSRF (403 csrf_failed)
+//   fresh; no aal2 step, the lead removed it on purpose) → console cookie (401 console_session_required) → CSRF (403 csrf_failed)
 //   → the action's own rate limits and budgets → validation → work.
 //
 // The guard itself is called in each top-level function file (tests/unit/function-inventory.test.ts); this module
-// only receives its result. From a Caller it keeps three verified facts (user id, session id, aal) and never logs,
+// only receives its result. From a Caller it keeps two verified facts (user id, session id) and never logs,
 // stores or serializes the Caller (it holds the access token and the Supabase client).
 //
 // Everything with I/O is a dependency, so function tests inject memory stores, a fake guard and loopback mocks.
@@ -149,11 +149,10 @@ export async function passGate(req: Request, context: unknown, deps: ConsoleDeps
   const ip = ipOf(req, context);
   const ipHash = hashIp(ip, secret);
   if (!result.ok) {
-    if (opts.login && result.code === 'mfa_required') await audit({ event: 'mfa_required', ipHash, code: 'login' });
     throw guardError(result);
   }
-  // Keep the three verified facts; drop the Caller (token, client, claims) right here.
-  const facts: Facts = { sub: result.caller.userId, session_id: result.caller.sessionId, aal: result.caller.aal };
+  // Keep the two verified facts; drop the Caller (token, client, claims) right here.
+  const facts: Facts = { sub: result.caller.userId, session_id: result.caller.sessionId };
   const base = { facts, userId: facts.sub, secret, siteOrigin, ipHash, audit, ip };
 
   if (opts.login) {

@@ -92,7 +92,6 @@
   "console.job.working": "{name} está trabajando en ello. Puede tardar unos minutos.",
   "console.loading": "Comprobando su acceso...",
   "console.meta.title": "Agentes: CleanConnect",
-  "console.mfa.title": "Verifique su identidad",
   "console.newTab": " (se abre en una pestaña nueva)",
   "console.opener.body": "Por su seguridad, la consola no funciona en una ventana abierta por otra página. Cierre esta pestaña y abra /console/ directamente.",
   "console.opener.title": "Abra la consola en su propia pestaña",

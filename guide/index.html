@@ -44,7 +44,7 @@
           <li><a href="#guide-step-2" data-i18n="guide.step2.title">Redeploy the site</a></li>
           <li><a href="#guide-step-3" data-i18n="guide.step3.title">Set the Supabase URLs</a></li>
           <li><a href="#guide-step-4" data-i18n="guide.step4.title">Turn on Google sign-in</a></li>
-          <li><a href="#guide-step-5" data-i18n="guide.step5.title">Create your account and set up the authenticator</a></li>
+          <li><a href="#guide-step-5" data-i18n="guide.step5.title">Create your account</a></li>
           <li><a href="#guide-step-6" data-i18n="guide.step6.title">Give yourself the super_admin role</a></li>
           <li><a href="#guide-step-7" data-i18n="guide.step7.title">Open the console</a></li>
       </ol>
@@ -126,11 +126,9 @@
       <li>
         <section class="guide-step" id="guide-step-5" aria-labelledby="guide-step-5-title">
           <p class="guide-step__eyebrow" data-progress-n="5">Step 5 of 7</p>
-          <h2 class="steps__title steps__title--h2" id="guide-step-5-title" tabindex="-1" data-i18n="guide.step5.title">Create your account and set up the authenticator</h2>
-          <p data-i18n="guide.step5.body">Sign up with your email and confirm it. Then open /auth/mfa/enroll/.</p>
-          <p class="cluster"><a class="btn btn--secondary" href="/auth/signup/" data-i18n="auth.signup.title">Sign up</a><a class="btn btn--secondary" href="/auth/mfa/enroll/" data-i18n="auth.mfa.enroll.title">Set up authenticator</a></p>
-          <p data-i18n="guide.step5.backup">Then add a second authenticator on another device.</p>
-          <p class="note" data-i18n="guide.step5.order">Do this before step 6.</p>
+          <h2 class="steps__title steps__title--h2" id="guide-step-5-title" tabindex="-1" data-i18n="guide.step5.title">Create your account</h2>
+          <p data-i18n="guide.step5.body">Sign up with your email and confirm it, or continue with Google. Sign in once so your account exists.</p>
+          <p class="cluster"><a class="btn btn--secondary" href="/auth/signup/" data-i18n="auth.signup.title">Sign up</a></p>
         </section>
       </li>
       <li>
@@ -140,23 +138,20 @@
           <p data-i18n="guide.step6.body">Only you can do this, in Supabase, never in the app.</p>
         <div class="code-block">
           <pre><code id="code-sql" lang="en">update public.profiles set role = 'super_admin'
-where id = 'YOUR-USER-ID'
-  and exists (select 1 from auth.mfa_factors f
-              where f.user_id = 'YOUR-USER-ID'
-                and f.factor_type = 'totp' and f.status = 'verified');</code></pre>
+where id = 'YOUR-USER-ID';</code></pre>
           <div class="code-block__bar">
             <button class="btn btn--secondary code-block__copy" type="button" data-copy="code-sql"><span data-i18n="guide.copy.action">Copy</span><span class="visually-hidden"> <span data-i18n="guide.step6.title">Give yourself the super_admin role</span></span></button>
             <p class="code-block__status" role="status"></p>
           </div>
         </div>
-          <p class="note" data-i18n="guide.step6.result">UPDATE 1 means it worked. UPDATE 0 means no authenticator was found.</p>
+          <p class="note" data-i18n="guide.step6.result">UPDATE 1 means it worked. UPDATE 0 means no account was found for that user id.</p>
         </section>
       </li>
       <li>
         <section class="guide-step" id="guide-step-7" aria-labelledby="guide-step-7-title">
           <p class="guide-step__eyebrow" data-progress-n="7">Step 7 of 7</p>
           <h2 class="steps__title steps__title--h2" id="guide-step-7-title" tabindex="-1" data-i18n="guide.step7.title">Open the console</h2>
-          <p data-i18n="guide.step7.body">Go to /console/. Log in, enter your 6-digit authenticator code, then your console password.</p>
+          <p data-i18n="guide.step7.body">Go to /console/. Log in, then enter your console password.</p>
           <div class="guide-step__actions"><a class="btn btn--primary" href="/console/" data-i18n="guide.step7.open">Open the console</a></div>
         </section>
       </li>

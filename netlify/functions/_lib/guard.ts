@@ -1,4 +1,4 @@
-// The per-request auth guard for Netlify Functions (decisions D6, D7, D10.3).
+// The per-request auth guard for Netlify Functions (decisions D6, D7).
 // Specs: docs/03-architecture.md section 5.2, docs/04-agent-console.md section 3, docs/06-security.md section 11.2.
 // Reference implementation with tests: knowledge/supabase-auth-engineer/examples/02-function-guard.mjs.
 //
@@ -6,8 +6,9 @@
 //   1. requireUser(req, { mode })  who is calling? Verifies the Bearer token ('claims' = signature check against the
 //      project's public keys; 'user' = also asks the Auth server, which catches signed-out, deleted and banned users).
 //   2. requireRole(ctx, role)      may they do this? Reads the role FRESH from public.profiles under RLS as the caller.
-//      For super_admin it then also requires aal2, totp in amr and a verified TOTP factor, else 403 mfa_required.
-//      The role check comes first, so a non-admin always gets "forbidden" and never learns that MFA exists.
+//      For super_admin it then also asks the Auth server (getUser), which catches signed-out, deleted and banned users,
+//      and needs a session_id claim (the console cookie is bound to it). There is no second-factor (aal2) requirement:
+//      the lead removed it on purpose (see docs/decisions.md). aal1 is enough.
 //
 // No secret key exists (D6): the client is built per request from the publishable key plus the caller's own token, so
 // every read runs as the caller under RLS. Nothing is cached between requests: no module-level client, user, role or
@@ -26,7 +27,6 @@ export type GuardCode =
   | 'no_token'
   | 'invalid_token'
   | 'forbidden'
-  | 'mfa_required'
   | 'auth_unavailable'
   | 'internal';
 
@@ -37,7 +37,6 @@ export interface GuardFailure {
   code: GuardCode;
 }
 
-export type Aal = 'aal1' | 'aal2';
 type Claims = Record<string, unknown>;
 
 /** Who is calling, as verified by requireUser. The role is NOT known yet: call requireRole next. */
@@ -50,8 +49,6 @@ export interface GuardContext {
   email: string | null;
   /** The verified token payload. */
   claims: Claims;
-  /** Exactly "aal2" counts as aal2; anything else, including a missing claim, is aal1. */
-  aal: Aal;
   /** The token's session_id claim (a UUID), or null. The console cookie is bound to it. */
   sessionId: string | null;
   /** How the token was verified. */
@@ -168,24 +165,6 @@ export function bearerToken(req: Request): { token: string } | GuardFailure {
   if (token.length > MAX_TOKEN_LENGTH || !JWT_SHAPE.test(token)) return fail(401, 'invalid_token');
   return { token };
 }
-
-/** Only the exact string "aal2" is aal2. A missing or odd claim counts as aal1. */
-export const aalOf = (claims: unknown): Aal => (isRecord(claims) && claims.aal === 'aal2' ? 'aal2' : 'aal1');
-
-/**
- * True when the amr claim, an array of { method, timestamp } (most recent first), lists "totp".
- * Defense in depth next to aal: a session that reached aal2 another way (phone, recovery code) fails.
- * The plain-string form of amr (RFC 8176) only appears with custom access-token hooks, which we do not use: refused.
- */
-export const amrHasTotp = (claims: unknown): boolean =>
-  isRecord(claims) &&
-  Array.isArray(claims.amr) &&
-  claims.amr.some((entry: unknown) => isRecord(entry) && entry.method === 'totp');
-
-/** True when the user has a TOTP factor that finished enrollment. A recovery-code factor is born verified, so the type matters. */
-export const hasVerifiedTotp = (user: { factors?: unknown } | null | undefined): boolean =>
-  Array.isArray(user?.factors) &&
-  user.factors.some((f: unknown) => isRecord(f) && f.factor_type === 'totp' && f.status === 'verified');
 
 /**
  * Maps an error from supabase-js to a status. 401: Auth refused the token (expired, tampered, revoked, user gone).
@@ -309,7 +288,6 @@ export async function requireUser(req: Request, opts: GuardOptions): Promise<Use
       userId,
       email: typeof claims.email === 'string' ? claims.email : (user?.email ?? null),
       claims,
-      aal: aalOf(claims),
       sessionId: typeof claims.session_id === 'string' && UUID.test(claims.session_id) ? claims.session_id : null,
       mode: opts.mode,
       user,
@@ -338,8 +316,8 @@ async function fetchUser(sb: SupabaseClient, token: string, userId: string): Pro
 /**
  * Reads the role fresh from public.profiles as the caller (RLS lets a caller see only their own row), then checks it.
  * Never from user_metadata, app_metadata, a JWT claim, the request body or a cache.
- * `role` may be one role or a list. When the caller's role is super_admin, D10.3 applies:
- * aal2 + totp in amr + a verified TOTP factor on the user, else 403 mfa_required.
+ * `role` may be one role or a list. When the caller's role is super_admin the Auth server is asked too (getUser) and the
+ * token must carry a session_id. No authenticator (aal2) step is required: the lead removed it on purpose.
  */
 export async function requireRole(ctx: GuardContext, role: Role | readonly Role[]): Promise<RoleResult> {
   const allowed: readonly Role[] = typeof role === 'string' ? [role] : role;
@@ -358,22 +336,18 @@ export async function requireRole(ctx: GuardContext, role: Role | readonly Role[
   const found = isRecord(rows[0]) ? rows[0].role : undefined;
   if (typeof found !== 'string') return fail(503, 'auth_unavailable');
 
-  // 2. The role check comes BEFORE any MFA check: a non-admin must never learn that a second factor exists.
+  // 2. The role check.
   const callerRole = ROLES.find((r) => r === found);
   if (!callerRole || !allowed.includes(callerRole)) return fail(403, 'forbidden');
 
   let user = ctx.user;
   if (callerRole === 'super_admin') {
-    // 3. D10.3: TOTP verified in THIS session. Checked on every request, never cached.
-    //    The token's aal and amr come from the verified claims; the factor list comes from the Auth server.
-    if (aalOf(ctx.claims) !== 'aal2' || !amrHasTotp(ctx.claims)) return fail(403, 'mfa_required');
     if (!user) {
-      // A super_admin action reached us in 'claims' mode: ask Auth now (a factor unenrolled after login keeps aal2 until the next refresh).
+      // A super_admin action reached us in 'claims' mode: ask Auth now (a signed-out, deleted or banned user still holds a valid JWT until exp).
       const fetched = await fetchUser(ctx.sb, ctx.token, ctx.userId);
       if ('ok' in fetched) return fetched;
       user = fetched.user;
     }
-    if (!hasVerifiedTotp(user)) return fail(403, 'mfa_required');
     // The console cookie is bound to the Auth session, so a token without a session_id cannot be used here.
     if (!ctx.sessionId) return fail(401, 'invalid_token');
   }

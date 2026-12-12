@@ -2,7 +2,6 @@
 // (read-only, budget 8.4, offline). The document title stays "CleanConnect" and nothing about agents is shown until
 // the session call answers 200. A 401/403 on any later call replaces the page and drops what was on screen.
 import { saveNext } from '../auth/next';
-import { hasVerifiedTotp } from '../auth/mfa';
 import { ApiError, consoleCall, hasCsrf, login } from './api';
 import { paneAgent, refreshPaneControls, renderChatPane, repaintProposal, showProposal, teardownPane } from './chat';
 import { el, focusHeading, nextId } from './dom';
@@ -62,12 +61,6 @@ function showSignIn(): void {
 function showForbidden(): void {
   show('forbidden', () => [h1(t('auth.console.denied.title')), el('p', {}, t('auth.console.denied.body')),
     el('p', {}, linkButton(t('auth.console.denied.action'), '/'))]);
-}
-
-function showMfa(): void {
-  const enroll = state.mfaEnroll;
-  show('mfa', () => [h1(t('console.mfa.title')), el('p', {}, t(enroll ? 'console.mfa.enroll.body' : 'console.mfa.body')),
-    el('p', {}, linkButton(t(enroll ? 'console.mfa.enroll.action' : 'console.mfa.action'), enroll ? '/auth/mfa/enroll/' : '/auth/mfa/', () => saveNext('/console/')))]);
 }
 
 function showError(): void {
@@ -144,11 +137,6 @@ function handleGate(e: unknown): boolean {
   }
   if (e.status === 401) { dropConsoleData(); showSignIn(); return true; }
   if (e.status === 403 && e.code === 'forbidden') { dropConsoleData(); showForbidden(); return true; }
-  if (e.status === 403 && e.code === 'mfa_required') {
-    dropConsoleData();
-    void hasVerifiedTotp().then((verified) => { state.mfaEnroll = !verified; showMfa(); });
-    return true;
-  }
   return false;
 }
 
@@ -376,7 +364,6 @@ export function relabel(): void {
     case 'disabled': showDisabled(); break;
     case 'signin': showSignIn(); break;
     case 'forbidden': showForbidden(); break;
-    case 'mfa': showMfa(); break;
     case 'password': showPassword(); break;
     case 'error': showError(); break;
     case 'console': renderConsole(false); break;

@@ -40,7 +40,7 @@ export interface JobState {
   error: string | null;
 }
 
-export type Screen = 'checking' | 'disabled' | 'signin' | 'forbidden' | 'mfa' | 'password' | 'console' | 'error';
+export type Screen = 'checking' | 'disabled' | 'signin' | 'forbidden' | 'password' | 'console' | 'error';
 
 export interface State {
   screen: Screen;
@@ -55,7 +55,6 @@ export interface State {
   proposal: ProposalState | null;
   /** A notice shown on the password screen (console.error.sessionEnded after a mid-visit expiry). */
   passwordNotice: string | null;
-  mfaEnroll: boolean;
   offline: boolean;
   /** Set when a call answered chat_not_configured / github_not_configured / jobs_not_configured. */
   readOnly: boolean;
@@ -75,7 +74,6 @@ export const state: State = {
   job: null,
   proposal: null,
   passwordNotice: null,
-  mfaEnroll: false,
   offline: typeof navigator !== 'undefined' && navigator.onLine === false,
   readOnly: false,
   budget: null,

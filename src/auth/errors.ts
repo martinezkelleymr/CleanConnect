@@ -8,8 +8,7 @@ export type ErrorContext =
   | 'oauth'
   | 'callback'
   | 'reset'
-  | 'password' // updateUser while setting a password
-  | 'mfa';
+  | 'password'; // updateUser while setting a password
 
 interface AuthErrorLike {
   name?: string;
@@ -60,8 +59,6 @@ export function mapAuthError(err: unknown, ctx: ErrorContext): string {
     switch (ctx) {
       case 'login':
         return 'auth.error.rateLimitedLogin';
-      case 'mfa':
-        return 'auth.mfa.error.rateLimited';
       case 'code':
         return 'auth.checkEmail.code.locked';
       case 'reset':
@@ -85,11 +82,6 @@ export function mapAuthError(err: unknown, ctx: ErrorContext): string {
     case 'code':
       if (status >= 500) return 'auth.error.generic';
       return 'auth.checkEmail.code.invalid'; // otp_expired, wrong code, wrong length: one message
-    case 'mfa':
-      if (code === 'mfa_challenge_expired') return 'auth.mfa.error.expired';
-      if (code === 'mfa_verification_rejected') return 'auth.mfa.error.rateLimited';
-      if (code === 'mfa_verification_failed') return 'auth.mfa.error.invalid';
-      return 'auth.error.generic';
     case 'oauth':
       return 'auth.error.googleFailed';
     case 'callback':

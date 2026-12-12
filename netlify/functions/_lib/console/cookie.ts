@@ -1,6 +1,8 @@
 // The D8 console password and the __Host-cc_console session cookie (docs/04 sections 3.1 and 3.2, docs/06 sections
-// 11, 12 and 16, secrets-sessions-rate-limits skill). docs/04 still requires it on top of the super_admin aal2 session:
-// it gives the admin a 30-minute idle and 8-hour absolute limit that the Supabase Free plan cannot set.
+// 11, 12 and 16, secrets-sessions-rate-limits skill). It sits on top of a super_admin Supabase session at aal1 or
+// higher (the authenticator step was removed on purpose; see docs/decisions.md): the console password is the
+// second step, and the cookie gives the admin a 30-minute idle and 8-hour absolute limit that the Supabase Free plan
+// cannot set.
 //
 // Ported from knowledge/security-expert/examples/01-console-session.mjs (Argus's reference, with tests).
 // Differences: TypeScript, async scrypt (does not block the event loop), the hash format from the skill
@@ -8,8 +10,8 @@
 // var CONSOLE_COOKIE_SECRET (CL-15: the one name in .env.example, docs/04 and docs/06; earlier drafts said
 // CONSOLE_SESSION_SECRET).
 //
-// The cookie payload is { sid, sub, session_id, aal, iat, last, exp }. sub, session_id and aal come from the verified
-// access token at login (aal is always aal2). On EVERY request the guard's verified values must match; a mismatch
+// The cookie payload is { sid, sub, session_id, iat, last, exp }. sub and session_id come from the verified
+// access token at login. On EVERY request the guard's verified values must match; a mismatch
 // returns { ok:false, revoke: sid } so the caller revokes the sid, clears the cookie and answers
 // 401 console_session_required. Neither the cookie alone nor the Supabase session alone reaches Approve.
 
@@ -27,7 +29,6 @@ export interface ConsoleSession {
   sid: string;
   sub: string;
   session_id: string;
-  aal: 'aal2';
   iat: number;
   last: number;
   exp: number;
@@ -37,11 +38,10 @@ export interface ConsoleSession {
 export interface TokenFacts {
   sub: string;
   session_id: string | null;
-  aal: string;
 }
 
 export type SessionFailure = 'missing' | 'bad_signature' | 'bad_payload' | 'expired' | 'idle' | 'revoked'
-  | 'aal_too_low' | 'user_mismatch' | 'session_mismatch';
+  | 'user_mismatch' | 'session_mismatch';
 
 export type ReadResult =
   | { ok: true; session: ConsoleSession; setCookie: string }
@@ -108,13 +108,12 @@ function serialize(s: ConsoleSession, secret: string, now: number): string {
 /** The Set-Cookie value that removes the cookie (logout, mismatch). */
 export const clearCookie = () => `${COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`;
 
-/** Called by `login` after the full guard (aal2) and the password check. */
+/** Called by `login` after the full guard and the password check. */
 export function issueSession(secret: string, token: TokenFacts, now = Date.now()): { session: ConsoleSession; setCookie: string } {
   requireSecret(secret);
-  if (token.aal !== 'aal2') throw new Error('console login needs an aal2 session');
   if (!UUID_RE.test(token.sub ?? '') || !UUID_RE.test(token.session_id ?? '')) throw new Error('sub and session_id must be UUIDs');
   const session: ConsoleSession = {
-    sid: randomBytes(16).toString('hex'), sub: token.sub, session_id: token.session_id as string, aal: 'aal2',
+    sid: randomBytes(16).toString('hex'), sub: token.sub, session_id: token.session_id as string,
     iat: now, last: now, exp: now + ABSOLUTE_MS,
   };
   return { session, setCookie: serialize(session, secret, now) };
@@ -139,12 +138,13 @@ export async function readSession(cookieHeader: string | null | undefined, secre
       || !UUID_RE.test(s.session_id ?? '') || !num(s.iat) || !num(s.last) || !num(s.exp)) return { ok: false, reason: 'bad_payload' };
   if (now > s.exp || now - s.iat > ABSOLUTE_MS) return { ok: false, reason: 'expired' };
   if (now - s.last > IDLE_MS) return { ok: false, reason: 'idle' };
-  if (s.aal !== 'aal2' || token.aal !== 'aal2') return { ok: false, reason: 'aal_too_low', revoke: s.sid };
   if (!sameString(s.sub, token.sub ?? '')) return { ok: false, reason: 'user_mismatch', revoke: s.sid };
   if (!sameString(s.session_id, token.session_id ?? '')) return { ok: false, reason: 'session_mismatch', revoke: s.sid };
   if (!opts?.revoked) throw new Error('readSession: the revoked store is required');
   if (await isRevoked(opts.revoked, s.sid)) return { ok: false, reason: 'revoked' };
-  const session: ConsoleSession = { ...(s as ConsoleSession), last: now };
+  // Rebuilt field by field: a cookie signed before the authenticator step was removed may still carry an `aal` field,
+  // which must not be written back.
+  const session: ConsoleSession = { sid: s.sid, sub: s.sub as string, session_id: s.session_id as string, iat: s.iat, last: now, exp: s.exp };
   return { ok: true, session, setCookie: serialize(session, secret, now) };
 }
 

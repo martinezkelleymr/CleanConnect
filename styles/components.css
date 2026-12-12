@@ -180,24 +180,9 @@ form .btn { width: 100%; }
 @keyframes cc-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-top-color: var(--cc-brand); border-right-color: var(--cc-brand); } }
 
-/* ---------- TOTP ---------- */
-.qr {
-  display: grid; place-items: center; width: fit-content; max-width: 100%; margin-inline: auto;
-  padding: var(--cc-space-4); background: #ffffff; /* QR needs a light quiet zone in dark mode too */
-  border: 1px solid var(--cc-separator); border-radius: var(--cc-radius-m);
-}
-.qr svg, .qr img { display: block; width: 12rem; height: 12rem; max-width: 100%; }
-.secret-key {
-  display: block; padding: var(--cc-space-3) var(--cc-space-4);
-  font-family: var(--cc-font-mono); font-size: var(--cc-text-17); letter-spacing: .08em; word-break: break-all;
-  background: var(--cc-surface-2); color: var(--cc-label);
-  border: 1px dashed var(--cc-control-border); border-radius: var(--cc-radius-s);
-  user-select: all; -webkit-user-select: all;
-}
-
 /* ---------- Increased contrast: solid, stronger borders ---------- */
 @media (prefers-contrast: more) {
-  .card, .glass, .feature, .site-header, .alert, .btn, .lang-toggle, .qr { border-width: 2px; border-color: var(--cc-label); }
+  .card, .glass, .feature, .site-header, .alert, .btn, .lang-toggle { border-width: 2px; border-color: var(--cc-label); }
   .site-header, .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
   a { text-decoration-thickness: 2px; }
 }

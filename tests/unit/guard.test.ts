@@ -50,7 +50,7 @@ vi.mock('@supabase/supabase-js', async (importActual) => ({
   },
 }));
 
-const { guard, requireRole, requireUser, readConfig, aalOf, amrHasTotp, hasVerifiedTotp } = await import(
+const { guard, requireRole, requireUser, readConfig } = await import(
   '../../netlify/functions/_lib/guard'
 );
 import type { GuardContext, GuardFailure } from '../../netlify/functions/_lib/guard';
@@ -86,8 +86,9 @@ const claimsFor = (who: Who | string, extra: Record<string, unknown> = {}) => ({
   exp: Math.floor(Date.now() / 1000) + 3600,
   is_anonymous: false,
   session_id: SESSION,
-  aal: who === 'admin' ? 'aal2' : 'aal1',
-  amr: who === 'admin' ? AMR_TOTP : AMR_PASSWORD,
+  // Every ordinary sign-in is aal1 with a password (a super_admin too: the authenticator step was removed on purpose).
+  aal: 'aal1',
+  amr: AMR_PASSWORD,
   ...extra,
 });
 // `aal: undefined` in `extra` drops the claim (JSON omits undefined): a token with no aal claim.
@@ -134,7 +135,7 @@ beforeEach(() => {
   world.clients.length = 0;
   world.createClientThrows = false;
   roles = { [ids.admin]: 'super_admin', [ids.user]: 'user', [ids.pro]: 'pro', [ids.host]: 'host' };
-  factors = { [ids.admin]: [TOTP_OK] };
+  factors = {}; // Auth omits `factors` for a user with none: the normal state now
 
   // getClaims: a valid signature for everything except the named bad tokens. It returns the payload as the claims.
   world.getClaims = async (token) => {
@@ -483,7 +484,7 @@ describe('requireRole: the role is read fresh under RLS', () => {
     const res = await requireRole(r.ctx, 'pro');
     expect(res.ok).toBe(true);
     expect(world.calls.at(-1)).toEqual({ fn: 'profiles', token: t, args: ['profiles', 'role', 'id', ids.pro] });
-    if (res.ok) expect(res.caller).toMatchObject({ role: 'pro', userId: ids.pro, aal: 'aal1', sessionId: SESSION });
+    if (res.ok) expect(res.caller).toMatchObject({ role: 'pro', userId: ids.pro, sessionId: SESSION });
   });
 
   it('each role is allowed for itself and refused for the others', async () => {
@@ -538,7 +539,7 @@ describe('requireRole: the role is read fresh under RLS', () => {
     expect(profileReads).toBe(3);
   });
 
-  it('a demoted super_admin whose old token is still aal2 gets forbidden on the next request', async () => {
+  it('a demoted super_admin whose old token is still valid gets forbidden on the next request', async () => {
     const ctx = await ctxOf('admin', {}, 'user');
     expect((await requireRole(ctx, 'super_admin')).ok).toBe(true);
     roles[ids.admin] = 'user';
@@ -577,93 +578,54 @@ describe('requireRole: the role is read fresh under RLS', () => {
   });
 });
 
-describe('requireRole: super_admin needs TOTP (D10.3)', () => {
-  const mfaRequired = async (ctx: GuardContext, why: string) => {
-    const res = await requireRole(ctx, 'super_admin');
-    expect(res.ok, why).toBe(false);
-    expect({ status: failure(res).status, code: failure(res).code }, why).toEqual({ status: 403, code: 'mfa_required' });
-    expect((res as { caller?: unknown }).caller, why).toBeUndefined();
-  };
-
-  it('aal2 + totp in amr + a verified TOTP factor: allowed, with the session id and aal for the console cookie', async () => {
+describe('requireRole: super_admin needs no second factor (the authenticator step was removed on purpose)', () => {
+  it('a super_admin at aal1 with a password sign-in and no factors: allowed, with the session id for the console cookie', async () => {
     const res = await requireRole(await ctxOf('admin', {}, 'user'), 'super_admin');
     expect(res.ok).toBe(true);
-    if (res.ok) expect(res.caller).toMatchObject({ role: 'super_admin', userId: ids.admin, aal: 'aal2', sessionId: SESSION, email: 'admin@example.test' });
-  });
-
-  it('aal1: 403 mfa_required (the role check passed first, so the profile was read)', async () => {
-    const ctx = await ctxOf('admin', { aal: 'aal1' }, 'user');
-    world.calls.length = 0;
-    await mfaRequired(ctx, 'aal1');
-    expect(fns()).toEqual(['profiles']);
-  });
-
-  it('a token with no aal claim counts as aal1', async () => {
-    await mfaRequired(await ctxOf('admin', { aal: undefined }, 'user'), 'missing');
-  });
-
-  it('only the exact string "aal2" passes', async () => {
-    for (const aal of ['aal3', 'AAL2', 'aal 2', '', 'aal2 ', 2, true, null, ['aal2'], { level: 'aal2' }]) {
-      await mfaRequired(await ctxOf('admin', { aal }, 'user'), JSON.stringify(aal));
+    if (res.ok) {
+      expect(res.caller).toMatchObject({ role: 'super_admin', userId: ids.admin, sessionId: SESSION, email: 'admin@example.test' });
+      expect(res.caller).not.toHaveProperty('aal'); // the guard no longer reports or checks an assurance level
     }
-    expect(aalOf({ aal: 'aal2' })).toBe('aal2');
-    expect(aalOf({ aal: 'aal1' })).toBe('aal1');
-    expect(aalOf({})).toBe('aal1');
-    expect(aalOf(null)).toBe('aal1');
   });
 
-  it('aal2 but no totp in amr: 403 mfa_required, even with a verified factor on the user', async () => {
-    const cases: Record<string, unknown> = {
-      'amr missing': undefined,
-      'amr empty': [],
-      'password only': AMR_PASSWORD,
-      'oauth only': [{ method: 'oauth', timestamp: 1 }],
-      'a recovery-code method': [{ method: 'mfa/recovery_code', timestamp: 1 }],
-      'plain string, not { method }': ['totp'],
-      'method in another case': [{ method: 'TOTP', timestamp: 1 }],
-      'amr is an object, not a list': { method: 'totp' },
-      'entries that are not objects': [null, 7, 'totp'],
-    };
-    for (const [name, amr] of Object.entries(cases)) await mfaRequired(await ctxOf('admin', { aal: 'aal2', amr }, 'user'), name);
-    // totp anywhere in the list is enough
-    const res = await requireRole(await ctxOf('admin', { amr: [{ method: 'password' }, { method: 'totp' }] }, 'user'), 'super_admin');
-    expect(res.ok).toBe(true);
-    expect(amrHasTotp({ amr: AMR_TOTP })).toBe(true);
-    expect(amrHasTotp({ amr: AMR_PASSWORD })).toBe(false);
-    expect(amrHasTotp({})).toBe(false);
-    expect(amrHasTotp(null)).toBe(false);
-  });
-
-  it('aal2 and totp in amr but no verified TOTP factor on the user: 403 mfa_required', async () => {
-    const cases: Record<string, unknown> = {
-      'factors is an empty list': [],
-      'factors is absent (Auth omits it when empty)': undefined,
-      'factors is null': null,
-      'factors is not a list': 'totp',
-      'a TOTP factor never verified': [{ ...TOTP_OK, status: 'unverified' }],
+  it('the aal and amr claims and the factor list are ignored: every shape is allowed for a super_admin', async () => {
+    const claimCases: Array<[string, Record<string, unknown>]> = [
+      ['aal1 with a password', { aal: 'aal1', amr: AMR_PASSWORD }],
+      ['aal1 with Google', { aal: 'aal1', amr: [{ method: 'oauth', timestamp: 1 }] }],
+      ['no aal claim', { aal: undefined }],
+      ['an odd aal claim', { aal: 'AAL3' }],
+      ['no amr claim', { amr: undefined }],
+      ['aal2 with totp (a lead who still has a factor and uses it)', { aal: 'aal2', amr: AMR_TOTP }],
+    ];
+    for (const [name, extra] of claimCases) {
+      for (const mode of ['user', 'claims'] as const) {
+        const res = await requireRole(await ctxOf('admin', extra, mode), 'super_admin');
+        expect(res.ok, `${name} (${mode})`).toBe(true);
+      }
+    }
+    const factorCases: Record<string, unknown> = {
+      'no factors': undefined,
+      'an empty list': [],
+      'a verified TOTP factor left over': [TOTP_OK],
+      'an unverified TOTP factor': [{ ...TOTP_OK, status: 'unverified' }],
       'a verified phone factor': [{ ...TOTP_OK, factor_type: 'phone' }],
-      'a verified webauthn factor': [{ ...TOTP_OK, factor_type: 'webauthn' }],
-      'a verified recovery-code factor (born verified)': [{ ...TOTP_OK, factor_type: 'recovery_code' }],
-      'entries that are not objects': [null, 'totp', 7],
     };
-    for (const [name, f] of Object.entries(cases)) {
+    for (const [name, f] of Object.entries(factorCases)) {
       factors[ids.admin] = f;
-      await mfaRequired(await ctxOf('admin', {}, 'user'), name);
+      expect((await requireRole(await ctxOf('admin', {}, 'user'), 'super_admin')).ok, name).toBe(true);
     }
-    factors[ids.admin] = [{ ...TOTP_OK, status: 'unverified' }, { ...TOTP_OK, factor_type: 'phone' }, TOTP_OK];
-    expect((await requireRole(await ctxOf('admin', {}, 'user'), 'super_admin')).ok).toBe(true);
-    expect(hasVerifiedTotp({ factors: [TOTP_OK] })).toBe(true);
-    expect(hasVerifiedTotp({})).toBe(false);
-    expect(hasVerifiedTotp(null)).toBe(false);
   });
 
-  it('all three are required: a verified factor with an aal1 token fails; aal2 with no factor fails', async () => {
-    await mfaRequired(await ctxOf('admin', { aal: 'aal1' }, 'user'), 'aal1 with a factor');
-    factors[ids.admin] = [];
-    await mfaRequired(await ctxOf('admin', {}, 'user'), 'aal2 without a factor');
+  it('the guard never answers 403 mfa_required, whatever the token says', async () => {
+    for (const extra of [{}, { aal: undefined, amr: undefined }, { aal: 'aal2', amr: AMR_TOTP }] as Array<Record<string, unknown>>) {
+      const res = await guard(reqWith(mint('admin', extra)), { role: 'super_admin', env });
+      expect(res.ok).toBe(true);
+    }
+    const bad = await guard(reqWith(mint('user')), { role: 'super_admin', env });
+    expect({ status: failure(bad).status, code: failure(bad).code }).toEqual({ status: 403, code: 'forbidden' });
   });
 
-  it('a non-admin gets forbidden, never mfa_required, whatever their aal, amr or factors', async () => {
+  it('a non-admin gets forbidden, whatever their aal, amr or factors', async () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       ['user', {}],
       ['user', { aal: 'aal2', amr: AMR_TOTP }],
@@ -679,13 +641,13 @@ describe('requireRole: super_admin needs TOTP (D10.3)', () => {
     expectFail(await requireRole(await ctxOf('user', {}, 'user'), 'super_admin'), 403, 'forbidden');
   });
 
-  it('a demoted admin whose token is still aal1 gets forbidden, not mfa_required', async () => {
+  it('a demoted admin gets forbidden on the next request, at aal1 or aal2', async () => {
     roles[ids.admin] = 'user';
-    factors[ids.admin] = [];
-    expectFail(await requireRole(await ctxOf('admin', { aal: 'aal1' }, 'user'), 'super_admin'), 403, 'forbidden');
+    expectFail(await requireRole(await ctxOf('admin', {}, 'user'), 'super_admin'), 403, 'forbidden');
+    expectFail(await requireRole(await ctxOf('admin', { aal: 'aal2', amr: AMR_TOTP }, 'user'), 'super_admin'), 403, 'forbidden');
   });
 
-  it('checked on every request: an unenroll takes effect on the next call, with no cache', async () => {
+  it('checked on every request: a demotion takes effect on the next call, with no cache', async () => {
     const t = mint('admin');
     const call = async () => {
       const r = await requireUser(reqWith(t), { mode: 'user', env });
@@ -693,9 +655,9 @@ describe('requireRole: super_admin needs TOTP (D10.3)', () => {
       return requireRole(r.ctx, 'super_admin');
     };
     expect((await call()).ok).toBe(true);
-    factors[ids.admin] = []; // the lead removed the factor in the SQL editor
-    expectFail(await call(), 403, 'mfa_required');
-    factors[ids.admin] = [TOTP_OK];
+    roles[ids.admin] = 'user'; // the lead demoted them in the SQL editor
+    expectFail(await call(), 403, 'forbidden');
+    roles[ids.admin] = 'super_admin';
     expect((await call()).ok).toBe(true);
   });
 
@@ -705,26 +667,21 @@ describe('requireRole: super_admin needs TOTP (D10.3)', () => {
     }
   });
 
-  it('a list of roles: a super_admin among them still needs TOTP; another role does not', async () => {
+  it('a list of roles: another role passes without asking Auth; a super_admin among them passes at aal1', async () => {
     expect((await requireRole(await ctxOf('pro'), ['pro', 'super_admin'])).ok).toBe(true);
     expect(world.calls.some((c: Call) => c.fn === 'getUser')).toBe(false);
-    await mfaRequired(await ctxOf('admin', { aal: 'aal1' }, 'user'), 'super_admin among others');
     expect((await requireRole(await ctxOf('admin', {}, 'user'), ['pro', 'super_admin'])).ok).toBe(true);
+    expectFail(await requireRole(await ctxOf('user', {}, 'user'), ['pro', 'super_admin']), 403, 'forbidden');
   });
 
-  describe('a context verified in claims mode: requireRole asks Auth itself for the factors', () => {
-    it('allowed when the factor is there; getUser is called once', async () => {
+  describe('a context verified in claims mode: requireRole asks Auth itself (a signed-out session must not pass)', () => {
+    it('allowed; getUser is called once', async () => {
       const ctx = await ctxOf('admin', {}, 'claims');
       world.calls.length = 0;
       const res = await requireRole(ctx, 'super_admin');
       expect(res.ok).toBe(true);
       expect(fns()).toEqual(['profiles', 'getUser']);
       if (res.ok) expect(res.caller.user?.id).toBe(ids.admin);
-    });
-
-    it('no verified factor: mfa_required', async () => {
-      factors[ids.admin] = [];
-      await mfaRequired(await ctxOf('admin', {}, 'claims'), 'claims mode, no factor');
     });
 
     it('a revoked session or an Auth outage at this step: 401 or 503, never allowed', async () => {
@@ -737,8 +694,8 @@ describe('requireRole: super_admin needs TOTP (D10.3)', () => {
       expectFail(await requireRole(ctx, 'super_admin'), 503, 'auth_unavailable');
     });
 
-    it('a non-admin never triggers the getUser call (no extra hint, no extra Auth traffic)', async () => {
-      const ctx = await ctxOf('user', { aal: 'aal2', amr: AMR_TOTP }, 'claims');
+    it('a non-admin never triggers the getUser call (no extra Auth traffic)', async () => {
+      const ctx = await ctxOf('user', {}, 'claims');
       world.calls.length = 0;
       expectFail(await requireRole(ctx, 'super_admin'), 403, 'forbidden');
       expect(fns()).toEqual(['profiles']);
@@ -763,7 +720,7 @@ describe('guard(): requireUser then requireRole', () => {
     expectFail(await guard(reqWith(null), { role: 'user', env }), 401, 'no_token');
     expectFail(await guard(reqWith(mint('expired')), { role: 'user', env }), 401, 'invalid_token');
     expectFail(await guard(reqWith(mint('user')), { role: 'pro', env }), 403, 'forbidden');
-    expectFail(await guard(reqWith(mint('admin', { aal: 'aal1' })), { role: 'super_admin', env }), 403, 'mfa_required');
+    expectFail(await guard(reqWith(mint('user')), { role: 'super_admin', env }), 403, 'forbidden');
     expect(world.calls.filter((c: Call) => c.fn === 'profiles' && c.token === mint('expired'))).toHaveLength(0);
   });
 

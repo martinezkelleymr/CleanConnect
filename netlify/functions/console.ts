@@ -1,8 +1,8 @@
 // The Agent Console router: /api/console/:action[/:id] (docs/04 sections 1 and 3, docs/03 section 4 "Console
 // actions"). One function, so Netlify rate-limit rule 2 (30 per 60 s per IP + domain) covers all of it.
 //
-// Order on every request: kill switch (503 disabled) → guard(req, { role: 'super_admin' }) (getUser, role read fresh,
-// aal2 + totp + verified TOTP factor; 401/403/503) → console cookie (401 console_session_required; not on login) →
+// Order on every request: kill switch (503 disabled) → guard(req, { role: 'super_admin' }) (getUser, role read fresh;
+// no aal2 step; 401/403/503) → console cookie (401 console_session_required; not on login) →
 // CSRF: X-Console-CSRF on EVERY action after login, GET included (W2-2c), plus Origin on POST (403 csrf_failed) →
 // the action's Blobs limits and budgets (429) → input validation (400) → work.
 //

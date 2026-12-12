@@ -41,7 +41,7 @@ const policy = await import(
 const PROTECTED = 'path is protected';
 
 export const AUTH_ENTRY_NAMES = [
-  'login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'mfa', 'mfa-enroll', 'account',
+  'login', 'signup', 'forgot', 'reset', 'callback', 'check-email', 'account',
 ];
 export const AUTH_ENTRIES = AUTH_ENTRY_NAMES.map((n) => `src/pages/${n}.ts`);
 

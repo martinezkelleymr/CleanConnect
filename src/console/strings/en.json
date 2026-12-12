@@ -92,7 +92,6 @@
   "console.job.working": "{name} is working on it. This can take a few minutes.",
   "console.loading": "Checking your access...",
   "console.meta.title": "Agents: CleanConnect",
-  "console.mfa.title": "Verify it's you",
   "console.newTab": " (opens in a new tab)",
   "console.opener.body": "For your safety the console does not run in a window opened by another page. Close this tab and open /console/ directly.",
   "console.opener.title": "Open the console in its own tab",

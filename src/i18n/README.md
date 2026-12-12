@@ -28,7 +28,6 @@ Source of truth for `auth.*`: `docs/specs/auth-flow.md` section 9.
 | `auth.logout.*`, `auth.logoutAll.*` | Log out confirmations and states |
 | `auth.console.*` | Console sign-in and "no access" screen |
 | `auth.profile.*` | Profile fields (display name, language) |
-| `auth.mfa.*` | Authenticator setup and challenge (super_admin) |
 | `auth.notConfigured.*` | Shown when Supabase is not configured |
 
 Placeholders: `{email}`, `{seconds}`, `{terms}`, `{privacy}`. The support address `support@cleanconnect.com` is identical in both languages.

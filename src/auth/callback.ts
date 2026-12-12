@@ -1,8 +1,7 @@
 import { getSupabase } from './client';
 import { isAuthConfigured } from './config';
 import { mapAuthError } from './errors';
-import { getMfaRequirement } from './mfa';
-import { saveNext, takeNext } from './next';
+import { takeNext } from './next';
 import { fail, notConfigured, ok, redirectTypeOf, type AuthResult } from './types';
 
 const inflight = new Map<string, Promise<AuthResult<{ redirectTo: string }>>>();
@@ -22,8 +21,8 @@ function stripUrl(): void {
 /**
  * /auth/callback: email confirmation and Google sign-in ONLY (never recovery).
  * Reads the code, removes the query from the address bar at once, exchanges it, then returns the validated
- * `next` from sessionStorage (never from the URL). A super_admin who still owes the authenticator step is
- * sent to /auth/mfa or /auth/mfa/enroll, and the original destination is kept for after that step.
+ * `next` from sessionStorage (never from the URL). There is no authenticator step: a signed-in person goes
+ * straight to `next`, whatever their role or Supabase assurance level.
  */
 export function handleCallback(): Promise<AuthResult<{ redirectTo: string }>> {
   const { code, error, errorCode } = readUrlParams();
@@ -64,13 +63,7 @@ async function exchange(code: string | null): Promise<AuthResult<{ redirectTo: s
         return fail('auth.error.linkExpired.title');
       }
     }
-    const next = takeNext();
-    const { needsMfa, needsEnroll } = await getMfaRequirement();
-    if (needsEnroll || needsMfa) {
-      saveNext(next);
-      return ok({ redirectTo: needsEnroll ? '/auth/mfa/enroll' : '/auth/mfa' });
-    }
-    return ok({ redirectTo: next });
+    return ok({ redirectTo: takeNext() });
   } catch (e) {
     return fail(mapAuthError(e, 'callback'));
   }
