@@ -1,7 +1,7 @@
 // The __Host-cc_console session cookie and the console CSRF token (docs/04 sections 3.1 and 3.2, docs/06 sections
 // 11, 12 and 16, secrets-sessions-rate-limits skill). It sits on top of a super_admin Supabase session at aal1 or
-// higher. There is no authenticator step (D14) and no console password any more (the lead removed both on purpose;
-// see docs/decisions.md): `login` mints the cookie for any request that passed the guard, Origin and Sec-Fetch-Site.
+// higher. There is no authenticator step (D14) and no console password (D15); the lead removed both on purpose (see
+// docs/decisions.md). `login` mints the cookie for any request that passed the guard, Origin and Sec-Fetch-Site.
 // The cookie gives the admin a 30-minute idle and 8-hour absolute limit that the Supabase Free plan cannot set, and
 // binds the console to one Supabase session.
 //

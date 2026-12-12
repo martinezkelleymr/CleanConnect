@@ -96,7 +96,7 @@ test.describe('Agent Console', () => {
     const logins: string[] = [];
     page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/console/login') logins.push(r.postData() ?? ''); });
     await openConsole(page);
-    await expect(page.getByText(AGENT).first()).toBeVisible();
+    await expect(page.locator(`[data-agent="${AGENT}"]:visible, [data-agent-row="${AGENT}"]:visible`).first()).toBeVisible();
     expect(logins).toEqual(['{}']);
     expect(h.jar.cookie).toMatch(/^__Host-cc_console=/);
     await expect(page.locator('input[type="password"]')).toHaveCount(0);
@@ -105,6 +105,7 @@ test.describe('Agent Console', () => {
   });
 
   test('a console session that ends mid-visit is opened again automatically, with a notice and nothing retried', async ({ page }) => {
+    gh.reset(); ai.reset();
     const h = await wire(page);
     await openConsole(page);
     await pickAgent(page);

@@ -96,7 +96,7 @@ export function makeConsoleHandler(deps: ConsoleDeps) {
 
 /**
  * Mints the console cookie and the CSRF token for a super_admin who passed the guard (getUser, role read fresh).
- * There is no console password any more (the lead removed it after D14; docs/decisions.md): the request body is
+ * There is no console password any more (D15 in docs/decisions.md): the request body is
  * not read, and CONSOLE_PASSWORD_HASH is ignored whether it is set or not. passGate has already checked Origin and
  * Sec-Fetch-Site. Netlify rule 2 covers the router; on top of it, a Blobs counter per verified user and per IP
  * (RULES.consoleLoginUser / consoleLoginIp) caps how often a cookie can be minted.

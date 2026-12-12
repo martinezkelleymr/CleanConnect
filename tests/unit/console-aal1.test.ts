@@ -154,7 +154,7 @@ describe('console gate without an authenticator (aal1)', () => {
       expect(await outcome(await c.login())).toEqual([403, 'forbidden']);
       expect(await outcome(await c.send('GET', '/api/console/agents'))).toEqual([403, 'forbidden']);
     }
-    // Even with a valid console password, a valid-looking cookie from the admin and user_metadata claiming super_admin.
+    // Even with a valid-looking cookie and CSRF token from the admin, and user_metadata claiming super_admin.
     const admin = client('admin');
     await admin.login();
     const thief = client('customer', { user_metadata: { role: 'super_admin' }, app_metadata: { role: 'super_admin' } });
