@@ -63,7 +63,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 7. **Email templates** in EN and ES (confirmation, reset), copy by Wren, short, one button, plain link, "ignore if you didn't ask", and `support@cleanconnect.com` as the help contact. The Spanish versions go to Maria for approval (D10.7).
 8. **Netlify:** env vars per 03 §3 (the four public values with the Builds scope; secrets with the Functions scope only; console secrets in the Production context only); the Stripe names from D9 wait for phase 5; the exclusion-form `ignore` rule; the CSP with `connect-src` pinned to the project host; `Referrer-Policy: no-referrer` on `/auth/*`.
 9. **Anthropic spend limit** (D10.4): set the monthly limit to **$50** in the Anthropic Console.
-10. **`super_admin` accounts** (D14, replacing the TOTP enrollment of D10.3): the lead grants `super_admin` by SQL to **at most 2** accounts, each a named person, and records them; no authenticator is required. The lead sets the console password (at least 20 random characters, used nowhere else, kept apart from the sign-in password) in the Production context, and starts the **weekly role check** (a read-only `select` of the `super_admin` rows and the week's `private.role_changes`, plus the console audit log).
+10. **`super_admin` accounts** (D14, replacing the TOTP enrollment of D10.3): the lead grants `super_admin` by SQL to **at most 2** accounts, each a named person, and records them; no authenticator (D14) and no console password (D15) is required. The lead **turns on 2-Step Verification on the Google account** she signs in with and **uses a unique email password** (strongly recommended by D15: that sign-in is the only thing in front of the console), and starts the **weekly role check** (a read-only `select` of the `super_admin` rows and the week's `private.role_changes`, the console audit log, and, until the D15 restore point, `netlify env:list` showing no `GITHUB_TOKEN`).
 
 **Exit test**
 - Sign up with an address that is **not** a project team member: the confirmation email arrives from the custom domain and passes SPF, DKIM and DMARC.
@@ -117,7 +117,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 3. The booking draft survives the sign-up detour (browser storage plus a draft id); the "email confirmed, please log in" fallback when the confirmation link opens in another browser or outside the installed iOS PWA.
 4. Turnstile widget on sign-up, log-in and forgot, with an EN/ES label.
 5. EN/ES strings for every message in spec §§4 and 6, with the neutral messages (sign-up with an existing email, forgot password, wrong email or password), the 12-character password rule and `support@cleanconnect.com` as the help contact.
-6. ~~MFA pages~~ **Removed by D14** (2026-12-12): no enroll or challenge pages; after Log in a `super_admin` goes straight to the console password step. If TOTP is turned back on, the pages come back (D14 steps; spec 4.11 and 4.12).
+6. ~~MFA pages~~ **Removed by D14** (2026-12-12): no enroll or challenge pages; after Log in a `super_admin` goes straight to the console (no password step since D15). If TOTP is turned back on, the pages come back (D14 steps; spec 4.11 and 4.12).
 7. **Spanish approval** (D10.7): Wren sends every Spanish sign-in string (pages, errors, emails) to Maria; her approval is recorded with the string-catalog version.
 
 **Exit test**
@@ -125,7 +125,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - `next` never appears in a redirect URL. `/auth/callback?next=//evil.example` ignores the query and lands on Home; a `sessionStorage` `next` of `//evil.example`, `/\evil.example` or `https://evil.example/x` also lands on Home; a valid `/book?draft=…` is honoured once and then cleared.
 - axe: no serious or critical violations; VoiceOver and TalkBack smoke test of sign-up and log-in.
 - The CI scan finds no secret patterns in `dist/`.
-- No MFA pages (D14): a `super_admin` at `aal1` goes from Log in to the console password step; no page links to `/auth/mfa`.
+- No MFA pages (D14) and no console password step (D15): a `super_admin` at `aal1` goes from Log in to the console; no page links to `/auth/mfa`.
 - **Release gate (D10.7):** Maria's written approval covers the exact Spanish string-catalog version that ships. No approval, no production deploy of the auth pages.
 
 **Blocked by:** spec Q6 (terms and privacy consent, minimum age). Spec Q5 (remove "OTP" from the interaction-design skill wording; agent-builder). Offline log-out behaviour (spec S3) must be verified by Vera.
@@ -160,7 +160,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 **Checklist** (moved here from the old 04 §7, updated for D6–D8)
 - [ ] `scripts/build-agents-json.mjs` + `personality` frontmatter on every agent; the summary is served only to a verified `super_admin`.
 - [ ] `_lib/console/runtime.ts` and `_lib/console/cookie.ts`: the gate in 04 §3 (kill switch → `getUser` → role read fresh (no `aal2` step, D14) → `__Host-cc_console` cookie bound to `sub` and `session_id` with 30 min idle / 8 h absolute → CSRF: `Sec-Fetch-Site`, `Origin` on POST, and `X-Console-CSRF` on every route after login, GET included).
-- [ ] Console login: requires a `super_admin` session first (`aal1` is enough, D14); scrypt (`N=2^17, r=8, p=1`) verify in constant time; 5 failures per 15 min per user and per IP; audit.
+- [ ] Console login: requires a `super_admin` session first (`aal1` is enough, D14); **no password (D15)**: no body read, `Origin` and `Sec-Fetch-Site` checked, 10 logins per 15 min per user and per IP (Blobs), cookie bound to `sub` and `session_id`, `login_ok` audited; `CONSOLE_PASSWORD_HASH` not read and `invalid_password` never returned.
 - [ ] `_lib/ratelimit.ts` counters: chat 30/hour, jobs 10/day, **approvals 5/day**, deploys warn 15 / block 18, daily budget of 150 cents of estimated spend with 1,000,000 tokens as a backstop (D13.1, closes O4).
 - [ ] Netlify **rule 1** on `agent-chat` (10 per 60 s) and **rule 2** on the `console` router (30 per 60 s).
 - [ ] `_lib/paths.ts`: the canonical allow/deny lists from 04 §3.6 (with `src/auth/**` denied) + unit tests (traversal, `%2e`, backslashes, NUL, length, deny wins, ≤ 20 files, ≤ 200 KB).
@@ -168,19 +168,19 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - [ ] `approve/:id` (Git Data API, stale-base check, idempotency, audit), `reject/:id`, `logout`, `session`.
 - [ ] Three-layer kill switch: provider revoke, Blobs `console-flags`, `CONSOLE_ENABLED` + redeploy; each tested.
 - [ ] `/console` UI: Agents list, chat pane, job progress, escaped diff viewer with the risky-pattern flags (06 §16), Approve/Reject, the deploy and approval counters, EN/ES.
-- [ ] Netlify env vars set (Functions scope, Production only); fine-grained PAT created (D4); Anthropic spend limit of $50/month confirmed (D10.4).
+- [ ] Netlify env vars set (Functions scope, Production only); Anthropic spend limit of $50/month confirmed (D10.4). **`GITHUB_TOKEN` is not set until the D15 restore point is met** (console password and TOTP back, 05 RG8); the fine-grained PAT (D4) is created only then.
 - [ ] At most 2 `super_admin` accounts, each named by the lead, and the weekly role check running (phase 0 task 10, D14) before the console is opened. No TOTP factor is required.
 
 **Exit test** (function tests with mocked Claude and GitHub; no real calls in CI)
 - Every console action and `agent-chat`: no token → 401; `user`/`pro` token → 403 `forbidden`; `super_admin` at `aal1` passes the guard (D14; no route returns `mfa_required`); `super_admin` without the console cookie → 401 `console_session_required`; cookie whose `sub` differs from the token's user → 401; idle over 30 min or past 8 h → 401; POST without CSRF token, with a foreign `Origin` or `Sec-Fetch-Site: cross-site` → 403.
-- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401. Demote first, then delete the sessions (the containment path, 04 §3.1) → the next request is 401, and after a re-grant and a new log-in the console needs the console password again.
+- Demote the role in SQL → the next request is 403. Delete the user's sessions → the next request is 401. Demote first, then delete the sessions (the containment path, 04 §3.1) → the next request is 401, and after a re-grant and a new log-in the old cookie stays refused and `login` mints a new one (no password, D15).
 - Sixth approval in a day → 429 `approvals_exhausted`. Stale proposal → 409. Second approve of the same proposal → 409 `already_committed`.
 - A proposal touching `src/auth/client.ts`, `netlify/functions/x.ts`, `supabase/migrations/x.sql`, `docs/decisions.md` or `public/sw.js` is refused at save and at commit.
 - Kill switch: Blobs flag off → every console route 503 within seconds, without a deploy.
 - Background trigger: a bad signature, a `ts` older than 60 s, or a replay of a valid trigger for a job that is no longer `queued` → refused, and the job runs at most once.
 - Deploy previews: the console returns 503 (no console secrets there).
 
-**Blocked by:** nothing open. O4 (daily budget) and O6 (deny `docs/06-security.md`) were closed by D13 on 2026-12-10; the $50 limit is D10.4; TOTP for `super_admin` was removed by D14 (2026-12-12).
+**Blocked by:** nothing open. O4 (daily budget) and O6 (deny `docs/06-security.md`) were closed by D13 on 2026-12-10; the $50 limit is D10.4; TOTP for `super_admin` was removed by D14 and the console password by D15 (both 2026-12-12). **The first real Approve waits for the D15 restore point** (05 RG8): until the console password and TOTP are back, `GITHUB_TOKEN` stays unset and the console is read-only, or chat-only with `ANTHROPIC_API_KEY`.
 
 ---
 
@@ -205,7 +205,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 - Function tests with a mocked Stripe: amounts in the Stripe call equal the RPC's; retries reuse the idempotency key.
 - End-to-end in Stripe test mode on the preview project (manual, once): quote → book → hold → complete → capture.
 
-**Blocked by:** Argus's sign-off on ADR 0002 (if refused, payments stay off: option C). O7 (scheduled data jobs). The Supabase Pro upgrade and legal and tax advice before real money (README key decision 8). Leaked-password protection (O5) turns on with Pro.
+**Blocked by:** Argus's sign-off on ADR 0002 (if refused, payments stay off: option C). O7 (scheduled data jobs). The Supabase Pro upgrade and legal and tax advice before real money (README key decision 8). Leaked-password protection (O5) turns on with Pro. **The D15 restore point** (console password and TOTP back, 05 RG8) before the payments flag is turned on.
 
 ---
 
@@ -248,4 +248,4 @@ Gates for N2 and N3 come from the re-review. The gates for the L items are **pro
 | O7 Scheduled data jobs | 5 | Lead, per job |
 | O5 Leaked-password protection (Pro only; mitigation decided, D10.5) | Pro upgrade | Lead |
 
-Decided on 2026-12-08 and no longer open: SMTP before launch (D10.2), password minimum 12 (D10.5), TOTP for `super_admin` (D10.3, reversed by D14 on 2026-12-12), the $50 Anthropic limit (D10.4), the Stripe webhook design (D9). Maria's Spanish approval (D10.7) is a release gate in phase 2, not an open question.
+Decided on 2026-12-08 and no longer open: SMTP before launch (D10.2), password minimum 12 (D10.5), TOTP for `super_admin` (D10.3, reversed by D14 on 2026-12-12), the console password (D8, removed by D15 on 2026-12-12, to be restored before `GITHUB_TOKEN` or payments), the $50 Anthropic limit (D10.4), the Stripe webhook design (D9). Maria's Spanish approval (D10.7) is a release gate in phase 2, not an open question.

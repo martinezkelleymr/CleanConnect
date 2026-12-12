@@ -1,13 +1,13 @@
 # 04 — Agent Console: Chat With the Agent Team and Approve Code Changes
 
 > Research date: 2026-12-08. Sources are at the bottom. This is a **design**; no code exists yet.
-> **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4), no Supabase secret key (D6), Supabase Auth with `profiles.role` (D7), the console password as a second factor on top of a `super_admin` session (D8, provisional).
-> **Lead decisions, 2026-12-08:** every `super_admin` had to verify with an authenticator app (TOTP, `aal2`; closes O1). **Reversed by the lead on 2026-12-12 ([D14](decisions.md)): no TOTP; the console needs a Supabase sign-in (`aal1` is enough) plus the console password** (§3, §3.1). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4, part 1; §3.4). **Lead decisions, 2026-12-10 ([D13](decisions.md)):** the daily Claude budget is 150 cents of estimated spend plus 1,000,000 tokens as a backstop (closes O4, D13.1), the console opens read-only with no `ANTHROPIC_API_KEY` (D13.2), and `docs/06-security.md` is always denied to the console (closes O6, D13.3).
+> **Decided** ([decisions.md](decisions.md)): Approve commits straight to `main` (D2), Netlify Free plan (D3), fine-grained personal access token (D4), no Supabase secret key (D6), Supabase Auth with `profiles.role` (D7), the session-bound console cookie on top of a `super_admin` session (D8; its console password removed by D15).
+> **Lead decisions, 2026-12-08:** every `super_admin` had to verify with an authenticator app (TOTP, `aal2`; closes O1). **Reversed by the lead on 2026-12-12 ([D14](decisions.md)): no TOTP; and by [D15](decisions.md) the same day: no console password. The console needs a Supabase sign-in (`aal1` is enough) and the `super_admin` role, read fresh** (§3, §3.1). Before `GITHUB_TOKEN` is set or payments go live, the console password and TOTP are restored (D15). The Anthropic monthly limit is **$50**, set by the lead in the Anthropic Console as a hard limit (O4, part 1; §3.4). **Lead decisions, 2026-12-10 ([D13](decisions.md)):** the daily Claude budget is 150 cents of estimated spend plus 1,000,000 tokens as a backstop (closes O4, D13.1), the console opens read-only with no `ANTHROPIC_API_KEY` (D13.2), and `docs/06-security.md` is always denied to the console (closes O6, D13.3).
 > Security rules this doc follows: [06-security.md](06-security.md) §§9, 11, 12, 16. Function routes and error codes: [03-architecture.md](03-architecture.md) §4. Build order and checklist: [07-build-plan.md](07-build-plan.md) phase 4.
 
 ## 1. What it does
 
-A page at `/console` in the deployed app, **only for a signed-in `super_admin` who has also entered the console password (D8, D14)**:
+A page at `/console` in the deployed app, **only for a signed-in `super_admin`** (role read fresh on every request; no TOTP, D14; no console password, D15):
 
 1. **Lists every agent** in `.claude/agents/*.md`, with its name, model and personality (the Agents page).
 2. **Chat with any agent.** Claude is called **only from a Netlify Function**; the Anthropic API key is an environment variable and never reaches the browser.
@@ -22,7 +22,7 @@ Browser /console ── Authorization: Bearer <Supabase access token>  (every re
    │
    ├─ POST /api/agent-chat                       agent-chat.ts (streaming, ≤ 60 s)   Netlify rule 1: 10 / 60 s
    └─ /api/console/:action[/:id]                 console.ts (router)                 Netlify rule 2: 30 / 60 s
-        ├─ POST login            password (needs a super_admin session) → signed console cookie + CSRF token
+        ├─ POST login            no password, no body (needs a super_admin session, D15) → signed console cookie + CSRF token
         ├─ POST logout           revoke the console session
         ├─ GET  session          expiry times, approvals left today, deploys this month, AI budget
         ├─ GET  agents           agents.json (generated at build time)
@@ -73,31 +73,27 @@ The gate covers **the Agents page data, chat, jobs, proposals and Approve**. Eve
 
 **There is no MFA step (D14, 2026-12-12; it superseded the `aal2` step of D10.3).** A Supabase sign-in at `aal1` is enough; the guard does not read `aal`, `amr` or factors to decide (an `aal2` token passes too), and no route returns `mfa_required`. A non-admin always gets `forbidden` at step 3.
 
-The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8). A `super_admin` goes straight to the console password step (§3.1).
+The browser hides the Agents entry from other roles, but that is cosmetic; the server checks above are the gate. A signed-out visitor is sent to log in; a signed-in non-admin sees a short "You don't have access" (EN/ES) with no hint of what the page contains (spec S8). A `super_admin` goes straight to the console: the page calls `login` itself, with no password step (§3.1, D15).
 
-### 3.1 One factor on top of the session: the D8 console password (no TOTP, D14)
+### 3.1 No factor on top of the session: no TOTP (D14), no console password (D15)
 
-To reach the console a `super_admin` needs, in this order: a Supabase sign-in (`aal1` is enough) and the console password (D8).
+To reach the console a `super_admin` needs a Supabase sign-in (`aal1` is enough) and the role, read fresh. `login` then mints the console cookie with no further input (D15).
 
-#### No authenticator (lead, 2026-12-12, [D14](decisions.md))
+#### The lead's decisions (2026-12-12, [D14](decisions.md) and [D15](decisions.md))
 
-- The lead removed the TOTP requirement of D10.3 after being told the risk: with a stolen sign-in password (or Google account), an attacker is **one factor, the console password, away from Approve**.
-- The guard does not check `aal`, `amr` or factors, and no route returns `mfa_required` (the code stays reserved). There are no enroll or challenge screens. Authenticators already enrolled may stay; nothing checks them.
-- There is no backup authenticator and no lost-authenticator reset. A compromised admin account is handled as an incident: **demote first** in the SQL editor (`403 forbidden` on the next request), delete the user's sessions (`getUser()` then refuses the token, and the cookie is bound to that `session_id`), rotate `CONSOLE_PASSWORD_HASH` and `CONSOLE_COOKIE_SECRET`, check the audit log, and record it in the weekly review (the audit log cannot see a dashboard change). There is no API path for any of this (no secret key, D6).
-- The compensating controls (console password, cookie, CSRF, origin checks, kill switch, budgets, the Approve gate, at most 2 `super_admin` accounts, the weekly role check) and the steps to turn TOTP back on are in D14. The earlier TOTP design (the `aal2` step, enroll and challenge screens, their EN/ES copy, the backup authenticator and the break-glass reset) is in D10.3 and in this file's git history before 2026-12-12.
+- The lead removed the TOTP requirement of D10.3 (D14), then the console password of D8 (D15), after being told the risk: **anyone holding her Supabase sign-in (her email password or her Google account) can use the console.** Today it is read-only (no `ANTHROPIC_API_KEY`, and no `GITHUB_TOKEN` as far as we know). **Once `GITHUB_TOKEN` is set, that person can approve commits to `main`** (up to 5 a day), which deploy to production.
+- **Strongly recommended to the lead:** 2-Step Verification on the Google account and a unique email password for her sign-in (D15). That sign-in is the only thing in front of the console.
+- **Restore point (D15):** before `GITHUB_TOKEN` is set, or before payments go live, the console password comes back (D15 restore steps) and TOTP comes back (D14 steps).
+- The guard does not check `aal`, `amr` or factors, and no route returns `mfa_required` or `invalid_password` (both codes stay reserved). There are no enroll, challenge or password screens. Authenticators already enrolled may stay; nothing checks them.
+- A compromised admin account is handled as an incident: **demote first** in the SQL editor (`403 forbidden` on the next request), delete the user's sessions (`getUser()` then refuses the token, and the cookie is bound to that `session_id`), rotate `CONSOLE_COOKIE_SECRET`, secure the sign-in (new password, Google account checked), check the audit log, and record it in the weekly review (the audit log cannot see a dashboard change). There is no API path for any of this (no secret key, D6).
+- The controls that remain (cookie, CSRF, origin checks, kill switch, budgets, 5 approvals a day, the Approve gate with its `committing` lease, at most 2 `super_admin` accounts, the weekly role check) are listed in D15. The earlier TOTP design is in D10.3, and the console-password design is in D8 and in this file's git history before D15.
 
-#### D8: the console password
+#### The console cookie (D8, kept)
 
-**Kept, with Argus's conditions (06 §16):**
-
-- **Console login requires a `super_admin` session first.** `POST /api/console/login` runs steps 1–3 above (kill switch, `getUser()`, role read fresh) before it even looks at the password, so the password form is never reachable from the open internet or by a non-admin. An `aal1` session is enough (D14).
-- **The cookie is bound to the user and to the Supabase session.** Its signed payload is `{ sid, sub, session_id, iat, last, exp }`. `sub` and `session_id` are copied from the access token at login. On every request `sub` must equal the `getUser()` id, and `session_id` must equal the token's `session_id`. If the user signs in again (a new session), the old cookie no longer matches: the server revokes its `sid`, clears it and returns `401 console_session_required`. The user then enters the console password again. Neither the cookie alone nor the Supabase session alone reaches Approve. A cookie signed before D14 may still carry an `aal` field; it is ignored and not written back.
-- **The password is at least 20 random characters and unique**: different from the lead's Supabase and Google passwords, generated by a password manager. Otherwise D8 adds nothing.
-- **Storage:** `CONSOLE_PASSWORD_HASH` is a scrypt hash (`N=2^17, r=8, p=1`, random salt), compared with `crypto.timingSafeEqual`. Functions scope, **Production context only**.
-- **Failures:** 5 per 15 minutes per user **and** per IP (Blobs), then a 15-minute lockout. Every success and failure goes to the audit log.
-
-Since D14 the console password is the only factor on top of the Supabase sign-in: a stolen sign-in password **plus** the console password reaches Approve. That is the risk the lead accepted; the controls that limit it are listed in D14.
-
+- **`login` requires a `super_admin` session first.** `POST /api/console/login` runs steps 1–3 above (kill switch, `getUser()`, role read fresh), checks `Origin` and `Sec-Fetch-Site`, and only then mints the cookie and the CSRF token. It reads no body. A non-admin gets `403 forbidden` and no hint that a console exists. An `aal1` session is enough (D14).
+- **The cookie is bound to the user and to the Supabase session.** Its signed payload is `{ sid, sub, session_id, iat, last, exp }`. `sub` and `session_id` are copied from the access token at login. On every request `sub` must equal the `getUser()` id, and `session_id` must equal the token's `session_id`. If the user signs in again (a new session), the old cookie no longer matches: the server revokes its `sid`, clears it and returns `401 console_session_required`, and the page calls `login` again. Neither the cookie alone nor the Supabase session token alone reaches Approve: every request needs both. A cookie signed before D14 may still carry an `aal` field; it is ignored and not written back.
+- **Since D15 the cookie does not re-authenticate anyone:** a valid Supabase session mints a new cookie with one call, so the 30-minute idle and 8-hour absolute limits bound the cookie, not the person. The cookie still gives the CSRF binding, the revocable `sid` and the session binding.
+- `CONSOLE_PASSWORD_HASH` is not read (D15). Every `login` goes to the audit log (`login_ok`, or `login_rate_limited` past 10 per 15 min per user or per IP, §3.4).
 ### 3.2 Console cookie and CSRF
 
 | Item | Setting |
@@ -122,7 +118,7 @@ Since D14 the console password is the only factor on top of the Supabase sign-in
 | **Human approval** | The model only *proposes*. Its tool writes a pending proposal to Blobs. It cannot commit. Approve is a separate POST that passes the whole gate (§3) and is idempotent: a proposal's status goes `pending` → `committed` exactly once, using strong consistency. |
 | **Stale-base check** | A proposal records the `main` commit SHA it was based on and each file's blob SHA. On approval, if any target file changed on `main` since then, the approval is rejected (`409 stale_proposal`, "regenerate against the latest code"). This avoids silent overwrites. |
 | **Prompt-injection hygiene** | Repo content and user text given to the agent are *data*. The agent has no tools beyond `read_file` (allow-listed paths only), `list_files` and `propose_change`. There is no shell and no network. The UI renders model output as escaped text or sanitized Markdown, never raw `innerHTML`. The diff view flags new `localStorage`, `fetch(`, `sb-` key access and new external URLs (06 §16). |
-| **Audit** | Each console login (ok and fail), chat start, job, proposal, approve/reject, commit SHA and kill-switch change is appended to the `audit` Blobs store (timestamp, user id, IP hash, agent, files) and kept 12 months. Never secrets, tokens or personal data. |
+| **Audit** | Each console login (`login_ok`), chat start, job, proposal, approve/reject, commit SHA and kill-switch change is appended to the `audit` Blobs store (timestamp, user id, IP hash, agent, files) and kept 12 months. Never secrets, tokens or personal data. |
 | **Indexing and caching** | `/console/*` sends `X-Robots-Tag: noindex` and `Cache-Control: no-store`, and a tighter CSP (no Stripe, no Turnstile, `frame-src 'none'`). The service worker never caches `/api/*`. |
 
 ### 3.4 Rate limits and budgets
@@ -131,7 +127,7 @@ Since D14 the console password is the only factor on top of the Supabase sign-in
 |---|---|---|
 | **Netlify rule 1** | `agent-chat` function config, `/api/agent-chat` | **10 requests per 60 s** per IP + domain |
 | **Netlify rule 2** | `console` router config, `/api/console/:action` | **30 requests per 60 s** per IP + domain |
-| Console password failures | Blobs | 5 per 15 min per user and per IP, then 15 min lockout |
+| Console logins (cookie mints) | Blobs | **10 per 15 min per user and per IP** → `429 rate_limited` (D15; replaces the password-failure lockout of 5 per 15 min, which comes back with the password, D15 restore steps) |
 | Chat messages | Blobs | 30 per hour per user |
 | Background agent jobs | Blobs | 10 per day |
 | **Approvals** | Blobs | **At most 5 per day** (America/New_York day) → `429 approvals_exhausted` |
