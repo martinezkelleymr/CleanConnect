@@ -2,13 +2,13 @@
 
 > Owner: ux-designer-apple-hig (Wren). Date: 2026-12-10. Status: draft for the project lead (Wave 1, task 6), revised in the Wave 2 fix round after Sable's review (accepted with changes). Changes: 4-item header and phone menu (2.1, 2.3), step numbers (3), setup guide variables and `noindex` (0, 5), install and update keys (6.2), console list and chat layout (8.2, 8.3), diff rendering (8.5, 8.7), warning wording (8.5, 8.6), availability strings (7.3).
 > Inputs: `CLAUDE.md`, `docs/decisions.md` (D1 to D14), `docs/specs/auth-flow.md`, `docs/04-agent-console.md`, `docs/03-architecture.md` section 6 (environment variables), `docs/06-security.md` section 4 (console order; TOTP retired by D14), `.env.example`, `knowledge/ux-designer-apple-hig/`.
-> **Revised 2026-12-12 for D14:** `super_admin` no longer uses an authenticator (TOTP). The console order is Log in, console password, agents. TOTP rows, strings and checks below are marked RETIRED (D14, 2026-12-12) or rewritten; to turn TOTP back on, see D14 in `docs/decisions.md`.
+> **Revised 2026-12-12 for D14:** `super_admin` no longer uses an authenticator (TOTP). The console order is Log in, console password, agents. *Superseded by D15 (2026-12-12): there is no console password; the order is now Log in, then the console opens by itself.* TOTP rows, strings and checks below are marked RETIRED (D14, 2026-12-12) or rewritten; to turn TOTP back on, see D14 in `docs/decisions.md`.
 > **Spanish status: every ES string in this file is a draft pending Maria's approval** (`_meta.es_status = "pending-maria"`). Spanish uses "usted", like the existing `es.json`.
 > Visual styling is Sable's. Build is Piper's (pages, header, footer, service worker) and Linus's (console UI and function codes). Strings live in `src/i18n/en.json` and `src/i18n/es.json` with the exact keys in section 11.
 
 ## 0. Read first: decisions, assumptions and things I could not confirm
 
-1. **Variable names are the ones in `.env.example`** (decided in the Wave 2 fix round; the first draft used `CONSOLE_SESSION_SECRET`, which is no longer in the file). The guide uses `CONSOLE_COOKIE_SECRET`, `CONSOLE_PASSWORD_HASH` (made with `node scripts/hash-console-password.mjs`), `CONSOLE_ENABLED` (must be exactly `true`), `JOB_SIGNING_SECRET`, `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` (both optional: the console is read-only without them) and `CONSOLE_DAILY_BUDGET_CENTS` (optional, default 150). The names are literal markup in the guide, not in the string catalog, so a rename is a one-line change.
+1. **Variable names are the ones in `.env.example`** (decided in the Wave 2 fix round; the first draft used `CONSOLE_SESSION_SECRET`, which is no longer in the file). The guide uses `CONSOLE_COOKIE_SECRET`, `CONSOLE_ENABLED` (must be exactly `true`), `JOB_SIGNING_SECRET`, `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` (both optional: the console is read-only without them) and `CONSOLE_DAILY_BUDGET_CENTS` (optional, default 150). The names are literal markup in the guide, not in the string catalog, so a rename is a one-line change.
 2. **Limits that have no variable.** The documented limits (5 approvals a day, deploy warning from 15 and block at 18 a month, token backstop) live in Blobs counters with fixed defaults. Only `CONSOLE_DAILY_BUDGET_CENTS` (and `CONSOLE_DAILY_TOKEN_BACKSTOP`, not shown in the guide) is a variable. The deploy limit shown in the counters is 18, and the warning starts at 15.
 3. **Scopes follow `.env.example`.** `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are **Builds and Functions**, all contexts (Functions build a per-request client with the same two values, D6). Secrets are Functions only, Production context only.
 4. **The `/guide/` page is public** (it is linked from the footer and Resources for everyone). It shows only variable **names**, never values, and a SQL statement with a placeholder id. That tells a stranger how the system is wired, so it carries `<meta name="robots" content="noindex">` (decided in the Wave 2 fix round; section 5.6) and Argus reviews it. If Argus wants it gated, the page moves behind `super_admin` and the header link follows the same cosmetic rule as Agents.
@@ -28,7 +28,7 @@
 | `/how-it-works/` | How it works | Everyone | Section 3 |
 | `/resources/` | Resources | Everyone | Section 4 |
 | `/guide/` | Setup guide | The project lead | Section 5. `noindex`. Linked from the footer and Resources, not from the header |
-| `/console/` | Agent Console | `super_admin` signed in (`aal1` is enough since D14), then the console password | Section 8. Header link is cosmetic |
+| `/console/` | Agent Console | `super_admin` signed in (`aal1` is enough since D14); no console password since D15, the console signs in by itself | Section 8. Header link is cosmetic |
 | `/offline.html` | Offline page | Everyone | Section 6.1. Served by the service worker |
 | `/book/`, `/bookings/`, `/account/`, `/auth/*` | Existing | | Get the same header and footer |
 
@@ -174,7 +174,7 @@ flowchart TD
   E --> F[6 SQL grant of super_admin]
   F --> G{UPDATE 1?}
   G -- "no, UPDATE 0, check the user id" --> F
-  G -- yes --> H[7 Open /console/: log in, console password]
+  G -- yes --> H[7 Open /console/: log in, it opens by itself]
   H --> I[Agent list]
 ```
 
@@ -186,7 +186,7 @@ flowchart TD
 | `SUPABASE_PUBLISHABLE_KEY` | Builds, Functions | All contexts | No | `guide.env.supabaseKey` |
 | `CONSOLE_ENABLED` (must be exactly `true`) | Functions | Production only | No | `guide.env.consoleEnabled` |
 | `CONSOLE_COOKIE_SECRET` | Functions | Production only | Yes | `guide.env.consoleSecret` |
-| `CONSOLE_PASSWORD_HASH` (made with `node scripts/hash-console-password.mjs`) | Functions | Production only | Yes | `guide.env.consolePassword` |
+| ~~`CONSOLE_PASSWORD_HASH`~~ | RETIRED (D15, 2026-12-12): no longer read and no longer shown in the guide; the lead may delete it from Netlify | | | ~~`guide.env.consolePassword`~~ |
 | `ANTHROPIC_API_KEY` (optional) | Functions | Production only | Yes | `guide.env.anthropic` |
 | `GITHUB_TOKEN` (optional) | Functions | Production only | Yes | `guide.env.githubToken` |
 | `GITHUB_REPO` (needed with the token) | Functions | Production only | No | `guide.env.githubRepo` (value `martinezkelleymr/CleanConnect`) |
@@ -224,7 +224,7 @@ update public.profiles set role = 'super_admin'
 where id = 'YOUR-USER-ID';
 ```
   Since D14 the statement no longer checks for a verified authenticator (`auth.mfa_factors`). The result message tells the reader what UPDATE 1 and UPDATE 0 mean (`guide.step6.result`). The lead runs it as the database owner in the SQL editor; Vera confirms it matches `docs/06-security.md` section 4a after D14.
-- **Step 7**: go to `/console/`, log in, then the console password. The button opens `/console/`. If the optional keys are not set, the console opens read-only (the lead can add them later without repeating steps 3 to 6).
+- **Step 7**: go to `/console/` and log in. The console then opens by itself, with no second password (D15). The button opens `/console/`. If the optional keys are not set, the console opens read-only (the lead can add them later without repeating steps 3 to 6).
 - Closing line `guide.stuck` (support address, same help place as the footer).
 
 ### 5.6 States and accessibility (guide)
@@ -332,10 +332,10 @@ The page shell is generic until the server answers. **Before the access check th
 | 2 | Not signed in | `401` | The normal Log in screen with a line | Log in | existing `auth.console.signin`, then `/auth/login/` and back to `/console/` |
 | 3 | Signed in, not `super_admin` | `403 forbidden` | "You don't have access to this page" | Go to Home | existing `auth.console.denied.*` |
 | 4 | ~~`super_admin` at `aal1`~~ | ~~`403 mfa_required`~~ | RETIRED (D14, 2026-12-12): this state no longer exists. `aal1` is enough, so a `super_admin` goes from row 2 or the sign-in straight to row 5 | none | none (the `console.mfa.*` strings are retired) |
-| 5 | Needs the console password (D8) | `401 console_session_required` | Password screen | Open console | `console.password.*` |
+| 5 | ~~Needs the console password (D8)~~ | `401 console_session_required` | RETIRED (D15, 2026-12-12): no password screen. The page calls `login` itself, with no form, then retries the request once, and the agent list appears. A short "Checking your access..." is the only wait | none | none (the `console.password.*` strings are retired) |
 | 6 | All checks pass | `200` | Agent list | Open an agent | `console.agents.*`, `console.agent.*`, counters |
 
-Order for the lead: Log in, console password, agents (`docs/specs/auth-flow.md` section 8 and `docs/04-agent-console.md` section 3.1). There is no authenticator step since D14. A non-admin always gets row 3, never row 5, so the page never reveals that a console password exists. After the console password step the UI retries the request **once** (no loop).
+Order for the lead since D15: Log in, agents; the console opens its own session automatically (the old order was Log in, console password, agents) (`docs/specs/auth-flow.md` section 8 and `docs/04-agent-console.md` section 3.1). There is no authenticator step since D14. A non-admin always gets row 3, never row 5, so the page never reveals that a console session exists. After the automatic `login` the UI retries the request **once** (no loop); if `login` is refused again it shows `console.error.generic`.
 
 ```mermaid
 flowchart TD
@@ -344,7 +344,7 @@ flowchart TD
   C -- 503 disabled --> D[Neutral page + setup guide link]
   C -- 401 --> E[Log in, then back here]
   C -- 403 forbidden --> F[No access screen + Go to Home]
-  C -- 401 console_session_required --> J[Console password] --> B
+  C -- 401 console_session_required --> J[Automatic login, no form] --> B
   C -- 200 --> K[Agent list]
   K --> L[Pick agent: chat]
   L --> M{Agent proposes a change?}
@@ -431,7 +431,7 @@ Approve disabled states (button `aria-disabled`, reason shown beside it and link
 
 **Stale base** (`409 stale_proposal`): panel with title `console.error.stale.title`, body `console.error.stale.body`, and one action `console.error.stale.action` that puts a ready message in the composer ("Redo this on the latest code") for the lead to send. Nothing was committed, and the panel says so. Approve is removed for this proposal.
 
-**Other approve errors** (the proposal stays, nothing was saved): `429 approvals_exhausted` and `429 deploy_budget_blocked` show the counter messages above; GitHub 401 shows `console.error.githubAuth`; GitHub 422 or 5xx shows `console.error.commit`; `401 console_session_required` returns to the password screen with `console.error.sessionEnded` and the proposal is kept in memory and restored after login; `403 csrf_failed` and anything unknown show `console.error.generic`. Errors appear next to the buttons in `role="alert"`, and focus moves to the error text.
+**Other approve errors** (the proposal stays, nothing was saved): `429 approvals_exhausted` and `429 deploy_budget_blocked` show the counter messages above; GitHub 401 shows `console.error.githubAuth`; GitHub 422 or 5xx shows `console.error.commit`; `401 console_session_required` opens a new console session automatically (D15), shows `console.error.sessionEnded` as a status note, and the proposal is kept in memory and shown again; the failed Approve is not retried; `403 csrf_failed` and anything unknown show `console.error.generic`. Errors appear next to the buttons in `role="alert"`, and focus moves to the error text.
 
 ### 8.6 Counters (always visible on console pages)
 
@@ -445,8 +445,8 @@ Two plain text lines in a bar below the page title: `console.counter.approvals` 
 - Target size 44 px for Approve, Reject, Send, Stop, Open console and the `<summary>` of each file; 24 px minimum anywhere else.
 - Voice control: the Spanish chat title (`console.chat.title`) and the button (`console.agent.open`) both use the verb "Conversar con {name}", so a person who says the words they see gets the control. English uses "Chat with {name}" in both.
 - Status messages (4.1.3): loading, writing, ready, counters, success, rejected are in polite live regions; errors that block a decision are `role="alert"`.
-- Authentication (3.3.8): the password field allows paste and password managers (`autocomplete="current-password"`, a show/hide control, no puzzle).
-- Do not ask twice (3.3.7): the page does not ask for the console password again until the console cookie expires (30 min idle, 8 h absolute).
+- Authentication (3.3.8): the console has no password field since D15; sign-in is the site's own (paste and password managers allowed, no puzzle). The automatic console login shows no form and needs no cognitive test.
+- Do not ask twice (3.3.7): the page never asks for a console password (D15); when the console cookie expires (30 min idle, 8 h absolute) it opens a new one by itself.
 - Colour: diffs, badges and counters carry text; contrast 4.5:1 on glass and in dark mode; with `prefers-reduced-transparency` surfaces are solid.
 - Reduced motion: no animated streaming cursor; the text just appears.
 
@@ -622,7 +622,7 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `guide.env.githubRepo` | Needed with the token. The repository, written owner/name: martinezkelleymr/CleanConnect. | Se necesita junto con el token. El repositorio, escrito como propietario/nombre: martinezkelleymr/CleanConnect. |
 | `guide.env.consoleEnabled` | Type true, in lowercase and nothing else, to turn the console on. Any other value keeps it off. | Escriba true, en minúsculas y nada más, para activar la consola. Cualquier otro valor la mantiene apagada. |
 | `guide.env.consoleSecret` | A long random value that signs your console session. Make one with a password manager. If you change it, everyone is signed out of the console. | Un valor largo y aleatorio que firma su sesión de la consola. Créelo con un administrador de contraseñas. Si lo cambia, se cierra la sesión de todos en la consola. |
-| `guide.env.consolePassword` | A hash of your console password, not the password itself. Make it by running node scripts/hash-console-password.mjs in the project folder. The password needs at least 20 random characters and must be used nowhere else. | Un hash de su contraseña de la consola, no la contraseña. Créelo ejecutando node scripts/hash-console-password.mjs en la carpeta del proyecto. La contraseña necesita al menos 20 caracteres aleatorios y no debe usarse en ningún otro lugar. |
+| ~~`guide.env.consolePassword`~~ | RETIRED (D15, 2026-12-12): not shown. History: A hash of your console password, not the password itself. Make it by running node scripts/hash-console-password.mjs in the project folder. The password needs at least 20 random characters and must be used nowhere else. | Un hash de su contraseña de la consola, no la contraseña. Créelo ejecutando node scripts/hash-console-password.mjs en la carpeta del proyecto. La contraseña necesita al menos 20 caracteres aleatorios y no debe usarse en ningún otro lugar. |
 | `guide.env.jobSecret` | Optional. A long random value that signs background jobs. Use 64 random hex characters. Without it, agent jobs are off. | Opcional. Un valor largo y aleatorio que firma las tareas en segundo plano. Use 64 caracteres hexadecimales aleatorios. Sin él, las tareas de los agentes no funcionan. |
 | `guide.env.budget` | Optional. The daily limit for AI spend, in US cents. If you leave it out, 150 applies (about $1.50 a day). | Opcional. El límite diario de gasto en IA, en centavos de dólar. Si no lo agrega, se usa 150 (unos $1.50 al día). |
 | `guide.step2.title` | Redeploy the site | Vuelva a desplegar el sitio |
@@ -646,7 +646,7 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `guide.step6.body` | Only you can do this, in Supabase, never in the app. Open SQL Editor, paste the statement, replace YOUR-USER-ID with your user id (Authentication, then Users), and run it. | Solo usted puede hacerlo, en Supabase, nunca en la app. Abra SQL Editor, pegue la instrucción, reemplace YOUR-USER-ID con su id de usuario (Authentication y luego Users) y ejecútela. |
 | `guide.step6.result` | UPDATE 1 means it worked. UPDATE 0 means the user id was not found: check the id in Authentication, then Users. | UPDATE 1 significa que funcionó. UPDATE 0 significa que no se encontró el id de usuario: revise el id en Authentication y luego Users. |
 | `guide.step7.title` | Open the console | Abra la consola |
-| `guide.step7.body` | Go to /console/. Log in, then enter your console password. You will see the list of agents. | Vaya a /console/. Inicie sesión y luego escriba su contraseña de la consola. Verá la lista de agentes. |
+| `guide.step7.body` | Go to /console/. If you are signed in, it opens on its own and you will see the list of agents. | Vaya a /console/. Si ya inició sesión, se abre sola y verá la lista de agentes. |
 | `guide.step7.open` | Open the console | Abrir la consola |
 | `guide.stuck` | Stuck on a step? Check Netlify's deploy log or Supabase's Auth logs, then write to support@cleanconnect.com. | ¿Se atascó en un paso? Revise el registro de despliegue de Netlify o los registros de Auth de Supabase, y escriba a support@cleanconnect.com. |
 | `offline.meta.title` | You're offline: CleanConnect | Sin conexión: CleanConnect |
@@ -698,7 +698,7 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `console.retry` | Try again | Intentar de nuevo |
 | `console.cancel` | Cancel | Cancelar |
 | `console.error.generic` | Something went wrong. Nothing was changed. Try again. | Algo salió mal. No se cambió nada. Intente de nuevo. |
-| `console.error.sessionEnded` | Your console session ended. Enter your console password to continue. | Su sesión de la consola terminó. Escriba su contraseña de la consola para continuar. |
+| `console.error.sessionEnded` | Your console session ended, so we opened a new one. Nothing was changed. Try your last step again. | Su sesión de la consola terminó, así que abrimos una nueva. No se cambió nada. Vuelva a intentar su último paso. |
 | `console.disabled.title` | This page isn't available right now | Esta página no está disponible por ahora |
 | `console.disabled.body` | Try again later. | Intente de nuevo más tarde. |
 | `console.disabled.hint` | If you run this site, the setup guide explains how to turn it on. | Si usted administra este sitio, la guía de configuración explica cómo activarla. |
@@ -708,12 +708,12 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | ~~`console.mfa.action`~~ | RETIRED (D14, 2026-12-12): not shown. History: Enter code | (no ES needed) |
 | ~~`console.mfa.enroll.body`~~ | RETIRED (D14, 2026-12-12): not shown. History: You haven't set up an authenticator yet. It takes about a minute. | (no ES needed) |
 | ~~`console.mfa.enroll.action`~~ | RETIRED (D14, 2026-12-12): not shown. History: Set up authenticator | (no ES needed) |
-| `console.password.title` | Console password | Contraseña de la consola |
-| `console.password.label` | Console password | Contraseña de la consola |
-| `console.password.hint` | This is not your account password. It is the long one from your password manager. | No es la contraseña de su cuenta. Es la contraseña larga de su administrador de contraseñas. |
-| `console.password.action` | Open console | Abrir consola |
-| `console.password.error.wrong` | That password is not right. Check it and try again. | Esa contraseña no es correcta. Revísela e intente de nuevo. |
-| `console.password.error.locked` | Too many tries. Wait 15 minutes, then try again. | Demasiados intentos. Espere 15 minutos e intente de nuevo. |
+| ~~`console.password.title`~~ | RETIRED (D15, 2026-12-12): not shown. History: Console password | (no ES needed) |
+| ~~`console.password.label`~~ | RETIRED (D15, 2026-12-12): not shown. History: Console password | (no ES needed) |
+| ~~`console.password.hint`~~ | RETIRED (D15, 2026-12-12): not shown. History: This is not your account password. It is the long one from your password manager. | (no ES needed) |
+| ~~`console.password.action`~~ | RETIRED (D15, 2026-12-12): not shown. History: Open console | (no ES needed) |
+| ~~`console.password.error.wrong`~~ | RETIRED (D15, 2026-12-12): not shown. History: That password is not right. Check it and try again. | (no ES needed) |
+| ~~`console.password.error.locked`~~ | RETIRED (D15, 2026-12-12): not shown. History: Too many tries. Wait 15 minutes, then try again. | (no ES needed) |
 | `console.agents.title` | Agents | Agentes |
 | `console.agents.lead` | Pick an agent to chat with. | Elija un agente para conversar. |
 | `console.agents.empty` | No agents found. | No se encontraron agentes. |

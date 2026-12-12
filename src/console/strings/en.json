@@ -70,7 +70,7 @@
   "console.error.githubAuth": "GitHub refused the request. The token may have expired. Check it in Netlify, then try again.",
   "console.error.network": "The connection dropped. Nothing was changed. Try again.",
   "console.error.retryLater": "The console is busy. Wait a few seconds, then try again.",
-  "console.error.sessionEnded": "Your console session ended, so the console opened a new one. Nothing was changed. Check your work and try again.",
+  "console.error.sessionEnded": "Your console session ended, so we opened a new one. Nothing was changed. Try your last step again.",
   "console.error.stale.action": "Ask the agent to redo it",
   "console.error.stale.body": "A newer version of these files was saved, so this change was not applied. Nothing was changed. Ask the agent to redo it on the latest code.",
   "console.error.stale.message": "Redo this on the latest code.",
