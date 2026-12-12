@@ -137,7 +137,7 @@ Total: about 6–9 production deploys across the phases. Batch each phase into a
 **Owner:** Vera for `netlify/functions/_lib/guard.ts` (`requireUser`, `requireRole`). Nell for `_lib/http.ts` (error mapping), `_lib/ratelimit.ts` (Blobs counters) and function config. Lloyd reviews against 03 §§4–5.
 
 **Tasks**
-1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request; checks **in code** for `aud === 'authenticated'`, `iss === ${SUPABASE_URL}/auth/v1`, `role === 'authenticated'`, a UUID `sub` and `is_anonymous !== true` (plus `getUser()` matching `sub` on super_admin routes); role read fresh; 401 vs 403; 503 on an Auth outage **or any profile-query error**; `requireRole(caller, "super_admin")` also requires `aal2`, else `403 mfa_required` (D10.3).
+1. `requireUser(req, "claims" | "user")` and `requireRole(caller, role)` exactly as 03 §5.2: new client per request; checks **in code** for `aud === 'authenticated'`, `iss === ${SUPABASE_URL}/auth/v1`, `role === 'authenticated'`, a UUID `sub` and `is_anonymous !== true` (plus `getUser()` matching `sub` on super_admin routes); role read fresh; 401 vs 403; 503 on an Auth outage **or any profile-query error**; `requireRole(caller, "super_admin")` has no `aal2` step: `aal`, `amr` and factors are not checked, and no route returns `mfa_required` (D14, superseding D10.3).
 2. `quote.ts`: public, Blobs throttle per hashed IP, calls `quote_price` as `anon`.
 3. `bookings-create.ts`: guard → Blobs limit → validate → `create_booking` RPC → (Stripe part left as a stub for phase 5). Production flag **off** until phase 5, unless Marco wants unpaid booking requests at launch.
 4. `keepalive.ts`: `@daily`, calls `public.keepalive()`.
