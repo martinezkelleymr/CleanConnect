@@ -59,6 +59,8 @@ export interface Decision {
   limit: number;
   /** Seconds until the answer can change. 0 when allowed. */
   retryAfterSeconds: number;
+  /** Epoch milliseconds when the current window ends (a stable id for the window, e.g. to audit once per window). */
+  windowEnd: number;
 }
 
 /** The named limits from docs/06 §9.3 and docs/03 §4. Change a number here, not at a call site. */
@@ -205,7 +207,7 @@ function decide(allowed: boolean, record: CounterRecord, rule: LimitRule, now: n
     const untilWindow = record.windowEnd - now;
     wait = Math.ceil(Math.max(untilLock, untilWindow > 0 ? untilWindow : 0) / 1000);
   }
-  return { allowed, count: record.count, limit: rule.limit, retryAfterSeconds: wait };
+  return { allowed, count: record.count, limit: rule.limit, retryAfterSeconds: wait, windowEnd: record.windowEnd };
 }
 
 type Mode = 'take' | 'failure';

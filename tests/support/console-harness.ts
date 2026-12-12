@@ -68,6 +68,11 @@ export interface HarnessOptions {
   requireBearer?: boolean;
   /** Replaces the fake guard, e.g. with the real `guard` over a mocked supabase-js (console-aal1.test.ts). */
   guard?: ConsoleDeps['guard'];
+  /**
+   * Stands in for CONSOLE_PASSWORD_STEP (D15-2 tripwire, false in production). Unset = the production constant, so
+   * Approve, Revert and job starts answer 503 github_not_configured. Tests of the GitHub write path set it to true.
+   */
+  passwordStep?: boolean;
 }
 
 export interface Harness {
@@ -114,6 +119,7 @@ export async function createHarness(o: HarnessOptions = {}): Promise<Harness> {
     fetch: (...a) => fetch(...a),
     now,
     triggerJob: async (url, init) => { h.jobRuns.push(background(new Request(url, init))); },
+    ...(o.passwordStep !== undefined ? { passwordStep: o.passwordStep } : {}),
   };
   return Object.assign(h, {
     deps, stores, registry,

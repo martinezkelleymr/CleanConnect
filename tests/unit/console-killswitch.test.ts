@@ -28,7 +28,7 @@ beforeAll(async () => { gh = await startGithub(0, { files: SEED }); ai = await s
 afterAll(async () => { await gh.close(); await ai.close(); });
 beforeEach(() => { gh.reset(); ai.reset(); });
 
-const full = (env?: Env) => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url, env });
+const full = (env?: Env) => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url, env, passwordStep: true }); // the GitHub write path (D15-2 seam)
 const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
 
 /** Step 1 of a job: read a file (a tool call that keeps the job going), so a step 2 would follow. */

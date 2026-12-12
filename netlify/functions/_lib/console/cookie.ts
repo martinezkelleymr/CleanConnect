@@ -26,6 +26,17 @@ export const ABSOLUTE_MS = 8 * 60 * 60_000;
 export const MIN_SECRET_BYTES = 32;
 export const SECRET_ENV = 'CONSOLE_COOKIE_SECRET';
 
+/**
+ * D15-2 tripwire (docs/06 §25, adopted under D15 in docs/decisions.md). The console has no password step (D15), so
+ * while this is false every GitHub write (Approve, Revert) and every job start answers 503 github_not_configured,
+ * even when GITHUB_TOKEN is set, and the session reports github_configured: false, exactly as with no token. It is a
+ * code constant on purpose: setting an env var must not be enough to turn on commits to main without a second factor,
+ * and it is never keyed on CONSOLE_PASSWORD_HASH (a hash that is set but not checked would pass). The D15 restore
+ * flips it to true in the same change that brings back the password login (which adds `pw: true` to the cookie,
+ * required by Approve and Revert), then CONSOLE_COOKIE_SECRET is rotated.
+ */
+export const CONSOLE_PASSWORD_STEP: boolean = false;
+
 export interface ConsoleSession {
   sid: string;
   sub: string;

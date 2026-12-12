@@ -22,11 +22,13 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await gh?.close(); await ai?.close(); });
 
 /** Routes the console API into the handlers. The cookie jar lives here (the __Host- cookie needs https). */
-async function wire(page: Page, opts: { who?: Who; configured?: boolean } = {}): Promise<Harness & { jar: { cookie: string } }> {
+/** `tripwire: true` keeps the production D15-2 tripwire closed; otherwise configured runs open it (test seam). */
+async function wire(page: Page, opts: { who?: Who; configured?: boolean; tripwire?: boolean } = {}): Promise<Harness & { jar: { cookie: string } }> {
   const site = new URL(test.info().project.use.baseURL ?? 'http://localhost:4173').origin;
   const h = await createHarness({
     site, requireBearer: false,
     ...(opts.configured === false ? {} : { githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url }),
+    ...(opts.configured === false || opts.tripwire ? {} : { passwordStep: true }),
   });
   h.who = opts.who ?? 'admin';
   const jar = { cookie: '' };
@@ -112,7 +114,7 @@ test.describe('Agent Console', () => {
     h.jar.cookie = ''; // the console cookie ended (idle limit, logout in another tab)
     await page.getByLabel(`Message for ${AGENT}`).fill('Hello');
     await page.getByRole('button', { name: 'Send' }).click();
-    await expect(page.getByText('Your console session ended, so the console opened a new one.')).toBeVisible();
+    await expect(page.getByText('Your console session ended, so we opened a new one.')).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: 'Agent Console' })).toBeVisible();
     expect(h.jar.cookie).toMatch(/^__Host-cc_console=/);
     expect(ai.calls.length).toBe(0); // the failed Send was not retried
@@ -125,6 +127,17 @@ test.describe('Agent Console', () => {
     await pickAgent(page);
     await expect(page.getByRole('button', { name: 'Send' })).toHaveAttribute('aria-disabled', 'true');
     expect((await axeSeriousOrCritical(page)).map((v) => v.id)).toEqual([]);
+  });
+
+  test('D15-2: with GITHUB_TOKEN set but the password step off, the console is read-only like a missing token', async ({ page }) => {
+    gh.reset(); ai.reset();
+    await wire(page, { tripwire: true });
+    await openConsole(page);
+    await expect(page.getByText('The console is read-only')).toBeVisible();
+    await pickAgent(page);
+    // Chat needs no GitHub, so Send stays on; starting a job (which ends in an Approve) is off, as with no token.
+    await expect(page.getByRole('button', { name: 'Start agent job' })).toHaveAttribute('aria-disabled', 'true');
+    expect(gh.calls.length).toBe(0);
   });
 
   test('a non-admin gets the no-access screen and nothing about agents', async ({ page }) => {

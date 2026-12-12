@@ -39,6 +39,11 @@ export interface ConsoleDeps {
   now: () => number;
   /** Starts the background job (default: a POST to the background function). */
   triggerJob?: (url: string, init: RequestInit) => Promise<void>;
+  /**
+   * Tests only: stands in for CONSOLE_PASSWORD_STEP (cookie.ts) so the Approve path stays testable. defaultDeps in
+   * console.ts and agent-chat.ts never sets it, so production always uses the constant.
+   */
+  passwordStep?: boolean;
 }
 
 /** Netlify Blobs with strong consistency; the slice of the API the console libraries use. */

@@ -4,7 +4,11 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { start as startGithub, type GithubMock } from '../mocks/github-api';
 import { start as startAnthropic, budget400, proposeChange, text, type AnthropicMock } from '../mocks/anthropic-sse';
-import { ConsoleClient, createHarness, SITE, type Harness } from '../support/console-harness';
+import { ADMIN_ID, AGENTS_BUNDLE, ConsoleClient, createHarness, SESSION_ID, SITE, type Harness } from '../support/console-harness';
+import { CONSOLE_PASSWORD_STEP } from '../../netlify/functions/_lib/console/cookie';
+import { createAgentRegistry } from '../../netlify/functions/_lib/console/agents';
+import { UNKNOWN_IP_SUBJECT, defaultDeps as consoleDefaultDeps } from '../../netlify/functions/console';
+import { defaultDeps as chatDefaultDeps } from '../../netlify/functions/agent-chat';
 import { prepareProposal, saveProposal } from '../../netlify/functions/_lib/console/proposals';
 import { GitHubClient, readGitHubConfig } from '../../netlify/functions/_lib/console/github';
 import { signTrigger } from '../../netlify/functions/_lib/console/jobs';
@@ -18,7 +22,9 @@ beforeAll(async () => { gh = await startGithub(0, { files: SEED }); ai = await s
 afterAll(async () => { await gh.close(); await ai.close(); });
 beforeEach(() => { gh.reset(); ai.reset(); });
 
-const full = () => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url });
+// The GitHub write path needs the D15-2 tripwire open (passwordStep: true, a test seam); tripwireHarness() is production.
+const full = () => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url, passwordStep: true });
+const tripwireHarness = () => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url });
 const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
 const auditEvents = async (h: Harness): Promise<string[]> => {
   const audit = h.deps.store('audit');
@@ -160,6 +166,89 @@ describe('read-only mode ($0 when keys are unset)', () => {
     expect([approve.status, (await json(approve)).error]).toEqual([503, 'github_not_configured']);
     expect(ai.calls.length).toBe(0);
     expect(gh.calls.length).toBe(0);
+  });
+});
+
+describe('D15-2 tripwire: CONSOLE_PASSWORD_STEP is false, so GitHub writes stay off even with GITHUB_TOKEN set', () => {
+  it('the constant is false and production deps never override it', async () => {
+    expect(CONSOLE_PASSWORD_STEP).toBe(false);
+    const deps = consoleDefaultDeps(createAgentRegistry(AGENTS_BUNDLE), { deploy: { context: 'production' } });
+    expect(deps).not.toHaveProperty('passwordStep');
+    expect(chatDefaultDeps(createAgentRegistry(AGENTS_BUNDLE), { deploy: { context: 'production' } })).not.toHaveProperty('passwordStep');
+  });
+  it('Approve: token set → 503 github_not_configured, zero GitHub calls, no approval or deploy slot used, audited', async () => {
+    const h = await tripwireHarness();
+    expect(readGitHubConfig(h.deps.env).ok).toBe(true); // the token IS set
+    const c = new ConsoleClient(h);
+    await c.login();
+    const saved = await seedProposal(h); // seeding talks to the mock directly, not through the console
+    const view = await json(await c.send('GET', `/api/console/proposal/${saved.id}`));
+    const before = gh.calls.length;
+    const r = await c.send('POST', `/api/console/approve/${saved.id}`, { content_hash: view.content_hash });
+    expect([r.status, (await json(r)).error]).toEqual([503, 'github_not_configured']);
+    expect(gh.calls.length).toBe(before);
+    expect(gh.commitsCreated()).toBe(0);
+    const s = await json(await c.send('GET', '/api/console/session'));
+    expect(s).toMatchObject({ approvals_left_today: 5, deploys_this_month: 0 });
+    expect((await json(await c.send('GET', `/api/console/proposal/${saved.id}`))).status).toBe('pending');
+    const audit = h.deps.store('audit');
+    const entries = await Promise.all((await audit.list()).blobs.map(async (b) => (await audit.get(b.key, { type: 'json' })) as Record<string, unknown>));
+    expect(entries.filter((e) => e.event === 'github_not_configured')).toEqual([expect.objectContaining({ code: 'console_gate_incomplete', proposal_id: saved.id })]);
+  });
+  it('Revert: token set → 503 github_not_configured with zero GitHub calls', async () => {
+    const h = await tripwireHarness();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const before = gh.calls.length;
+    const r = await c.send('POST', '/api/console/revert', {});
+    expect([r.status, (await json(r)).error]).toEqual([503, 'github_not_configured']);
+    expect(gh.calls.length).toBe(before);
+    expect(await auditEvents(h)).toContain('github_not_configured');
+  });
+  it('the session reports it like a missing token (read-only), and a job start is refused before any Claude call', async () => {
+    const h = await tripwireHarness();
+    const c = new ConsoleClient(h);
+    await c.login();
+    const s = await json(await c.send('GET', '/api/console/session'));
+    expect(s).toMatchObject({ chat_configured: true, github_configured: false, jobs_configured: false, read_only: true });
+    const r = await c.send('POST', '/api/console/agent-job', { agent: 'pwa-mobile-expert', task: 'Change the home page' });
+    expect([r.status, (await json(r)).error]).toEqual([503, 'github_not_configured']);
+    expect(ai.calls.length).toBe(0);
+    expect(gh.calls.length).toBe(0);
+  });
+});
+
+describe('D15-3 and D15-5: login rate-limit audit and the no-IP subject', () => {
+  const OTHER_ADMIN = '00000000-0000-4000-8000-0000000000f2';
+  /** Two super_admins; the fake guard answers for whichever is "signed in". */
+  const twoAdmins = async (now: () => number) => {
+    const who = { id: ADMIN_ID };
+    const h = await createHarness({ now, guard: async () => ({ ok: true, caller: { userId: who.id, sessionId: SESSION_ID, role: 'super_admin' } as never }) });
+    return { h, who };
+  };
+  it('D15-3: login_rate_limited is audited once per subject and window, not on every refused call', async () => {
+    let now = Date.UTC(2026, 11, 12, 15, 0, 0);
+    const h = await createHarness({ now: () => now });
+    const c = new ConsoleClient(h);
+    for (let i = 0; i < 10; i++) expect((await c.login()).status).toBe(200);
+    for (let i = 0; i < 5; i++) expect((await c.login()).status).toBe(429);
+    expect((await auditEvents(h)).filter((e) => e === 'login_rate_limited')).toHaveLength(1);
+    now += 15 * 60_000 + 1000; // a new window: 10 more, then one more audit entry
+    for (let i = 0; i < 10; i++) expect((await c.login()).status).toBe(200);
+    for (let i = 0; i < 3; i++) expect((await c.login()).status).toBe(429);
+    expect((await auditEvents(h)).filter((e) => e === 'login_rate_limited')).toHaveLength(2);
+  });
+  it('D15-5: requests with no client IP share the ip:unknown counter instead of skipping the per-IP limit', async () => {
+    const now = Date.UTC(2026, 11, 12, 15, 0, 0);
+    const { h, who } = await twoAdmins(() => now);
+    const c = new ConsoleClient(h); // the harness sends no x-nf-client-connection-ip and no context.ip
+    for (let i = 0; i < 10; i++) expect((await c.login()).status).toBe(200);
+    expect((await h.deps.counters().read(`login-ip:${UNKNOWN_IP_SUBJECT}`))?.record.count).toBe(10);
+    who.id = OTHER_ADMIN; // a different user, its own per-user counter is empty, but the shared no-IP counter is full
+    const r = await c.login();
+    expect([r.status, (await json(r)).error]).toEqual([429, 'rate_limited']);
+    const withIp = await h.console(c.request('POST', '/api/console/login', {}, { 'x-nf-client-connection-ip': '203.0.113.7' }));
+    expect(withIp.status).toBe(200); // a request with an IP is counted under its own hashed IP
   });
 });
 

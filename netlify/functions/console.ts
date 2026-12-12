@@ -7,6 +7,8 @@
 // CSRF: X-Console-CSRF on EVERY action after login, GET included (W2-2c), plus Origin on POST (403 csrf_failed) →
 // the action's Blobs limits and budgets (429) → input validation (400) → work.
 //
+// D15-2 tripwire: while CONSOLE_PASSWORD_STEP (cookie.ts) is false, GitHub counts as not configured even with
+// GITHUB_TOKEN set (githubWritesEnabled), audited with code console_gate_incomplete.
 // Read-only mode (lead, 2026-12-10): without GITHUB_TOKEN, approve and revert answer 503 github_not_configured;
 // without ANTHROPIC_API_KEY, agent-job answers 503 chat_not_configured and no Claude call is made. Login, session,
 // agents, job, proposal and reject keep working.
@@ -17,13 +19,14 @@
 import type { Config, Context } from '@netlify/functions';
 import { guard } from './_lib/guard';
 import { httpError, readJsonBody, retryAfter, withErrors } from './_lib/http';
+import type { CounterStore } from './_lib/ratelimit';
 import { RULES, enforce, ipSubject, peek, take, userSubject } from './_lib/ratelimit';
 import type { AgentRegistry } from './_lib/console/agents';
 import { createAgentRegistry } from './_lib/console/agents';
 import { budgetStatus, checkBudget, readBudgetConfig } from './_lib/console/budget';
 import { createClaudeClient } from './_lib/console/claude';
 import { ConsoleError, UUID_RE } from './_lib/console/common';
-import { clearCookie, csrfToken, issueSession, revokeSid } from './_lib/console/cookie';
+import { CONSOLE_PASSWORD_STEP, clearCookie, csrfToken, issueSession, revokeSid } from './_lib/console/cookie';
 import { DEPLOY_LIMIT, DEPLOY_WARN_AT, causesDeploy, deploysThisMonth, releaseDeploy, reserveDeploy } from './_lib/console/deploys';
 import { GitHubClient, readGitHubConfig, tokenExpiresSoon } from './_lib/console/github';
 import { MAX_ACTIVE_JOBS, countActiveJobs, createJob, getJob, jobView, signTrigger, updateJob, validateJobBody } from './_lib/console/jobs';
@@ -96,21 +99,24 @@ export function makeConsoleHandler(deps: ConsoleDeps) {
 
 /**
  * Mints the console cookie and the CSRF token for a super_admin who passed the guard (getUser, role read fresh).
- * There is no console password any more (D15 in docs/decisions.md): the request body is
- * not read, and CONSOLE_PASSWORD_HASH is ignored whether it is set or not. passGate has already checked Origin and
+ * There is no console password any more (D15 in docs/decisions.md): the request body is not read, and
+ * CONSOLE_PASSWORD_HASH is ignored whether it is set or not. passGate has already checked Origin and
  * Sec-Fetch-Site. Netlify rule 2 covers the router; on top of it, a Blobs counter per verified user and per IP
  * (RULES.consoleLoginUser / consoleLoginIp) caps how often a cookie can be minted.
+ * D15-5: a request with no client IP is counted under one shared subject, `ip:unknown`, never skipped.
+ * D15-3: a refusal is audited once per subject and window (`login_rate_limited`), not on every refused call.
  */
 async function login(deps: ConsoleDeps, gate: Gate): Promise<Response> {
   const counters = deps.counters();
   const now = deps.now();
   const userKey = userSubject(gate.userId);
-  const ipKey = gate.ip ? await ipSubject(gate.ip) : null;
+  const ipKey = gate.ip ? await ipSubject(gate.ip) : UNKNOWN_IP_SUBJECT;
   for (const [rule, subject] of [[RULES.consoleLoginUser, userKey], [RULES.consoleLoginIp, ipKey]] as const) {
-    if (!subject) continue;
     const d = await take(counters, rule, subject, now);
     if (!d.allowed) {
-      await gate.audit({ event: 'login_rate_limited', userId: gate.userId, ipHash: gate.ipHash });
+      if (await firstInWindow(counters, `${rule.bucket}:${subject}`, d.windowEnd)) {
+        await gate.audit({ event: 'login_rate_limited', userId: gate.userId, ipHash: gate.ipHash, code: rule.bucket });
+      }
       throw httpError(429, 'rate_limited', retryAfter(d.retryAfterSeconds));
     }
   }
@@ -121,6 +127,25 @@ async function login(deps: ConsoleDeps, gate: Gate): Promise<Response> {
     idle_expires_at: new Date(session.last + 30 * 60_000).toISOString(),
     absolute_expires_at: new Date(session.exp).toISOString(),
   });
+}
+
+/** D15-5: the shared login-counter subject for requests that carry no client IP. */
+export const UNKNOWN_IP_SUBJECT = 'ip:unknown';
+
+/**
+ * D15-3: true the first time it is called for `id` in the window ending at `windowEnd`. One marker key per subject in
+ * the `rate-limits` store, replaced with a conditional write when a new window starts, so the store does not grow.
+ * A store error answers true: the audit entry is written rather than lost.
+ */
+async function firstInWindow(counters: CounterStore, id: string, windowEnd: number): Promise<boolean> {
+  const key = `audit-once:${id}`;
+  try {
+    const found = await counters.read(key);
+    if (found && found.record.windowEnd === windowEnd) return false;
+    return await counters.write(key, { count: 1, windowEnd, lockedUntil: 0 }, found?.etag);
+  } catch {
+    return true;
+  }
 }
 
 async function logout(deps: ConsoleDeps, gate: Gate): Promise<Response> {
@@ -139,7 +164,7 @@ async function session(deps: ConsoleDeps, gate: Gate): Promise<Response> {
   const s = gate.session!;
   const budgets = deps.store('budgets');
   const chat = Boolean(deps.env.ANTHROPIC_API_KEY?.trim());
-  const github = readGitHubConfig(deps.env).ok;
+  const github = githubWritesEnabled(deps);
   const jobs = Boolean(deps.env.JOB_SIGNING_SECRET && Buffer.byteLength(deps.env.JOB_SIGNING_SECRET) >= 32);
   return reply(gate, {
     user_id: gate.userId,
@@ -170,7 +195,7 @@ function agents(deps: ConsoleDeps, gate: Gate): Response {
 async function startJob(req: Request, deps: ConsoleDeps, gate: Gate): Promise<Response> {
   const claude = createClaudeClient(deps.env); // no client and no call when the key is unset ($0 spend)
   if (!claude.ok) { await gate.audit({ event: 'chat_not_configured', userId: gate.userId }); throw new ConsoleError(503, 'chat_not_configured'); }
-  if (!readGitHubConfig(deps.env).ok) throw new ConsoleError(503, 'github_not_configured');
+  if (!githubWritesEnabled(deps)) throw new ConsoleError(503, 'github_not_configured');
   const signing = deps.env.JOB_SIGNING_SECRET;
   if (!signing || Buffer.byteLength(signing) < 32) throw new ConsoleError(503, 'jobs_not_configured');
   const registry = deps.registry();
@@ -217,18 +242,29 @@ async function job(deps: ConsoleDeps, gate: Gate, id: string): Promise<Response>
 
 // ---------------------------------------------------------------- approve / reject / revert
 
-function githubClient(deps: ConsoleDeps): GitHubClient {
+/** D15-2: the password step is on (the constant; tests may inject deps.passwordStep). */
+const passwordStepOn = (deps: ConsoleDeps): boolean => deps.passwordStep ?? CONSOLE_PASSWORD_STEP;
+
+/** GitHub counts as configured only with a valid token config AND the password step on (D15-2 tripwire). */
+function githubWritesEnabled(deps: ConsoleDeps): boolean {
+  return passwordStepOn(deps) && readGitHubConfig(deps.env).ok;
+}
+
+/**
+ * The only way Approve and Revert get a GitHub client. Checked before any counter, approval slot or deploy slot is
+ * used and before any GitHub call. Refusals are audited; the tripwire case carries code console_gate_incomplete.
+ */
+async function githubClient(deps: ConsoleDeps, gate: Gate, proposalId: string | null): Promise<GitHubClient> {
   const cfg = readGitHubConfig(deps.env);
-  if (!cfg.ok) throw new ConsoleError(503, 'github_not_configured');
+  if (!cfg.ok || !passwordStepOn(deps)) {
+    await gate.audit({ event: 'github_not_configured', userId: gate.userId, proposalId, code: cfg.ok ? 'console_gate_incomplete' : null });
+    throw new ConsoleError(503, 'github_not_configured');
+  }
   return new GitHubClient(cfg.config, deps.fetch);
 }
 
 async function approve(req: Request, deps: ConsoleDeps, gate: Gate, id: string): Promise<Response> {
-  let github: GitHubClient;
-  try { github = githubClient(deps); } catch (e) {
-    await gate.audit({ event: 'github_not_configured', userId: gate.userId, proposalId: id });
-    throw e;
-  }
+  const github = await githubClient(deps, gate, id);
   const body = await readJsonBody(req, 1024);
   const contentHash = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).content_hash : undefined;
   if (typeof contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(contentHash)) throw httpError(400, 'invalid_input');
@@ -278,7 +314,7 @@ async function reject(req: Request, deps: ConsoleDeps, gate: Gate, id: string): 
 
 /** "Revert last agent commit": a NEW proposal restoring the parent's version of the paths; it needs Approve too. */
 async function revert(deps: ConsoleDeps, gate: Gate): Promise<Response> {
-  const github = githubClient(deps);
+  const github = await githubClient(deps, gate, null);
   const proposals = deps.store('proposals');
   const last = await lastCommitted(proposals);
   if (!last || !last.state.commit_sha) throw httpError(404, 'not_found');
