@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { hashPassword, verifyPassword, issueSession, readSession, checkCsrf, csrfToken, IDLE_MS, ABSOLUTE_MS } from './01-console-session.mjs';
+import { hashPassword, verifyPassword, takeLogin, LOGIN_MAX, LOGIN_WINDOW_MS, issueSession, readSession, checkCsrf, csrfToken, IDLE_MS, ABSOLUTE_MS } from './01-console-session.mjs';
 
 const SECRET = 'test-session-secret';
 const SUB = '11111111-1111-1111-1111-111111111111';
@@ -16,7 +16,7 @@ const forge = (payload, secret = SECRET) => {                     // a validly s
   return `__Host-cc_console=${body}.${hmac(body, secret)}`;
 };
 
-test('scrypt hash verifies the right password only', () => {
+test('restore path only (D15, no console password today): scrypt hash verifies the right password only', () => {
   const stored = hashPassword('correct horse battery staple');
   assert.ok(stored.startsWith('scrypt$131072$8$1$'));
   assert.equal(stored.split('$').length, 6);
@@ -24,6 +24,18 @@ test('scrypt hash verifies the right password only', () => {
   assert.ok(!verifyPassword('wrong', stored));
   assert.ok(!verifyPassword('correct horse battery staple', 'scrypt$salt$hash'), 'old three-part format is rejected');
   assert.ok(!verifyPassword('x', 'scrypt$1048576$16$4$AAAAAAAAAAAAAAAAAAAAAA==$AA=='), 'out-of-range parameters fail closed');
+});
+
+test('D15 login limit: 10 mints per 15 min per user and per IP, then 429 rate_limited; the window slides and each key counts apart', () => {
+  const store = new Map();
+  for (let i = 0; i < LOGIN_MAX; i++) assert.equal(takeLogin(store, SUB, 'ip-a', 1000 + i).ok, true, String(i));
+  const r = takeLogin(store, SUB, 'ip-b', 5000);                   // same user, new IP: the per-user counter is full
+  assert.deepEqual([r.ok, r.status, r.code], [false, 429, 'rate_limited']);
+  assert.ok(r.retryAfter > 0 && r.retryAfter <= LOGIN_WINDOW_MS / 1000);
+  const other = '22222222-2222-2222-2222-222222222222';
+  assert.equal(takeLogin(store, other, 'ip-a', 5000).code, 'rate_limited', 'same IP, another user: the per-IP counter is full');
+  assert.equal(takeLogin(store, other, 'ip-c', 5000).ok, true, 'another user on another IP is not affected');
+  assert.equal(takeLogin(store, SUB, 'ip-a', 1000 + LOGIN_WINDOW_MS + LOGIN_MAX).ok, true, 'the window has passed');
 });
 
 test('the cookie has the OWASP attributes and a payload of { sid, sub, session_id, iat, last, exp } (no aal, D14)', () => {

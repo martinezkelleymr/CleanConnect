@@ -1,9 +1,9 @@
-// Example 1: Agent Console password gate + stateless signed session cookie (docs/04 section 3.2, docs/06 sections 11, 12, 16).
-// OWASP Password Storage (scrypt N=2^17,r=8,p=1), Session Management (Secure, HttpOnly,
+// Example 1: Agent Console session cookie, login rate limit, CSRF (docs/04 section 3.2, docs/06 sections 11, 12, 16).
+// OWASP Session Management (Secure, HttpOnly,
 // SameSite=Strict, __Host- prefix, idle + absolute timeouts), CSRF (Origin + Sec-Fetch-Site + a session-bound token).
 //
-// The cookie is the second factor (the console password) on top of a super_admin Supabase session (D8; D14, 2026-12-12, removed the
-// TOTP/aal2 amendment of D10.3). Its signed payload is
+// There is NO console password since D15 (2026-12-12): login mints the cookie with no password and reads no body, once the kill switch,
+// getUser() (aal1 is enough) and the fresh super_admin role pass. D14 removed the TOTP/aal2 amendment of D10.3. The signed payload is
 //   { sid, sub, session_id, iat, last, exp }       (no aal field since D14)
 // sub and session_id come from the verified access token at login (aal1 is enough).
 // On EVERY request the caller passes what the current token says (from getUser()/the verified claims) and the cookie must match:
@@ -12,7 +12,13 @@
 // A mismatch returns { ok: false, reason, revoke: sid }: the caller adds sid to the revoked list, clears the cookie and answers
 // 401 console_session_required. Neither the cookie alone nor the Supabase session alone reaches Approve.
 //
-// RESTORE PATH (D14 "Turning TOTP back on later", step b; only after the lead records a new decision): pass { aal2: true } to
+// LOGIN LIMIT (D15): takeLogin() allows 10 cookie mints per 15 min per verified user and per hashed IP, else 429 rate_limited
+// (audited login_rate_limited). It replaces the password-failure counters, which had no failure left to count.
+//
+// RESTORE PATHS (before GITHUB_TOKEN is set or payments go live, RG8; each needs a new lead decision entry):
+//  - Console password (D15 "Restoring the console password"): hashPassword/verifyPassword below are the scrypt design to restore, with the
+//    5-failures-per-15-min lockout and 403 invalid_password. They are unused by login today.
+//  - TOTP (D14 "Turning TOTP back on later", step b; only after the lead records a new decision): pass { aal2: true } to
 // issueSession and readSession. The payload then also carries aal: "aal2", login refuses a token below aal2, and every request needs
 // the cookie's and the token's aal to be aal2 (reason aal_too_low). Step c: rotate CONSOLE_COOKIE_SECRET after that deploy so no
 // cookie minted at aal1 survives. The real code has no such flag: restoring it is supabase-auth-engineer's change.
@@ -23,7 +29,7 @@ export const IDLE_MS = 30 * 60_000, ABSOLUTE_MS = 8 * 60 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COOKIE = '__Host-cc_console';
 
-// Run once offline; store the result in CONSOLE_PASSWORD_HASH (Netlify env var, secret).
+// RESTORE PATH ONLY (D15): not used by login today. Run once offline; the result would be CONSOLE_PASSWORD_HASH (Netlify env var, secret).
 // Format (same as netlify/functions/_lib/console/cookie.ts): scrypt$N$r$p$salt$hash (salt and hash in base64).
 const MAX_SCRYPT_MEM = 256 * 1024 * 1024; // CL-17: never give scrypt more than 256 MiB, whatever the env hash says
 export function hashPassword(password, salt = randomBytes(16), params = SCRYPT) {
@@ -47,6 +53,21 @@ export function verifyPassword(password, stored) {
   return timingSafeEqual(actual, expected);
 }
 
+// Login limit (D15): 10 cookie mints per 15 min per verified user AND per hashed IP. `store` is a Map standing in for the Blobs
+// `rate-limits` store (strong consistency). Returns { ok: true } or { ok: false, status: 429, code: 'rate_limited', retryAfter }.
+export const LOGIN_MAX = 10, LOGIN_WINDOW_MS = 15 * 60_000;
+export function takeLogin(store, userId, ipHash, now = Date.now()) {
+  const keys = [`login:user:${userId}`, `login:ip:${ipHash}`];
+  const live = keys.map((k) => (store.get(k) ?? []).filter((t) => now - t < LOGIN_WINDOW_MS));
+  const full = live.findIndex((l) => l.length >= LOGIN_MAX);
+  if (full >= 0) {
+    keys.forEach((k, i) => store.set(k, live[i]));
+    return { ok: false, status: 429, code: 'rate_limited', retryAfter: Math.max(1, Math.ceil((live[full][0] + LOGIN_WINDOW_MS - now) / 1000)) };
+  }
+  keys.forEach((k, i) => store.set(k, [...live[i], now]));
+  return { ok: true };
+}
+
 const sign = (data, secret) => createHmac('sha256', secret).update(data).digest('base64url');
 const sameString = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
@@ -59,7 +80,7 @@ const setCookie = (payload, secret, now) => {
   return `${COOKIE}=${body}.${sign(body, secret)}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 };
 
-// Called after the password check, on a request that already passed the whole Supabase guard.
+// Called by login (no password since D15), on a request that already passed the whole Supabase guard.
 // `token` is what the verified access token says: { sub, session_id } (and aal, read only when opts.aal2).
 export function issueSession(secret, token, now = Date.now(), opts = {}) {
   if (opts.aal2 && token?.aal !== 'aal2') throw new Error('console login needs an aal2 session');

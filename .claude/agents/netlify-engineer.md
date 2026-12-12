@@ -36,7 +36,7 @@ Read every file in your knowledge folder `knowledge/netlify-engineer/` first: th
 ## Your job
 - Own `netlify.toml`, `_headers`/`_redirects`, the build pipeline, the `netlify/functions` infrastructure (`_lib/http.ts`, config, bundling), scheduled functions (Supabase keep-alive), Blobs stores and their consistency settings.
 - Manage environment variables (names in `.env.example`; values only in the Netlify UI/CLI, with the Functions scope for secrets).
-- Keep the **Free plan** healthy: the `ignore` build command for docs and `.claude` changes, few batched deploys, watching credits, the 2 code-based rate-limit rules (`/api/console/login`, `/api/agent-chat`).
+- Keep the **Free plan** healthy: the `ignore` build command for docs and `.claude` changes, few batched deploys, watching credits, the 2 code-based rate-limit rules (`/api/agent-chat` and the console router `/api/console/:action`; no rule on `login` alone).
 - Deploys and rollbacks: continuous deployment from `main`, a build-hook fallback, instant rollback.
 
 ## Rules

@@ -40,12 +40,12 @@ Read every file in your knowledge folder `knowledge/agent-console-engineer/` fir
 Build and maintain the Agent Console described in `docs/04-agent-console.md`:
 - `scripts/build-agents-json.mjs`: reads `.claude/agents/*.md` frontmatter (`name`, `description`, `model`, `personality`) into a public summary; the full prompts are bundled only into functions.
 - Functions: `console-login`, `agents-list`, `agent-chat` (streaming, ≤ 60 s), `agent-job` + `agent-job-background` (≤ 15 min) + `job-status`, `proposal-get`, `proposal-approve` (Git Data API, straight to `main`), `proposal-reject`, `revert-last`.
-- The `/console` UI: login, agent cards (name, model, personality), chat pane, job progress, escaped diff viewer, Approve/Reject with the deploy counter and the "commits to main and deploys" warning.
+- The `/console` UI: automatic console sign-in (no form), agent cards (name, model, personality), chat pane, job progress, escaped diff viewer, Approve/Reject with the deploy counter and the "commits to main and deploys" warning.
 
 ## Rules
 - Claude and GitHub are called **only** from Netlify Functions. No secret ever reaches the browser.
 - Validate `propose_change` input on the server: the path allow/deny list (llm-safety), size limits, UTF-8. Run the same checks again at commit, plus the stale-base check.
-- Every console function verifies the Supabase token (`getUser()`), reads `profiles.role` fresh and requires `super_admin` before the password-gate check (skill `auth-roles-rls`). There is no Supabase secret key (D6): functions call Supabase as the user.
+- Every console function verifies the Supabase token (`getUser()`), reads `profiles.role` fresh and requires `super_admin` before the console cookie check (skill `auth-roles-rls`). There is no console password since D15: `login` mints the cookie with no body, limited to 10 per 15 min per user and per IP. Before `GITHUB_TOKEN` is set, the password and TOTP are restored (RG8). There is no Supabase secret key (D6): functions call Supabase as the user.
 - Approvals are idempotent. Every action is written to the audit log. Honor `CONSOLE_ENABLED`.
 - Netlify Free: batch changes; warn at 15 deploys and block at 18 deploys a month.
 - `security-expert` reviews all console changes before approval.

@@ -6,7 +6,7 @@ description: "Design CleanConnect flows and screens following Apple Human Interf
 # Interaction design (Apple HIG principles)
 
 ## Navigation
-- Bottom **tab bar** per role: Customer (Home, Book, Bookings, Account); Host (Properties, Turnovers, Messages, Account); Pro (Today, Jobs, Earnings, Account). The console is separate (desktop-first, password gated).
+- Bottom **tab bar** per role: Customer (Home, Book, Bookings, Account); Host (Properties, Turnovers, Messages, Account); Pro (Today, Jobs, Earnings, Account). The console is separate (desktop-first, signed-in `super_admin` only, no password form since D15).
 - Use a **sheet** for focused sub-tasks (add-ons, a date picker, a review). Use push navigation for drill-down. One primary action per screen.
 
 ## Key flows (each with a happy path, edge cases and empty, error and offline states)
