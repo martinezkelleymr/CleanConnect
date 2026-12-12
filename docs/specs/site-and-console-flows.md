@@ -1,7 +1,8 @@
 # Site and console flows: header and footer, content pages, setup guide, offline, install, Agent Console states
 
 > Owner: ux-designer-apple-hig (Wren). Date: 2026-12-10. Status: draft for the project lead (Wave 1, task 6), revised in the Wave 2 fix round after Sable's review (accepted with changes). Changes: 4-item header and phone menu (2.1, 2.3), step numbers (3), setup guide variables and `noindex` (0, 5), install and update keys (6.2), console list and chat layout (8.2, 8.3), diff rendering (8.5, 8.7), warning wording (8.5, 8.6), availability strings (7.3).
-> Inputs: `CLAUDE.md`, `docs/decisions.md` (D1 to D10), `docs/specs/auth-flow.md`, `docs/04-agent-console.md`, `docs/03-architecture.md` section 6 (environment variables), `docs/06-security.md` section 4 (TOTP order), `.env.example`, `knowledge/ux-designer-apple-hig/`.
+> Inputs: `CLAUDE.md`, `docs/decisions.md` (D1 to D14), `docs/specs/auth-flow.md`, `docs/04-agent-console.md`, `docs/03-architecture.md` section 6 (environment variables), `docs/06-security.md` section 4 (console order; TOTP retired by D14), `.env.example`, `knowledge/ux-designer-apple-hig/`.
+> **Revised 2026-12-12 for D14:** `super_admin` no longer uses an authenticator (TOTP). The console order is Log in, console password, agents. TOTP rows, strings and checks below are marked RETIRED (D14, 2026-12-12) or rewritten; to turn TOTP back on, see D14 in `docs/decisions.md`.
 > **Spanish status: every ES string in this file is a draft pending Maria's approval** (`_meta.es_status = "pending-maria"`). Spanish uses "usted", like the existing `es.json`.
 > Visual styling is Sable's. Build is Piper's (pages, header, footer, service worker) and Linus's (console UI and function codes). Strings live in `src/i18n/en.json` and `src/i18n/es.json` with the exact keys in section 11.
 
@@ -27,7 +28,7 @@
 | `/how-it-works/` | How it works | Everyone | Section 3 |
 | `/resources/` | Resources | Everyone | Section 4 |
 | `/guide/` | Setup guide | The project lead | Section 5. `noindex`. Linked from the footer and Resources, not from the header |
-| `/console/` | Agent Console | `super_admin` at `aal2` | Section 8. Header link is cosmetic |
+| `/console/` | Agent Console | `super_admin` signed in (`aal1` is enough since D14), then the console password | Section 8. Header link is cosmetic |
 | `/offline.html` | Offline page | Everyone | Section 6.1. Served by the service worker |
 | `/book/`, `/bookings/`, `/account/`, `/auth/*` | Existing | | Get the same header and footer |
 
@@ -169,11 +170,11 @@ flowchart TD
   A[1 Netlify variables] --> B[2 Redeploy]
   B --> C[3 Supabase URLs]
   C --> D[4 Google provider]
-  D --> E[5 Sign up and enroll TOTP at /auth/mfa/enroll/]
+  D --> E[5 Sign up and confirm your email]
   E --> F[6 SQL grant of super_admin]
   F --> G{UPDATE 1?}
-  G -- no, UPDATE 0 --> E
-  G -- yes --> H[7 Open /console/: log in, 6-digit code, console password]
+  G -- "no, UPDATE 0, check the user id" --> F
+  G -- yes --> H[7 Open /console/: log in, console password]
   H --> I[Agent list]
 ```
 
@@ -216,17 +217,14 @@ Rules (shown as `guide.step3.lowercase`): **lowercase, exactly as shown, no trai
 `guide.step4.body` and `guide.step4.redirect`. Link to the Supabase Google guide (https://supabase.com/docs/guides/auth/social-sign-in/auth-google). Vera owns the exact click path.
 
 ### 5.5 Steps 5 to 7
-- **Step 5**: sign up at `/auth/signup/` and confirm the email; open `/auth/mfa/enroll/`; scan the QR code; enter the 6-digit code; add a **second** authenticator on another device (`guide.step5.backup`). The two links under the text are buttons that name the action and the place, not the destination page's heading: **Open the sign-up page** (`guide.step5.signup.action`, to `/auth/signup/`) and **Open authenticator setup** (`guide.step5.enroll.action`, to `/auth/mfa/enroll/`). They replace Piper's reuse of `auth.signup.title` and `auth.mfa.enroll.title`: those are page headings ("Create your account", "Set up your authenticator"), and a button in a guide should say it opens another page, like `guide.step7.open`. Both open in the same tab. The order matters (`docs/06-security.md` section 4a): the factor must exist **before** the role is granted, while the account is still a normal user.
+- **Step 5**: sign up at `/auth/signup/` and confirm the email. That is all: there is no authenticator to set up (RETIRED (D14, 2026-12-12); it used to be `/auth/mfa/enroll/`, a QR code and a second device). One button under the text: **Open the sign-up page** (`guide.step5.signup.action`, to `/auth/signup/`), which names the action and the place, not the destination page's heading, and opens in the same tab. The account must exist and be confirmed **before** the role is granted, while it is still a normal user. *To add TOTP back, see D14 in `docs/decisions.md`.*
 - **Step 6**: the SQL, in a copyable block. Replace `YOUR-USER-ID` with the id from Authentication, then Users:
 ```sql
 update public.profiles set role = 'super_admin'
-where id = 'YOUR-USER-ID'
-  and exists (select 1 from auth.mfa_factors f
-              where f.user_id = 'YOUR-USER-ID'
-                and f.factor_type = 'totp' and f.status = 'verified');
+where id = 'YOUR-USER-ID';
 ```
-  This is the statement in `docs/06-security.md` section 4a, with the placeholder renamed. The result message tells the reader what UPDATE 1 and UPDATE 0 mean (`guide.step6.result`). **The `auth.mfa_factors` column names are not verified against our project** (06 section 4 says so); Vera runs it on the preview project first.
-- **Step 7**: go to `/console/`, log in, enter the 6-digit code, then the console password. The button opens `/console/`. If the optional keys are not set, the console opens read-only (the lead can add them later without repeating steps 3 to 6).
+  Since D14 the statement no longer checks for a verified authenticator (`auth.mfa_factors`). The result message tells the reader what UPDATE 1 and UPDATE 0 mean (`guide.step6.result`). The lead runs it as the database owner in the SQL editor; Vera confirms it matches `docs/06-security.md` section 4a after D14.
+- **Step 7**: go to `/console/`, log in, then the console password. The button opens `/console/`. If the optional keys are not set, the console opens read-only (the lead can add them later without repeating steps 3 to 6).
 - Closing line `guide.stuck` (support address, same help place as the footer).
 
 ### 5.6 States and accessibility (guide)
@@ -333,11 +331,11 @@ The page shell is generic until the server answers. **Before the access check th
 | 1 | Console switched off | `503 disabled` | Neutral page | Setup guide link | `console.disabled.*` |
 | 2 | Not signed in | `401` | The normal Log in screen with a line | Log in | existing `auth.console.signin`, then `/auth/login/` and back to `/console/` |
 | 3 | Signed in, not `super_admin` | `403 forbidden` | "You don't have access to this page" | Go to Home | existing `auth.console.denied.*` |
-| 4 | `super_admin` at `aal1` | `403 mfa_required` | Verify screen | Enter code, or Set up authenticator if no verified factor | `console.mfa.*`, then `/auth/mfa/` or `/auth/mfa/enroll/` |
+| 4 | ~~`super_admin` at `aal1`~~ | ~~`403 mfa_required`~~ | RETIRED (D14, 2026-12-12): this state no longer exists. `aal1` is enough, so a `super_admin` goes from row 2 or the sign-in straight to row 5 | none | none (the `console.mfa.*` strings are retired) |
 | 5 | Needs the console password (D8) | `401 console_session_required` | Password screen | Open console | `console.password.*` |
 | 6 | All checks pass | `200` | Agent list | Open an agent | `console.agents.*`, `console.agent.*`, counters |
 
-Order for the lead: Log in, authenticator code, console password, agents (`docs/specs/auth-flow.md` section 8 and `docs/04-agent-console.md` section 3.1). A non-admin always gets row 3, never row 4, so the page never reveals that a second factor exists. After the authenticator step the UI retries the request **once** (no loop).
+Order for the lead: Log in, console password, agents (`docs/specs/auth-flow.md` section 8 and `docs/04-agent-console.md` section 3.1). There is no authenticator step since D14. A non-admin always gets row 3, never row 5, so the page never reveals that a console password exists. After the console password step the UI retries the request **once** (no loop).
 
 ```mermaid
 flowchart TD
@@ -346,9 +344,6 @@ flowchart TD
   C -- 503 disabled --> D[Neutral page + setup guide link]
   C -- 401 --> E[Log in, then back here]
   C -- 403 forbidden --> F[No access screen + Go to Home]
-  C -- 403 mfa_required --> G{Verified factor?}
-  G -- no --> H[Set up authenticator] --> B
-  G -- yes --> I[Enter code] --> B
   C -- 401 console_session_required --> J[Console password] --> B
   C -- 200 --> K[Agent list]
   K --> L[Pick agent: chat]
@@ -450,7 +445,7 @@ Two plain text lines in a bar below the page title: `console.counter.approvals` 
 - Target size 44 px for Approve, Reject, Send, Stop, Open console and the `<summary>` of each file; 24 px minimum anywhere else.
 - Voice control: the Spanish chat title (`console.chat.title`) and the button (`console.agent.open`) both use the verb "Conversar con {name}", so a person who says the words they see gets the control. English uses "Chat with {name}" in both.
 - Status messages (4.1.3): loading, writing, ready, counters, success, rejected are in polite live regions; errors that block a decision are `role="alert"`.
-- Authentication (3.3.8): the password field allows paste and password managers (`autocomplete="current-password"`, a show/hide control, no puzzle). The authenticator code allows paste and `autocomplete="one-time-code"` (owned by the auth screens).
+- Authentication (3.3.8): the password field allows paste and password managers (`autocomplete="current-password"`, a show/hide control, no puzzle).
 - Do not ask twice (3.3.7): the page does not ask for the console password again until the console cookie expires (30 min idle, 8 h absolute).
 - Colour: diffs, badges and counters carry text; contrast 4.5:1 on glass and in dark mode; with `prefers-reduced-transparency` surfaces are solid.
 - Reduced motion: no animated streaming cursor; the text just appears.
@@ -477,7 +472,7 @@ Test with VoiceOver on iPhone and TalkBack on Android for: header menu, guide co
 ## 10. Test notes for Tessa (Playwright, iPhone, Pixel, desktop; EN and ES; axe)
 
 1. Header: four links (Find pros, Services, How it works, Resources) and no Guide link; Agents link absent for signed-out, `user` and `pro`; present only after a `super_admin` session; absent from the static HTML source. Under 48rem (EN) and 64rem (ES) only the logo and Menu show, and the language toggle and Log in are inside the panel.
-2. Console state matrix (8.1) with mocked function answers: 503, 401, 403 forbidden, 403 mfa_required (with and without a factor), 401 console_session_required, 200. For each: the `h1`, the focus target, no leak of agent names in non-200 states, and the document title is "CleanConnect" before 200.
+2. Console state matrix (8.1) with mocked function answers: 503, 401, 403 forbidden (no `mfa_required` case since D14; a `super_admin` at `aal1` with no console cookie gets 401 console_session_required, never an authenticator screen), 401 console_session_required, 200. For each: the `h1`, the focus target, no leak of agent names in non-200 states, and the document title is "CleanConnect" before 200.
 3. Chat: a mocked stream shows `aria-busy` true then false; Stop works; each error code shows its message and keeps the typed text.
 4. Proposal: the diff wraps with no sideways scroll at 320 px and is a labelled scroll region with line numbers at 40rem and wider; the first file is open and each summary has a status word; each changed line has a hidden "Added"/"Removed" prefix; the warning is visible before Approve; Approve opens the dialog with Cancel focused; double click sends one request; stale 409, 429, 401 and success paths; the commit link text and URL; counters update.
 5. Guide: every variable name from the table is present (`CONSOLE_COOKIE_SECRET`, not `CONSOLE_SESSION_SECRET`); `noindex` meta present; no value-shaped strings (secret scan); copy button success and failure; the SQL block contains `YOUR-USER-ID` and the `exists` clause.
@@ -582,7 +577,7 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `res.link.netlifyBlobs.label` | Netlify Blobs | Netlify Blobs |
 | `res.link.netlifyBlobs.desc` | Small stored data the console uses for counters and progress. | Datos pequeños que la consola usa para contadores y progreso. |
 | `res.link.supabaseAuth.label` | Supabase Auth | Supabase Auth |
-| `res.link.supabaseAuth.desc` | Sign-in, Google, and the authenticator step. | Inicio de sesión, Google y el paso del autenticador. |
+| `res.link.supabaseAuth.desc` | Sign-in and Google. | Inicio de sesión y Google. |
 | `res.link.supabaseRls.label` | Supabase row level security | Seguridad por filas de Supabase |
 | `res.link.supabaseRls.desc` | How each person sees only their own data. | Cómo cada persona ve solo sus propios datos. |
 | `res.link.claudeApi.label` | Claude API docs | Documentación de la API de Claude |
@@ -604,7 +599,7 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `res.link.guide.label` | Setup guide | Guía de configuración |
 | `res.link.guide.desc` | Step-by-step setup for the Agent Console. | Configuración paso a paso de la consola de agentes. |
 | `guide.meta.title` | Setup guide: CleanConnect | Guía de configuración: CleanConnect |
-| `guide.meta.description` | Step-by-step setup for the project lead: Netlify variables, Supabase sign-in settings, the authenticator and first access to the console. | Configuración paso a paso para el responsable del proyecto: variables de Netlify, ajustes de Supabase, autenticador y primer acceso a la consola. |
+| `guide.meta.description` | Step-by-step setup for the project lead: Netlify variables, Supabase sign-in settings and first access to the console. | Configuración paso a paso para el responsable del proyecto: variables de Netlify, ajustes de Supabase y primer acceso a la consola. |
 | `guide.title` | Setup guide | Guía de configuración |
 | `guide.lead` | For the project lead. Follow these steps once, in order, to turn on the Agent Console. | Para el responsable del proyecto. Siga estos pasos una vez, en orden, para activar la consola de agentes. |
 | `guide.secretsNote` | Names are safe to share. Values are not. Never paste a key, token or password into this site, a chat or an email. | Los nombres se pueden compartir. Los valores no. Nunca pegue una clave, un token o una contraseña en este sitio, en un chat ni en un correo. |
@@ -641,17 +636,17 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `guide.step4.title` | Turn on Google sign-in | Active el inicio de sesión con Google |
 | `guide.step4.body` | In Supabase, open Authentication, then Sign In / Providers, then Google. Paste the Client ID and Client secret from Google Cloud and switch Google on. | En Supabase, abra Authentication, luego Sign In / Providers y después Google. Pegue el Client ID y el Client secret de Google Cloud y active Google. |
 | `guide.step4.redirect` | In Google Cloud, add the callback address that Supabase shows on that page as an authorized redirect URI. | En Google Cloud, agregue como URI de redirección autorizada la dirección de retorno (callback) que Supabase muestra en esa página. |
-| `guide.step5.title` | Create your account and set up the authenticator | Cree su cuenta y configure el autenticador |
-| `guide.step5.body` | Sign up with your email and confirm it. Then open /auth/mfa/enroll/, scan the QR code with an authenticator app and type the 6-digit code. | Cree su cuenta con su correo y confírmelo. Luego abra /auth/mfa/enroll/, escanee el código QR con una app de autenticación y escriba el código de 6 dígitos. |
-| `guide.step5.backup` | Then add a second authenticator on another device. If you lose the only one, you are locked out of the console. | Después agregue un segundo autenticador en otro dispositivo. Si pierde el único que tiene, no podrá entrar a la consola. |
+| `guide.step5.title` | Create your account | Cree su cuenta |
+| `guide.step5.body` | Sign up with your email and confirm it. You will give yourself the super_admin role in the next step. | Cree su cuenta con su correo y confírmelo. En el siguiente paso se otorgará el rol super_admin. |
+| ~~`guide.step5.backup`~~ | RETIRED (D14, 2026-12-12): not shown. History: Then add a second authenticator on another device. If you lose the only one, you are locked out of the console. | (no ES needed) |
 | `guide.step5.signup.action` | Open the sign-up page | Abrir la página de registro |
-| `guide.step5.enroll.action` | Open authenticator setup | Abrir la configuración del autenticador |
-| `guide.step5.order` | Do this before step 6. The role is only granted to an account that already has an authenticator. | Hágalo antes del paso 6. El rol solo se otorga a una cuenta que ya tiene un autenticador. |
+| ~~`guide.step5.enroll.action`~~ | RETIRED (D14, 2026-12-12): not shown. History: Open authenticator setup | (no ES needed) |
+| ~~`guide.step5.order`~~ | RETIRED (D14, 2026-12-12): not shown. History: Do this before step 6. The role is only granted to an account that already has an authenticator. | (no ES needed) |
 | `guide.step6.title` | Give yourself the super_admin role | Otórguese el rol super_admin |
 | `guide.step6.body` | Only you can do this, in Supabase, never in the app. Open SQL Editor, paste the statement, replace YOUR-USER-ID with your user id (Authentication, then Users), and run it. | Solo usted puede hacerlo, en Supabase, nunca en la app. Abra SQL Editor, pegue la instrucción, reemplace YOUR-USER-ID con su id de usuario (Authentication y luego Users) y ejecútela. |
-| `guide.step6.result` | UPDATE 1 means it worked. UPDATE 0 means no authenticator was found: go back to step 5 and do not grant the role. | UPDATE 1 significa que funcionó. UPDATE 0 significa que no se encontró un autenticador: vuelva al paso 5 y no otorgue el rol. |
+| `guide.step6.result` | UPDATE 1 means it worked. UPDATE 0 means the user id was not found: check the id in Authentication, then Users. | UPDATE 1 significa que funcionó. UPDATE 0 significa que no se encontró el id de usuario: revise el id en Authentication y luego Users. |
 | `guide.step7.title` | Open the console | Abra la consola |
-| `guide.step7.body` | Go to /console/. Log in, enter your 6-digit authenticator code, then your console password. You will see the list of agents. | Vaya a /console/. Inicie sesión, escriba el código de 6 dígitos de su autenticador y luego su contraseña de la consola. Verá la lista de agentes. |
+| `guide.step7.body` | Go to /console/. Log in, then enter your console password. You will see the list of agents. | Vaya a /console/. Inicie sesión y luego escriba su contraseña de la consola. Verá la lista de agentes. |
 | `guide.step7.open` | Open the console | Abrir la consola |
 | `guide.stuck` | Stuck on a step? Check Netlify's deploy log or Supabase's Auth logs, then write to support@cleanconnect.com. | ¿Se atascó en un paso? Revise el registro de despliegue de Netlify o los registros de Auth de Supabase, y escriba a support@cleanconnect.com. |
 | `offline.meta.title` | You're offline: CleanConnect | Sin conexión: CleanConnect |
@@ -708,11 +703,11 @@ Copy round (2026-12-10): +11 keys (9 `res.*` for the Build and test group, 2 `gu
 | `console.disabled.body` | Try again later. | Intente de nuevo más tarde. |
 | `console.disabled.hint` | If you run this site, the setup guide explains how to turn it on. | Si usted administra este sitio, la guía de configuración explica cómo activarla. |
 | `console.disabled.action` | Setup guide | Guía de configuración |
-| `console.mfa.title` | Verify it's you | Verifique su identidad |
-| `console.mfa.body` | The console needs the 6-digit code from your authenticator app. | La consola necesita el código de 6 dígitos de su app de autenticación. |
-| `console.mfa.action` | Enter code | Escribir código |
-| `console.mfa.enroll.body` | You haven't set up an authenticator yet. It takes about a minute. | Todavía no configuró un autenticador. Toma cerca de un minuto. |
-| `console.mfa.enroll.action` | Set up authenticator | Configurar autenticador |
+| ~~`console.mfa.title`~~ | RETIRED (D14, 2026-12-12): not shown. History: Verify it's you | (no ES needed) |
+| ~~`console.mfa.body`~~ | RETIRED (D14, 2026-12-12): not shown. History: The console needs the 6-digit code from your authenticator app. | (no ES needed) |
+| ~~`console.mfa.action`~~ | RETIRED (D14, 2026-12-12): not shown. History: Enter code | (no ES needed) |
+| ~~`console.mfa.enroll.body`~~ | RETIRED (D14, 2026-12-12): not shown. History: You haven't set up an authenticator yet. It takes about a minute. | (no ES needed) |
+| ~~`console.mfa.enroll.action`~~ | RETIRED (D14, 2026-12-12): not shown. History: Set up authenticator | (no ES needed) |
 | `console.password.title` | Console password | Contraseña de la consola |
 | `console.password.label` | Console password | Contraseña de la consola |
 | `console.password.hint` | This is not your account password. It is the long one from your password manager. | No es la contraseña de su cuenta. Es la contraseña larga de su administrador de contraseñas. |
