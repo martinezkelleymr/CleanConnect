@@ -42,7 +42,7 @@ const CANONICAL_DENY: Record<string, string[]> = {
   'npm-shrinkwrap.json': ['npm-shrinkwrap.json'],
   'yarn.lock': ['yarn.lock', 'src/yarn.lock'],
   'pnpm-lock.yaml': ['pnpm-lock.yaml'],
-  'scripts/**': ['scripts/build-agents-json.mjs', 'scripts/hash-console-password.mjs', 'scripts/deploy.sh'],
+  'scripts/**': ['scripts/build-agents-json.mjs', 'scripts/build-headers.mjs', 'scripts/deploy.sh'],
   'supabase/**': ['supabase/migrations/20261208_reviews.sql', 'supabase/tests/rls.test.sql', 'supabase/config.toml'],
   // O6 (lead, 2026-12-10)
   'docs/06-security.md': ['docs/06-security.md', 'Docs/06-Security.md'],

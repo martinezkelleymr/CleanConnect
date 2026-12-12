@@ -86,7 +86,6 @@ netlify env:set NAME "value" --scope functions --secret
 | `GITHUB_TOKEN` | functions | production | yes | Optional. Without it Approve is unavailable. Fine-grained PAT, this repo only, Contents read and write, no Workflows, 90 days or less |
 | `GITHUB_REPO` | functions | production | no | Optional. Needed with `GITHUB_TOKEN` (`owner/name`) |
 | `GITHUB_API_URL` | functions | production | no | Optional. Leave unset in production |
-| `CONSOLE_PASSWORD_HASH` | functions | production | yes | Optional. Unset means console login is refused. Make it with `node scripts/hash-console-password.mjs` |
 | `CONSOLE_COOKIE_SECRET` | functions | production | yes | Optional. Unset means the console is disabled |
 | `JOB_SIGNING_SECRET` | functions | production | yes | Optional. Unset means console jobs are disabled |
 | `CONSOLE_DAILY_BUDGET_CENTS` | functions | production | no | Optional. Integer US cents, default `150` |
@@ -116,7 +115,7 @@ Never add the Supabase secret key variable or any `service_role` key (decision D
      select cron.schedule('cleanconnect-prune-counters', '17 4 * * *', 'select private.prune_counters()');
      ```
 4. **JWT signing keys.** Follow [docs/runbooks/jwt-signing-keys.md](docs/runbooks/jwt-signing-keys.md) on both projects: confirm the ES256 key is current, disable the legacy API keys, then revoke the legacy JWT secret after the wait it describes.
-5. **Make the super_admin.** Sign up and sign in once so the account exists, then grant the role in the SQL editor, following [docs/06-security.md §3](docs/06-security.md). Roles are set only by SQL; no app path grants them. The console then asks for your console password on top of the Supabase sign-in (there is no authenticator step).
+5. **Make the super_admin.** Sign up and sign in once so the account exists, then grant the role in the SQL editor, following [docs/06-security.md §3](docs/06-security.md). Roles are set only by SQL; no app path grants them. The console then opens on the Supabase sign-in alone: there is no authenticator step and no console password. If an old `CONSOLE_PASSWORD_HASH` is still set in Netlify, it is ignored; delete it (`netlify env:unset CONSOLE_PASSWORD_HASH`).
 
 ## Payments stay off
 

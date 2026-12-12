@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test, expect, type Page, type Route } from '@playwright/test';
 import { start as startGithub, type GithubMock } from '../mocks/github-api';
 import { start as startAnthropic, proposeChange, text, type AnthropicMock } from '../mocks/anthropic-sse';
-import { createHarness, CONSOLE_PASSWORD, type Harness, type Who } from '../support/console-harness';
+import { createHarness, type Harness, type Who } from '../support/console-harness';
 import { axeSeriousOrCritical } from './helpers';
 
 const AGENT = 'pwa-mobile-expert';
@@ -22,39 +22,37 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await gh?.close(); await ai?.close(); });
 
 /** Routes the console API into the handlers. The cookie jar lives here (the __Host- cookie needs https). */
-async function wire(page: Page, opts: { who?: Who; configured?: boolean } = {}): Promise<Harness> {
+async function wire(page: Page, opts: { who?: Who; configured?: boolean } = {}): Promise<Harness & { jar: { cookie: string } }> {
   const site = new URL(test.info().project.use.baseURL ?? 'http://localhost:4173').origin;
   const h = await createHarness({
     site, requireBearer: false,
     ...(opts.configured === false ? {} : { githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url }),
   });
   h.who = opts.who ?? 'admin';
-  let cookie = '';
+  const jar = { cookie: '' };
   const handle = async (route: Route) => {
     const r = route.request();
     const headers = new Headers(await r.allHeaders());
     headers.delete('cookie');
-    if (cookie) headers.set('cookie', cookie);
+    if (jar.cookie) headers.set('cookie', jar.cookie);
     const buf = ['GET', 'HEAD'].includes(r.method()) ? null : r.postDataBuffer();
     const body = buf ? new Uint8Array(buf) : undefined;
     const req = new Request(r.url(), { method: r.method(), headers, body });
     const res = new URL(r.url()).pathname.startsWith('/api/agent-chat') ? await h.chat(req) : await h.console(req);
     const set = res.headers.get('set-cookie');
-    if (set) { const pair = set.split(';')[0]!; cookie = pair.endsWith('=') ? '' : pair; }
+    if (set) { const pair = set.split(';')[0]!; jar.cookie = pair.endsWith('=') ? '' : pair; }
     const out: Record<string, string> = {};
     res.headers.forEach((v, k) => { if (k !== 'set-cookie') out[k] = v; });
     await route.fulfill({ status: res.status, headers: out, body: Buffer.from(await res.arrayBuffer()) });
   };
   await page.route('**/api/console/**', handle);
   await page.route('**/api/agent-chat', handle);
-  return h;
+  return Object.assign(h, { jar });
 }
 
+/** No password screen: the signed-in super_admin lands on the agents (the console calls login by itself). */
 async function openConsole(page: Page) {
   await page.goto('/console/');
-  await expect(page.getByRole('heading', { level: 1, name: 'Console password' })).toBeVisible();
-  await page.getByLabel('Console password').fill(CONSOLE_PASSWORD);
-  await page.getByRole('button', { name: 'Open console' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Agent Console' })).toBeVisible();
   await expect(page).toHaveTitle('Agents: CleanConnect');
 }
@@ -93,6 +91,32 @@ test.describe('Agent Console', () => {
     expect(gh.commitsCreated()).toBe(1);
   });
 
+  test('no password screen: one automatic login, no password field, the cookie set and the agents listed', async ({ page }) => {
+    const h = await wire(page);
+    const logins: string[] = [];
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/api/console/login') logins.push(r.postData() ?? ''); });
+    await openConsole(page);
+    await expect(page.getByText(AGENT).first()).toBeVisible();
+    expect(logins).toEqual(['{}']);
+    expect(h.jar.cookie).toMatch(/^__Host-cc_console=/);
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    await expect(page.getByText(/console password/i)).toHaveCount(0);
+    expect((await axeSeriousOrCritical(page)).map((v) => v.id)).toEqual([]);
+  });
+
+  test('a console session that ends mid-visit is opened again automatically, with a notice and nothing retried', async ({ page }) => {
+    const h = await wire(page);
+    await openConsole(page);
+    await pickAgent(page);
+    h.jar.cookie = ''; // the console cookie ended (idle limit, logout in another tab)
+    await page.getByLabel(`Message for ${AGENT}`).fill('Hello');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await expect(page.getByText('Your console session ended, so the console opened a new one.')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Agent Console' })).toBeVisible();
+    expect(h.jar.cookie).toMatch(/^__Host-cc_console=/);
+    expect(ai.calls.length).toBe(0); // the failed Send was not retried
+  });
+
   test('read-only mode: the banner shows, agents still list, Send is off with its reason', async ({ page }) => {
     await wire(page, { configured: false });
     await openConsole(page);
@@ -117,7 +141,7 @@ test.describe('Agent Console', () => {
     const [popup] = await Promise.all([context.waitForEvent('page'), page.evaluate(() => { window.open('/console/'); })]);
     await popup.waitForLoadState();
     await expect(popup.getByRole('heading', { level: 1, name: 'Open the console in its own tab' })).toBeVisible();
-    await expect(popup.getByLabel('Console password')).toHaveCount(0);
+    await expect(popup.getByRole('heading', { level: 1, name: 'Agent Console' })).toHaveCount(0);
   });
 
   test('W2-2(c): a GET without X-Console-CSRF is 403 even with the console cookie', async ({ page }) => {

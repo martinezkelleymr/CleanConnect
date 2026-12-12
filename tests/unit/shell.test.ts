@@ -48,9 +48,11 @@ describe('guide env names', () => {
   it('match .env.example exactly', () => {
     const example = read('.env.example');
     const names = [...read('guide/index.html').matchAll(/<code lang="en">([A-Z_]+)<\/code>/g)].map((m) => m[1]!);
-    expect(names).toEqual(['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'CONSOLE_ENABLED', 'CONSOLE_COOKIE_SECRET', 'CONSOLE_PASSWORD_HASH',
+    expect(names).toEqual(['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'CONSOLE_ENABLED', 'CONSOLE_COOKIE_SECRET',
       'ANTHROPIC_API_KEY', 'GITHUB_TOKEN', 'GITHUB_REPO', 'JOB_SIGNING_SECRET', 'CONSOLE_DAILY_BUDGET_CENTS']);
     for (const n of names) expect(example).toMatch(new RegExp(`^${n}=`, 'm'));
+    // The console password is gone: no guide row and no .env.example entry.
+    expect(example).not.toMatch(/^CONSOLE_PASSWORD_HASH=/m);
     expect(existsSync(path.join(root, 'guide/index.html'))).toBe(true);
   });
 });

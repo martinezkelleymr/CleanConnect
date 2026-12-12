@@ -1,12 +1,13 @@
 // @vitest-environment node
-// The console gate after the authenticator (TOTP, aal2) requirement was removed on purpose by the project lead.
-// The REAL guard (netlify/functions/_lib/guard.ts) runs over a mocked supabase-js, wired into the console and chat
-// handlers: no real Supabase, Claude or GitHub call. Gate: Supabase sign-in at aal1, role super_admin read fresh,
-// the console password, and the __Host-cc_console cookie bound to sub and session_id.
+// The console gate after the authenticator (TOTP, aal2) step (D14) and the console password were removed on purpose
+// by the project lead. The REAL guard (netlify/functions/_lib/guard.ts) runs over a mocked supabase-js, wired into
+// the console and chat handlers: no real Supabase, Claude or GitHub call. Gate: Supabase sign-in at aal1, role
+// super_admin read fresh, and the __Host-cc_console cookie bound to sub and session_id (minted by login, which takes
+// no password), plus Origin / Sec-Fetch-Site on login and X-Console-CSRF on every other route.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { guard } from '../../netlify/functions/_lib/guard';
 import { COOKIE_NAME } from '../../netlify/functions/_lib/console/cookie';
-import { ConsoleClient, createHarness, CONSOLE_PASSWORD, SITE, type Harness } from '../support/console-harness';
+import { ConsoleClient, createHarness, SITE, type Harness } from '../support/console-harness';
 
 const ids = {
   admin: '11111111-1111-4111-8111-111111111111',
@@ -18,7 +19,7 @@ const URL_ = 'https://proj.supabase.test';
 const GUARD_ENV = { SUPABASE_URL: URL_, SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test' };
 const PASSWORD_AMR = [{ method: 'password', timestamp: 1796774000 }];
 
-const world = vi.hoisted(() => ({ roles: {} as Record<string, string | undefined>, factors: {} as Record<string, unknown> }));
+const world = vi.hoisted(() => ({ roles: {} as Record<string, string | undefined>, factors: {} as Record<string, unknown>, revoked: false }));
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const payloadOf = (t: string) => JSON.parse(Buffer.from(t.split('.')[1] as string, 'base64url').toString('utf8'));
@@ -32,6 +33,8 @@ vi.mock('@supabase/supabase-js', async (importActual) => ({
         getClaims: async (t: string) => ({ data: { claims: payloadOf(t), header: {}, signature: new Uint8Array() }, error: null }),
         getUser: async (t: string) => {
           const c = payloadOf(t);
+          // A signed-out or deleted session: the Auth server refuses the token (403 session_not_found).
+          if (world.revoked) return { data: { user: null }, error: Object.assign(new Error('Session not found'), { name: 'AuthApiError', status: 403, code: 'session_not_found' }) };
           return { data: { user: { id: c.sub, aud: 'authenticated', role: 'authenticated', is_anonymous: false, email: c.email, factors: world.factors[c.sub] } }, error: null };
         },
       },
@@ -58,6 +61,7 @@ let h: Harness;
 beforeEach(async () => {
   world.roles = { [ids.admin]: 'super_admin', [ids.customer]: 'user' };
   world.factors = {}; // no authenticator: the lead's factor is deleted in SQL
+  world.revoked = false;
   h = await createHarness({ guard: (req) => guard(req, { role: 'super_admin', env: GUARD_ENV }) });
 });
 const client = (who: keyof typeof ids, extra: Record<string, unknown> = {}) => {
@@ -67,7 +71,7 @@ const client = (who: keyof typeof ids, extra: Record<string, unknown> = {}) => {
 };
 
 describe('console gate without an authenticator (aal1)', () => {
-  it('a super_admin at aal1 with the console password and the console cookie is allowed', async () => {
+  it('a signed-in super_admin at aal1 gets the console cookie and the agents with no password', async () => {
     const c = client('admin'); // aal1, password sign-in, no factors, no aal2
     const login = await c.login();
     expect(login.status).toBe(200);
@@ -105,11 +109,36 @@ describe('console gate without an authenticator (aal1)', () => {
     }
   });
 
-  it('the console password is still required: wrong password is 403 invalid_password; no cookie is 401 console_session_required', async () => {
+  it('no console password: login ignores a password field and CONSOLE_PASSWORD_HASH; the cookie is still required', async () => {
     const c = client('admin');
-    expect(await outcome(await c.login('not-the-console-password'))).toEqual([403, 'invalid_password']);
     expect(await outcome(await c.send('GET', '/api/console/agents'))).toEqual([401, 'console_session_required']);
-    expect((await c.login(CONSOLE_PASSWORD)).status).toBe(200);
+    expect((await c.login({ password: 'not-the-console-password' })).status).toBe(200);
+    expect((await c.send('GET', '/api/console/agents')).status).toBe(200);
+    const withHash = await createHarness({
+      guard: (req) => guard(req, { role: 'super_admin', env: GUARD_ENV }),
+      env: { CONSOLE_PASSWORD_HASH: `scrypt$131072$8$1$${Buffer.alloc(16, 1).toString('base64')}$${Buffer.alloc(32, 2).toString('base64')}` },
+    });
+    const d = new ConsoleClient(withHash);
+    d.token = mint('admin');
+    expect((await d.login()).status).toBe(200);
+    expect((await d.send('GET', '/api/console/agents')).status).toBe(200);
+  });
+
+  it('a cross-site login is refused before any cookie is minted, even for a valid super_admin token', async () => {
+    const c = client('admin');
+    const cases: Array<Record<string, string>> = [{ origin: 'https://evil.example' }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }];
+    for (const extra of cases) {
+      const r = await h.console(c.request('POST', '/api/console/login', {}, extra));
+      expect(await outcome(r)).toEqual([403, 'csrf_failed']);
+      expect(r.headers.get('set-cookie')).toBeNull();
+    }
+  });
+
+  it('a revoked Supabase session is refused at login: no cookie for a token the Auth server rejects', async () => {
+    world.revoked = true;
+    const r = await client('admin').login();
+    expect(await outcome(r)).toEqual([401, 'invalid_token']);
+    expect(r.headers.get('set-cookie')).toBeNull();
   });
 
   it('the CSRF token is still required on every console route, GET included', async () => {
@@ -147,7 +176,7 @@ describe('console gate without an authenticator (aal1)', () => {
     expect(await outcome(await c.send('GET', '/api/console/agents'))).toEqual([403, 'forbidden']);
   });
 
-  it('the cookie is still bound to the Supabase session: signing in again (a new session_id) needs the console password again', async () => {
+  it('the cookie is still bound to the Supabase session: signing in again (a new session_id) needs a new console login', async () => {
     const first = client('admin');
     await first.login();
     const second = client('admin', { session_id: SESSION_B });
