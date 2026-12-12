@@ -20,6 +20,11 @@ beforeEach(() => { gh.reset(); ai.reset(); });
 
 const full = () => createHarness({ githubUrl: gh.url, githubRepo: `${gh.owner}/${gh.repo}`, anthropicUrl: ai.url });
 const json = async (r: Response) => (await r.json()) as Record<string, unknown>;
+const auditEvents = async (h: Harness): Promise<string[]> => {
+  const audit = h.deps.store('audit');
+  const { blobs } = await audit.list();
+  return Promise.all(blobs.map(async (b) => ((await audit.get(b.key, { type: 'json' })) as { event: string }).event));
+};
 
 async function seedProposal(h: Harness, files = [{ path: 'src/pages/home.ts', action: 'update' as const, content: 'export const home = 2;\n' }]) {
   const cfg = readGitHubConfig(h.deps.env);
@@ -70,19 +75,73 @@ describe('gate order (kill switch, guard, cookie, CSRF)', () => {
     c.csrf = token;
     expect((await c.send('GET', '/api/console/agents')).status).toBe(200);
   });
-  it('a wrong console password is 403 invalid_password, and the sixth failure is 429 rate_limited', async () => {
+  it('login takes no password: a signed-in super_admin gets the cookie, the CSRF token and the agents', async () => {
     const h = await createHarness();
+    expect(h.deps.env.CONSOLE_PASSWORD_HASH).toBeUndefined(); // unset: the console still works
     const c = new ConsoleClient(h);
-    const codes: Array<[number, unknown]> = [];
-    for (let i = 0; i < 6; i++) { const r = await c.login('wrong-password'); codes.push([r.status, (await json(r)).error]); }
-    expect(codes[0]).toEqual([403, 'invalid_password']);
-    expect(codes[5]).toEqual([429, 'rate_limited']);
+    const login = await c.login();
+    expect(login.status).toBe(200);
+    expect(login.headers.get('set-cookie')).toMatch(/^__Host-cc_console=.+; Path=\/; Secure; HttpOnly; SameSite=Strict/);
+    expect(c.csrf).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    const agents = await c.send('GET', '/api/console/agents');
+    expect(agents.status).toBe(200);
+    expect(((await json(agents)).agents as unknown[]).length).toBe(2);
+    expect(await auditEvents(h)).toContain('login_ok');
   });
-  it('login refuses a foreign Origin', async () => {
+  it('CONSOLE_PASSWORD_HASH is ignored when set, and a password in the body is neither needed nor checked', async () => {
+    const h = await createHarness({ env: { CONSOLE_PASSWORD_HASH: `scrypt$131072$8$1$${Buffer.alloc(16, 1).toString('base64')}$${Buffer.alloc(32, 2).toString('base64')}` } });
+    for (const body of [{}, { password: 'anything at all' }, { password: 42 }, undefined]) {
+      const c = new ConsoleClient(h);
+      const r = await c.login(body);
+      expect(r.status, JSON.stringify(body)).toBe(200);
+      expect((await c.send('GET', '/api/console/agents')).status).toBe(200);
+    }
+  });
+  it('a non-super_admin is still 403 forbidden at login and gets no cookie or token; no token is 401', async () => {
     const h = await createHarness();
     const c = new ConsoleClient(h);
-    const r = await h.console(c.request('POST', '/api/console/login', { password: 'x' }, { origin: 'https://evil.example' }));
+    for (const [who, status, code] of [['customer', 403, 'forbidden'], ['anon', 401, 'no_token']] as const) {
+      h.who = who;
+      const r = await c.login();
+      expect([r.status, (await json(r)).error]).toEqual([status, code]);
+      expect(r.headers.get('set-cookie')).toBeNull();
+      expect(c.csrf).toBeNull();
+    }
+    expect(await auditEvents(h)).not.toContain('login_ok');
+  });
+  it('a cross-site login is refused: foreign, opaque or missing Origin, or Sec-Fetch-Site other than same-origin', async () => {
+    const h = await createHarness();
+    const c = new ConsoleClient(h);
+    const cases: Array<Record<string, string>> = [
+      { origin: 'https://evil.example' },
+      { origin: 'null' },
+      { origin: SITE, 'sec-fetch-site': 'cross-site' },
+      { origin: SITE, 'sec-fetch-site': 'same-site' },
+    ];
+    for (const extra of cases) {
+      const r = await h.console(c.request('POST', '/api/console/login', {}, extra));
+      expect([r.status, (await json(r)).error], JSON.stringify(extra)).toEqual([403, 'csrf_failed']);
+      expect(r.headers.get('set-cookie')).toBeNull();
+    }
+    const noOrigin = c.request('POST', '/api/console/login', {});
+    noOrigin.headers.delete('origin');
+    const r = await h.console(noOrigin);
     expect([r.status, (await json(r)).error]).toEqual([403, 'csrf_failed']);
+    expect((await h.console(c.request('GET', '/api/console/login'))).status).toBe(405);
+    expect(await auditEvents(h)).not.toContain('login_ok');
+  });
+  it('login is rate limited: the 11th login in 15 minutes is 429 rate_limited with Retry-After, and it is audited', async () => {
+    let now = Date.UTC(2026, 11, 12, 15, 0, 0);
+    const h = await createHarness({ now: () => now });
+    const c = new ConsoleClient(h);
+    for (let i = 0; i < 10; i++) expect((await c.login()).status).toBe(200);
+    const r = await c.login();
+    expect([r.status, (await json(r)).error]).toEqual([429, 'rate_limited']);
+    expect(Number(r.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(r.headers.get('set-cookie')).toBeNull();
+    expect(await auditEvents(h)).toContain('login_rate_limited');
+    now += 15 * 60_000 + 1000;
+    expect((await c.login()).status).toBe(200);
   });
 });
 

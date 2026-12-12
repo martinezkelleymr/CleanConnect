@@ -10,7 +10,7 @@
 //     This module cannot verify anything; the caller passes only verified values.
 //   - Window keys are fixed windows aligned to the clock, or the America/New_York calendar day (docs/04 §3.4).
 //   - A failure counter can lock: after `limit` failures inside the window it refuses for `lockSeconds`
-//     (the console's 5 per 15 min then 15 min lockout, docs/06 §9.3).
+//     (recordFailure; no rule uses it since the console password was removed, kept for the next failure limit).
 //
 // Netlify's two code-based rules (/api/agent-chat, /api/console/:action) live in each function's config,
 // not here. Their names are documented in the hand-off report.
@@ -63,10 +63,13 @@ export interface Decision {
 
 /** The named limits from docs/06 §9.3 and docs/03 §4. Change a number here, not at a call site. */
 export const RULES = {
-  /** Console password failures: 5 per 15 min per user, then a 15 min lockout (docs/06 §9.3). */
-  consoleLoginFailureUser: { bucket: 'login-fail-user', limit: 5, window: { kind: 'seconds', seconds: 900 }, lockSeconds: 900 },
-  /** Console password failures: the same rule per IP. */
-  consoleLoginFailureIp: { bucket: 'login-fail-ip', limit: 5, window: { kind: 'seconds', seconds: 900 }, lockSeconds: 900 },
+  /**
+   * Console logins (cookie mints): 10 per 15 min per verified user. There is no console password any more, so this
+   * counts every login, not failures; the console front end logs in once per page view and after a session ends.
+   */
+  consoleLoginUser: { bucket: 'login-user', limit: 10, window: { kind: 'seconds', seconds: 900 } },
+  /** Console logins: the same rule per hashed IP. */
+  consoleLoginIp: { bucket: 'login-ip', limit: 10, window: { kind: 'seconds', seconds: 900 } },
   /** Chat messages: 30 per hour per user. */
   chatMessage: { bucket: 'chat', limit: 30, window: { kind: 'seconds', seconds: 3600 } },
   /** Background agent jobs: 10 per America/New_York day. */
@@ -251,12 +254,12 @@ export function take(store: CounterStore, rule: LimitRule, subject: string, now:
   return update(store, rule, subject, now, 'take');
 }
 
-/** Counts one failure, even past the limit, and locks the subject once `limit` is reached. Use after a wrong password. */
+/** Counts one failure, even past the limit, and locks the subject once `limit` is reached (rules with lockSeconds). */
 export function recordFailure(store: CounterStore, rule: LimitRule, subject: string, now: number = Date.now()): Promise<Decision> {
   return update(store, rule, subject, now, 'failure');
 }
 
-/** Reads the state without counting. Use before checking a password, so a locked subject never reaches the hash check. */
+/** Reads the state without counting (for example the approvals left today). */
 export async function peek(store: CounterStore, rule: LimitRule, subject: string, now: number = Date.now()): Promise<Decision> {
   const key = keyFor(rule, subject, now);
   try {

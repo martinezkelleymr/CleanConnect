@@ -1,9 +1,10 @@
 // The console's only network code. Every call goes to this origin (/api/console/*, /api/agent-chat); Claude and
 // GitHub are reached only by the Netlify Functions. The browser holds two credentials:
 //   - the Supabase access token (Authorization: Bearer), read from supabase-js for each call;
-//   - the console CSRF token (X-Console-CSRF), returned ONLY by the password login and kept in this module's memory.
-//     It is never written to storage, so another same-origin page cannot read it (W2-2). It is sent on every console
-//     route, GET included (W2-2(c)). After a reload the console asks for the console password again.
+//   - the console CSRF token (X-Console-CSRF), returned ONLY by the login action and kept in this module's memory.
+//     It is never written to storage (W2-2). It is sent on every console route, GET included (W2-2(c)). There is no
+//     console password: the console calls login itself once the super_admin is signed in, after a reload, and after
+//     the console session ends.
 // The console cookie (__Host-cc_console, HttpOnly) is sent by the browser with credentials: 'same-origin'.
 import { getSupabase } from '../auth/client';
 import type { ChatTurn } from './types';
@@ -106,10 +107,10 @@ export async function consoleCall<T>(method: 'GET' | 'POST', action: string, id?
   try { return (await res.json()) as T; } catch { throw new ApiError(res.status, 'internal'); }
 }
 
-/** The password step. The CSRF token is kept in memory only. */
-export async function login(password: string): Promise<{ idle_expires_at: string; absolute_expires_at: string }> {
+/** Opens a console session (cookie + CSRF token) for the signed-in super_admin. The token is kept in memory only. */
+export async function login(): Promise<{ idle_expires_at: string; absolute_expires_at: string }> {
   csrf = null;
-  const out = await consoleCall<{ csrf?: unknown; idle_expires_at: string; absolute_expires_at: string }>('POST', 'login', undefined, { password });
+  const out = await consoleCall<{ csrf?: unknown; idle_expires_at: string; absolute_expires_at: string }>('POST', 'login');
   if (typeof out?.csrf !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(out.csrf)) throw new ApiError(500, 'internal');
   csrf = out.csrf;
   return { idle_expires_at: out.idle_expires_at, absolute_expires_at: out.absolute_expires_at };

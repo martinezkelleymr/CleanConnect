@@ -7,7 +7,6 @@ import type { RoleResult } from '../../netlify/functions/_lib/guard';
 import type { CounterRecord, CounterStore } from '../../netlify/functions/_lib/ratelimit';
 import { createMemoryStore, type BlobStore } from '../../netlify/functions/_lib/console/common';
 import { createAgentRegistry, type AgentRegistry } from '../../netlify/functions/_lib/console/agents';
-import { hashPassword } from '../../netlify/functions/_lib/console/cookie';
 import type { ConsoleDeps, Env, StoreName } from '../../netlify/functions/_lib/console/runtime';
 import { makeConsoleHandler } from '../../netlify/functions/console';
 import { makeChatHandler } from '../../netlify/functions/agent-chat';
@@ -16,10 +15,8 @@ import { makeBackgroundHandler } from '../../netlify/functions/agent-job-backgro
 export const SITE = 'http://localhost:4174';
 export const ADMIN_ID = '00000000-0000-4000-8000-0000000000f1';
 export const SESSION_ID = '00000000-0000-4000-8000-00000000aa01';
-export const CONSOLE_PASSWORD = 'console-password-for-tests-only';
 export const COOKIE_SECRET = 'c'.repeat(48);
 export const JOB_SECRET = 'j'.repeat(48);
-const FAST = { N: 2 ** 14, r: 8, p: 1 }; // test speed only
 
 export type Who = 'admin' | 'customer' | 'anon';
 
@@ -98,7 +95,6 @@ export async function createHarness(o: HarnessOptions = {}): Promise<Harness> {
     URL: o.site ?? SITE,
     CONSOLE_ENABLED: 'true',
     CONSOLE_COOKIE_SECRET: COOKIE_SECRET,
-    CONSOLE_PASSWORD_HASH: await hashPassword(CONSOLE_PASSWORD, undefined, FAST),
     JOB_SIGNING_SECRET: JOB_SECRET,
     CC_TEST_MODE: '1',
     CONTEXT: 'dev',
@@ -155,8 +151,9 @@ export class ConsoleClient {
     return res;
   }
 
-  async login(password = CONSOLE_PASSWORD): Promise<Response> {
-    const res = await this.send('POST', '/api/console/login', { password });
+  /** The console login: no password (the front end sends an empty JSON object). */
+  async login(body: unknown = {}): Promise<Response> {
+    const res = await this.send('POST', '/api/console/login', body);
     if (res.ok) this.csrf = ((await res.clone().json()) as { csrf: string }).csrf;
     return res;
   }

@@ -10,8 +10,10 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { BlobStore } from './common';
 import { utcMonthKey } from './common';
 
+// login_fail and login_locked are no longer written (the console password is gone); they stay in the type because
+// entries from before the change are kept for 12 months and read back with this type.
 export type AuditEvent =
-  | 'login_ok' | 'login_fail' | 'login_locked' | 'logout' | 'session_revoked'
+  | 'login_ok' | 'login_rate_limited' | 'login_fail' | 'login_locked' | 'logout' | 'session_revoked'
   | 'chat' | 'chat_not_configured'
   | 'job_start' | 'job_end'
   | 'proposal_created' | 'proposal_invalid'

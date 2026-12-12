@@ -225,7 +225,7 @@ async function reloadProposal(p: ProposalState): Promise<HTMLElement | null> {
 
 function approveFailed(p: ProposalState, e: unknown, showError: (m: string) => HTMLElement): Promise<HTMLElement | null> | HTMLElement | null {
   if (e instanceof ApiError && e.code === 'console_session_required') {
-    // Spec 8.5: back to the password screen; the proposal stays in memory and is shown again after login.
+    // Spec 8.5: the console opens a new console session; the proposal stays in memory and is shown again, not approved.
     p.error = null;
     hooks.handleGate(e);
     return null;

@@ -69,70 +69,24 @@ function showError(): void {
   show('error', () => [h1(t('console.title')), el('p', { class: 'alert alert--error', role: 'alert' }, t('console.error.generic')), el('p', {}, retry)]);
 }
 
-/** Row 5: the console password (D8). Paste and password managers allowed (WCAG 3.3.8). */
-function showPassword(): void {
-  const inputId = nextId('console-password');
-  const hintId = nextId('console-password-hint');
-  const errorId = nextId('console-password-error');
-  const input = el('input', {
-    class: 'input', id: inputId, name: 'password', type: 'password', autocomplete: 'current-password', autocapitalize: 'none',
-    spellcheck: 'false', required: true, maxlength: 1024, 'aria-describedby': `${hintId} ${errorId}`,
-  });
-  const toggle = el('button', { class: 'btn btn--ghost', type: 'button', 'aria-controls': inputId, 'aria-pressed': 'false' }, t('auth.common.password.show'));
-  toggle.addEventListener('click', () => {
-    const shown = input.type === 'password';
-    input.type = shown ? 'text' : 'password';
-    toggle.setAttribute('aria-pressed', String(shown));
-    toggle.textContent = t(shown ? 'auth.common.password.hide' : 'auth.common.password.show');
-  });
-  const error = el('p', { class: 'field__error', id: errorId, role: 'alert' });
-  const submit = el('button', { class: 'btn btn--primary btn--block', type: 'submit' }, t('console.password.action'));
-  const form = el('form', { class: 'stack', method: 'post', novalidate: true },
-    el('div', { class: 'field' },
-      el('label', { class: 'field__label', for: inputId }, t('console.password.label')),
-      el('p', { class: 'field__hint', id: hintId }, t('console.password.hint')),
-      input, toggle, error),
-    submit);
-  const notice = state.passwordNotice;
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault(); // form-action 'none': the browser never submits this form
-    if (submit.getAttribute('aria-busy') === 'true') return;
-    const password = input.value;
-    if (!password) { error.textContent = t('console.password.error.wrong'); input.focus(); return; }
-    submit.setAttribute('aria-busy', 'true');
-    submit.disabled = true;
-    error.textContent = '';
-    try {
-      await login(password);
-      input.value = '';
-      state.passwordNotice = null;
-      await openConsole();
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'invalid_password') error.textContent = t('console.password.error.wrong');
-      else if (err instanceof ApiError && err.code === 'rate_limited') error.textContent = t('console.password.error.locked');
-      else if (!hooks.handleGate(err)) error.textContent = t('console.error.generic');
-      if (error.isConnected) input.focus();
-    } finally {
-      submit.removeAttribute('aria-busy');
-      submit.disabled = false;
-    }
-  });
-  show('password', () => [h1(t('console.password.title')),
-    ...(notice ? [el('p', { class: 'alert alert--info', role: 'status' }, notice)] : []), form]);
-}
-
 // ---------------------------------------------------------------- gate
+
+/** True while boot() is opening the console, so a session error during it is not answered by another boot(). */
+let connecting = false;
 
 /** Maps a gate answer to its screen. Returns true when it handled the error. */
 function handleGate(e: unknown): boolean {
   if (!(e instanceof ApiError)) return false;
   if (e.status === 503 && e.code === 'disabled') { dropConsoleData(); showDisabled(); return true; }
   if (e.code === 'console_session_required' || (e.code === 'csrf_failed' && !hasCsrf() && state.screen !== 'console')) {
-    // The console cookie ended (or this page view never logged in): ask for the console password. In-memory state
-    // (agent list, chat, an open proposal) is kept and shown again after login (spec 8.5).
+    // The console session ended (idle or absolute limit, a new Supabase session, logout in another tab). There is no
+    // console password: open a new console session automatically, once. In-memory state (agent list, chat, an open
+    // proposal) is kept and shown again (spec 8.5); nothing that failed is retried. If the session is refused again
+    // while opening, it is an error, not a loop.
+    if (connecting) return false;
     state.streaming?.controller.abort();
-    if (state.screen === 'console') state.passwordNotice = t('console.error.sessionEnded');
-    showPassword();
+    if (state.screen === 'console') state.sessionNotice = t('console.error.sessionEnded');
+    void boot();
     return true;
   }
   if (e.status === 401) { dropConsoleData(); showSignIn(); return true; }
@@ -157,12 +111,22 @@ async function openConsole(): Promise<void> {
   renderConsole(true);
 }
 
+/**
+ * Opens the console: the login action (no password; the server runs the guard, the fresh role check and the Origin
+ * check, then sets the cookie and returns the CSRF token) unless this page view already holds a token, then the
+ * session and agents calls. A 401 shows the sign-in screen, a 403 the no-access screen.
+ */
 export async function boot(): Promise<void> {
+  connecting = true;
   showChecking();
   try {
+    if (!hasCsrf()) await login();
     await openConsole();
   } catch (e) {
+    state.sessionNotice = null;
     if (!handleGate(e)) showError();
+  } finally {
+    connecting = false;
   }
 }
 
@@ -189,6 +153,7 @@ function counters(): HTMLElement {
 function banners(): HTMLElement[] {
   const out: HTMLElement[] = [];
   if (state.offline) out.push(el('p', { class: 'alert alert--error', role: 'status', id: 'console-offline' }, t('offline.banner')));
+  if (state.sessionNotice) out.push(el('p', { class: 'alert alert--info', role: 'status', id: 'console-session-notice' }, state.sessionNotice));
   if (isReadOnly()) {
     out.push(el('div', { class: 'alert alert--info', id: 'console-readonly', role: 'status' }, el('div', {},
       el('p', {}, el('strong', {}, t('console.readonly.title'))),
@@ -307,6 +272,7 @@ function renderConsole(focus: boolean): void {
 }
 
 function select(name: string | null): void {
+  if (state.sessionNotice) { state.sessionNotice = null; layout?.banners.replaceChildren(...banners()); }
   if (name === state.selected) { renderPane(true); return; }
   const prev = paneAgent();
   state.selected = name;
@@ -364,7 +330,6 @@ export function relabel(): void {
     case 'disabled': showDisabled(); break;
     case 'signin': showSignIn(); break;
     case 'forbidden': showForbidden(); break;
-    case 'password': showPassword(); break;
     case 'error': showError(); break;
     case 'console': renderConsole(false); break;
   }

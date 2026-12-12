@@ -40,7 +40,7 @@ export interface JobState {
   error: string | null;
 }
 
-export type Screen = 'checking' | 'disabled' | 'signin' | 'forbidden' | 'password' | 'console' | 'error';
+export type Screen = 'checking' | 'disabled' | 'signin' | 'forbidden' | 'console' | 'error';
 
 export interface State {
   screen: Screen;
@@ -53,8 +53,8 @@ export interface State {
   streaming: { agent: string; controller: AbortController } | null;
   job: JobState | null;
   proposal: ProposalState | null;
-  /** A notice shown on the password screen (console.error.sessionEnded after a mid-visit expiry). */
-  passwordNotice: string | null;
+  /** A notice shown after the console session ended mid-visit and was opened again (console.error.sessionEnded). */
+  sessionNotice: string | null;
   offline: boolean;
   /** Set when a call answered chat_not_configured / github_not_configured / jobs_not_configured. */
   readOnly: boolean;
@@ -73,7 +73,7 @@ export const state: State = {
   streaming: null,
   job: null,
   proposal: null,
-  passwordNotice: null,
+  sessionNotice: null,
   offline: typeof navigator !== 'undefined' && navigator.onLine === false,
   readOnly: false,
   budget: null,

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type CounterRecord,
   type CounterStore,
+  type LimitRule,
   RULES,
   enforce,
   ipSubject,
@@ -128,9 +129,10 @@ describe('peek', () => {
   });
 });
 
-describe('failure counter with lockout (console password, docs/06 §9.3)', () => {
+describe('failure counter with lockout (generic; no rule uses it since the console password was removed)', () => {
   const subject = userSubject(USER);
-  const rule = RULES.consoleLoginFailureUser; // 5 per 15 min, then 15 min lock
+  // The shape the console password failures used: 5 per 15 min, then a 15 min lock.
+  const rule: LimitRule = { bucket: 'test-fail', limit: 5, window: { kind: 'seconds', seconds: 900 }, lockSeconds: 900 };
 
   it('locks on the fifth failure for the full lock period', async () => {
     const store = memoryStore();
@@ -156,10 +158,26 @@ describe('failure counter with lockout (console password, docs/06 §9.3)', () =>
     expect(later.allowed).toBe(true);
   });
 
-  it('peek refuses a locked subject so the password hash is never checked', async () => {
+  it('peek refuses a locked subject without counting', async () => {
     const store = memoryStore();
     for (let i = 0; i < 5; i += 1) await recordFailure(store, rule, subject, T0);
     expect((await peek(store, rule, subject, T0 + 10_000)).allowed).toBe(false);
+  });
+});
+
+describe('console login limit (no password: every login counts)', () => {
+  it('allows 10 logins per 15 minutes per user and per IP, then refuses without a lock', async () => {
+    const store = memoryStore();
+    for (const rule of [RULES.consoleLoginUser, RULES.consoleLoginIp]) {
+      expect(rule).toMatchObject({ limit: 10, window: { kind: 'seconds', seconds: 900 } });
+      expect(rule).not.toHaveProperty('lockSeconds');
+    }
+    const subject = userSubject(USER);
+    for (let i = 0; i < 10; i += 1) expect((await take(store, RULES.consoleLoginUser, subject, T0)).allowed).toBe(true);
+    const eleventh = await take(store, RULES.consoleLoginUser, subject, T0 + 60_000);
+    expect(eleventh.allowed).toBe(false);
+    expect(eleventh.retryAfterSeconds).toBe(840);
+    expect((await take(store, RULES.consoleLoginUser, subject, T0 + 900_000 + 1000)).allowed).toBe(true);
   });
 });
 

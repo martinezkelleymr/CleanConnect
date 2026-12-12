@@ -1,9 +1,9 @@
 // @vitest-environment node
-// D8 console password + __Host-cc_console cookie + CSRF (docs/04 sections 3.1 and 3.2; docs/06 rows C2-C4).
+// __Host-cc_console cookie + CSRF (docs/04 sections 3.1 and 3.2; docs/06 rows C2-C4). The console password is gone.
 import { describe, it, expect } from 'vitest';
 import {
-  ABSOLUTE_MS, COOKIE_NAME, IDLE_MS, SECRET_ENV, checkCsrf, clearCookie, csrfToken, hashPassword, issueSession, readSession,
-  requireSecret, revokeSid, verifyPassword,
+  ABSOLUTE_MS, COOKIE_NAME, IDLE_MS, SECRET_ENV, checkCsrf, clearCookie, csrfToken, issueSession, readSession,
+  requireSecret, revokeSid,
 } from '../../netlify/functions/_lib/console/cookie';
 import { createMemoryStore } from '../../netlify/functions/_lib/console/common';
 
@@ -13,31 +13,6 @@ const SESSION = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const T0 = Date.UTC(2026, 11, 10, 15, 0, 0);
 const token = { sub: SUB, session_id: SESSION };
 const cookieOf = (setCookie: string) => setCookie.split(';')[0] as string;
-const FAST = { N: 2 ** 14, r: 8, p: 1 }; // test speed only; production uses N=2^17
-
-describe('console password (scrypt)', () => {
-  it('round-trips and rejects a wrong password', async () => {
-    const h = await hashPassword('correct horse battery staple!!', undefined, FAST);
-    expect(h).toMatch(/^scrypt\$16384\$8\$1\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/);
-    expect(await verifyPassword('correct horse battery staple!!', h)).toBe(true);
-    expect(await verifyPassword('correct horse battery staple!?', h)).toBe(false);
-  });
-  it('the default parameters are N=2^17, r=8, p=1', async () => {
-    const h = await hashPassword('x'.repeat(20));
-    expect(h.startsWith('scrypt$131072$8$1$')).toBe(true);
-  });
-  it('fails closed on a missing or malformed hash and on out-of-range parameters', async () => {
-    const good = await hashPassword('p'.repeat(24), undefined, FAST);
-    const parts = good.split('$');
-    for (const stored of [undefined, '', 'bcrypt$x', 'scrypt$1$2', good.replace('scrypt', 'Scrypt'),
-      ['scrypt', '1048577', ...parts.slice(2)].join('$'), ['scrypt', String(2 ** 21), ...parts.slice(2)].join('$'),
-      ['scrypt', '1024', ...parts.slice(2)].join('$'), ['scrypt', parts[1], '8', '9', parts[4], parts[5]].join('$'),
-      ['scrypt', parts[1], '8', '1', 'c2hvcnQ=', parts[5]].join('$')]) {
-      expect(await verifyPassword('p'.repeat(24), stored as string | undefined), String(stored)).toBe(false);
-    }
-    for (const pw of [undefined, '', 42, 'x'.repeat(1025)]) expect(await verifyPassword(pw, good)).toBe(false);
-  });
-});
 
 describe('console cookie', () => {
   it('uses the canonical secret name and refuses a short secret', () => {
@@ -167,11 +142,10 @@ describe('CSRF (rows C2, C3, C4)', () => {
     expect(checkCsrf(req({ origin: SITE }, 'GET'), SITE, SECRET, null)).toBe(false);
     expect(checkCsrf(req({}), SITE, SECRET, null)).toBe(false);
   });
-  it('CL-17: a hash asking scrypt for 256 MiB or more is refused without running scrypt', async () => {
-    const salt = Buffer.alloc(16, 1).toString('base64');
-    const key = Buffer.alloc(32, 2).toString('base64');
-    expect(await verifyPassword('pw', ['scrypt', 2 ** 18, 8, 1, salt, key].join('$'))).toBe(false); // 128*N*r = 256 MiB
-    expect(await verifyPassword('pw', ['scrypt', 2 ** 20, 16, 1, salt, key].join('$'))).toBe(false);
+  it('the password functions are gone: cookie.ts exports no hashPassword or verifyPassword', async () => {
+    const mod = await import('../../netlify/functions/_lib/console/cookie');
+    expect(Object.keys(mod)).not.toContain('hashPassword');
+    expect(Object.keys(mod)).not.toContain('verifyPassword');
   });
   it('CL-10: readSession refuses to run without the revoked store', async () => {
     const { setCookie } = issueSession(SECRET, token, T0);

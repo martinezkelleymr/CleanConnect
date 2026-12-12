@@ -2,7 +2,8 @@
 // actions"). One function, so Netlify rate-limit rule 2 (30 per 60 s per IP + domain) covers all of it.
 //
 // Order on every request: kill switch (503 disabled) → guard(req, { role: 'super_admin' }) (getUser, role read fresh;
-// no aal2 step; 401/403/503) → console cookie (401 console_session_required; not on login) →
+// no aal2 step and no console password; 401/403/503) → console cookie bound to sub and session_id
+// (401 console_session_required; not on login, which mints it) →
 // CSRF: X-Console-CSRF on EVERY action after login, GET included (W2-2c), plus Origin on POST (403 csrf_failed) →
 // the action's Blobs limits and budgets (429) → input validation (400) → work.
 //
@@ -16,13 +17,13 @@
 import type { Config, Context } from '@netlify/functions';
 import { guard } from './_lib/guard';
 import { httpError, readJsonBody, retryAfter, withErrors } from './_lib/http';
-import { RULES, enforce, ipSubject, peek, recordFailure, take, userSubject } from './_lib/ratelimit';
+import { RULES, enforce, ipSubject, peek, take, userSubject } from './_lib/ratelimit';
 import type { AgentRegistry } from './_lib/console/agents';
 import { createAgentRegistry } from './_lib/console/agents';
 import { budgetStatus, checkBudget, readBudgetConfig } from './_lib/console/budget';
 import { createClaudeClient } from './_lib/console/claude';
 import { ConsoleError, UUID_RE } from './_lib/console/common';
-import { clearCookie, csrfToken, issueSession, revokeSid, verifyPassword } from './_lib/console/cookie';
+import { clearCookie, csrfToken, issueSession, revokeSid } from './_lib/console/cookie';
 import { DEPLOY_LIMIT, DEPLOY_WARN_AT, causesDeploy, deploysThisMonth, releaseDeploy, reserveDeploy } from './_lib/console/deploys';
 import { GitHubClient, readGitHubConfig, tokenExpiresSoon } from './_lib/console/github';
 import { MAX_ACTIVE_JOBS, countActiveJobs, createJob, getJob, jobView, signTrigger, updateJob, validateJobBody } from './_lib/console/jobs';
@@ -77,7 +78,7 @@ export function makeConsoleHandler(deps: ConsoleDeps) {
     const result = await deps.guard(req);
     const gate = await passGate(req, context, deps, result, { login: action === 'login' });
     switch (action) {
-      case 'login': return login(req, deps, gate);
+      case 'login': return login(deps, gate);
       case 'logout': return logout(deps, gate);
       case 'session': return session(deps, gate);
       case 'agents': return agents(deps, gate);
@@ -93,31 +94,25 @@ export function makeConsoleHandler(deps: ConsoleDeps) {
 
 // ---------------------------------------------------------------- login / logout / session
 
-async function login(req: Request, deps: ConsoleDeps, gate: Gate): Promise<Response> {
+/**
+ * Mints the console cookie and the CSRF token for a super_admin who passed the guard (getUser, role read fresh).
+ * There is no console password any more (the lead removed it after D14; docs/decisions.md): the request body is
+ * not read, and CONSOLE_PASSWORD_HASH is ignored whether it is set or not. passGate has already checked Origin and
+ * Sec-Fetch-Site. Netlify rule 2 covers the router; on top of it, a Blobs counter per verified user and per IP
+ * (RULES.consoleLoginUser / consoleLoginIp) caps how often a cookie can be minted.
+ */
+async function login(deps: ConsoleDeps, gate: Gate): Promise<Response> {
   const counters = deps.counters();
   const now = deps.now();
   const userKey = userSubject(gate.userId);
   const ipKey = gate.ip ? await ipSubject(gate.ip) : null;
-  // A locked subject never reaches the hash check.
-  for (const [rule, subject] of [[RULES.consoleLoginFailureUser, userKey], [RULES.consoleLoginFailureIp, ipKey]] as const) {
+  for (const [rule, subject] of [[RULES.consoleLoginUser, userKey], [RULES.consoleLoginIp, ipKey]] as const) {
     if (!subject) continue;
-    const d = await peek(counters, rule, subject, now);
+    const d = await take(counters, rule, subject, now);
     if (!d.allowed) {
-      await gate.audit({ event: 'login_locked', userId: gate.userId, ipHash: gate.ipHash });
+      await gate.audit({ event: 'login_rate_limited', userId: gate.userId, ipHash: gate.ipHash });
       throw httpError(429, 'rate_limited', retryAfter(d.retryAfterSeconds));
     }
-  }
-  const body = await readJsonBody(req, 2048);
-  const password = (body && typeof body === 'object' && !Array.isArray(body)) ? (body as Record<string, unknown>).password : undefined;
-  if (typeof password !== 'string' || password.length === 0 || password.length > 1024) throw httpError(400, 'invalid_input');
-  const hash = deps.env.CONSOLE_PASSWORD_HASH;
-  if (!hash) throw httpError(503, 'disabled', retryAfter(60)); // .env.example: unset = console login refused
-  if (!(await verifyPassword(password, hash))) {
-    const u = await recordFailure(counters, RULES.consoleLoginFailureUser, userKey, now);
-    const i = ipKey ? await recordFailure(counters, RULES.consoleLoginFailureIp, ipKey, now) : null;
-    await gate.audit({ event: 'login_fail', userId: gate.userId, ipHash: gate.ipHash });
-    if (!u.allowed || (i && !i.allowed)) throw httpError(429, 'rate_limited', retryAfter(Math.max(u.retryAfterSeconds, i?.retryAfterSeconds ?? 0)));
-    throw httpError(403, 'invalid_password');
   }
   const { session, setCookie } = issueSession(gate.secret, gate.facts, now);
   await gate.audit({ event: 'login_ok', userId: gate.userId, ipHash: gate.ipHash });
