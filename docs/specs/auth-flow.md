@@ -1,6 +1,6 @@
 # Auth flow: screens, states, accessibility and EN/ES strings
 
-> Owner: ux-designer-apple-hig (Wren). Date: 2026-12-08. Status: draft for the project lead. Revised after Argus's security review (H3: no recovery code; sign-up code approved with conditions), then revised again for the lead's decisions of 2026-12-08 (12-character password, support address, TOTP for super_admin, 10-digit email codes with 15-minute expiry, Maria's Spanish review).
+> Owner: ux-designer-apple-hig (Wren). Date: 2026-12-08. Status: draft for the project lead. Revised after Argus's security review (H3: no recovery code; sign-up code approved with conditions), then revised again for the lead's decisions of 2026-12-08 (12-character password, support address, TOTP for super_admin, 10-digit email codes with 15-minute expiry, Maria's Spanish review). **Revised 2026-12-12 for D14: `super_admin` no longer uses an authenticator (TOTP).** The TOTP screens, strings and checks are kept below as history, marked RETIRED (D14, 2026-12-12); nothing in a live flow requires them.
 > Inputs: `docs/specs/auth-requirements.md` (Marco, stories S1 to S8), `docs/06-security.md` (Argus), decisions D6, D7, D8 (wave context), the lead's decisions of 2026-12-08, `knowledge/ux-designer-apple-hig/`.
 > **Spanish status: every ES string in this file is pending Maria's approval (release gate, section 9.0).**
 > Visual styling is Sable's. Build is Piper's (front end) and Vera's (`supabase-auth-engineer`, Supabase settings, templates and role checks). Strings below become `src/i18n/en.json` and `src/i18n/es.json` with these exact keys.
@@ -16,7 +16,7 @@
 7. **No account names, roles or "you already have an account" hints anywhere** (Argus F16). Customers never see the words "user" or "pro" as a role.
 8. **Reset is a PKCE link to the exact page `/auth/reset`.** It works only as a recovery session, the page sends no referrer, and after the new password is saved the app calls `signOut({ scope: 'others' })`. A person who opens the link on another device or browser is told to use the same device, and can ask for a new link. On iPhone the person may reset in Safari and then log in inside the installed app with the new password (section 4.6 and 6.4).
 9. **The only editable profile fields are `display_name` and `locale`.** No `full_name`, `phone` or `preferred_lang` (section 4.10).
-10. **Every `super_admin` must use an authenticator app (TOTP) in addition to the password** (lead decision 3; O1 is now required, not recommended). Enrollment is one screen (QR code, manual key, 6-digit code, recovery note); the challenge is one screen with one field, shown right after Log in and before the Agents page (sections 4.11 and 4.12). A `super_admin` at aal1 is refused by the server (403, "verify your authenticator"); one with no enrolled factor cannot use the console until they enroll. A lost authenticator is recovered by the lead with an SQL unenroll, never by the app.
+10. **No authenticator for `super_admin` (RETIRED (D14, 2026-12-12); was lead decision 3).** The lead removed the TOTP requirement (D14, which supersedes D10.3). A `super_admin` signs in with email and password or Google at `aal1` and goes straight to the console password gate (D8); `aal1` is enough for the server. There are no enroll or challenge screens and no `aal2` check. Sections 4.11 and 4.12 are kept as history only. **To turn TOTP back on, follow the pointer in D14 in `docs/decisions.md`** (revisit before payments go live, phase 5); do not rebuild from this file alone.
 11. **Email codes are 10 digits, valid for 15 minutes** (N1). The code field accepts exactly the configured length (default 10; 6 and 8 tolerated if the setting ever changes). Copy never prints the digit count, but it does state the 15 minutes.
 12. **Support address: support@cleanconnect.com** (lead decision 7; the mailbox is to be created and configured before launch). It appears in the email templates and in the help and error strings, EN and ES, from the single key `auth.help.contact` where possible.
 
@@ -31,8 +31,8 @@
 | `/auth/callback` | Google return, email-confirm return, loading and result states | In the allow-list |
 | `/auth/reset` | New password (recovery link only) | In the allow-list, exact page |
 | Account > Security | Log out, Log out of all devices | Signed in only |
-| `/auth/mfa/enroll` | Set up your authenticator (super_admin, first time) | Signed in at aal1, no verified factor. Section 4.11 |
-| `/auth/mfa` | Enter your authenticator code (super_admin, every sign-in) | Signed in at aal1 with an enrolled factor. Section 4.12 |
+| ~~`/auth/mfa/enroll`~~ | RETIRED (D14, 2026-12-12): Set up your authenticator. Not part of any live flow; Vera may remove the page | Section 4.11 (history) |
+| ~~`/auth/mfa`~~ | RETIRED (D14, 2026-12-12): Enter your authenticator code. Not part of any live flow; Vera may remove the page | Section 4.12 (history) |
 | Console entry | "Not authorized" state | Section 8 |
 
 - The production redirect allow-list is exactly `/auth/callback` and `/auth/reset` (Argus section 4). **Never put the booking draft, a "next" path or any data in a redirect URL query**, because an exact allow-list may reject extra query strings and URLs leak into logs and history.
@@ -90,16 +90,12 @@ flowchart TD
   C1 -- none or 401 --> C2[Log in, then back here]
   C1 -- signed in --> C3{Server: getUser and role fresh}
   C3 -- not super_admin, 403 --> C4[Not authorized screen]
-  C3 -- super_admin --> M1{Authenticator level}
-  M1 -- no verified factor --> ME[4.11 Set up authenticator] -->|code ok, now aal2| C5
-  M1 -- factor, aal1 --> MC[4.12 Enter authenticator code] -->|code ok, now aal2| C5
-  M1 -- aal2 --> C5[Console password gate, D8]
-  MC -- lost authenticator --> ML[Contact the lead: demote, reset, re-enroll on 4.11, re-grant]
+  C3 -- super_admin, aal1 is enough --> C5[Console password gate, D8]
   C5 --> C6[Agents]
   C6 -- 401 or 403 on any call --> C4
 ```
 
-The same authenticator step appears right after Log in for a `super_admin` (the app checks the assurance level at sign-in), so the person meets it once per sign-in, not as a surprise on the Agents page.
+Since D14 there is no authenticator step: a `super_admin` goes from Log in (or Google) straight to the console password gate, so the first extra thing they meet is the console password, not a code. If an old link or bookmark opens `/auth/mfa` or `/auth/mfa/enroll` (the pages may be removed), the app sends the person to the Agents address. *History: until D14 the flow had a Set up authenticator step (4.11) and an Enter code step (4.12) between Log in and the gate.*
 
 ## 3. Cross-screen rules
 
@@ -274,7 +270,9 @@ Template per screen: route, purpose, primary action, content, states, accessibil
 - **Not here.** Phone, address, full name, preferred language as a separate setting. Booking contact details are asked in the booking flow.
 - **Keys:** `auth.profile.*`.
 
-### 4.11 Set up your authenticator (`/auth/mfa/enroll`, super_admin, first time)
+### 4.11 Set up your authenticator (`/auth/mfa/enroll`) — RETIRED (D14, 2026-12-12)
+
+> **Retired (D14).** `super_admin` no longer enrolls an authenticator and no flow sends anyone here. The rest of this section is the old design, kept only so the history and the "turn it back on" path are not lost (see D14 in `docs/decisions.md`). It is not a requirement and not an acceptance check.
 
 - **Purpose.** Connect an authenticator app so the account has a second factor (lead decision 3). Shown once per account, to a signed-in `super_admin` (aal1) with no verified factor, whether they arrive from Log in or from the Agents address.
 - **Primary action.** "Turn on and continue". The screen is one page, three short parts, so the person never loses their place.
@@ -303,7 +301,9 @@ Template per screen: route, purpose, primary action, content, states, accessibil
   - Works at 200 percent text and at 320 px: the QR sits above the key, never beside it.
 - **Keys:** `auth.mfa.enroll.*`, `auth.mfa.error.*`, `auth.mfa.common.*`.
 
-### 4.12 Enter your authenticator code (`/auth/mfa`, super_admin, every sign-in)
+### 4.12 Enter your authenticator code (`/auth/mfa`) — RETIRED (D14, 2026-12-12)
+
+> **Retired (D14).** There is no challenge step after Log in and the server does not require `aal2`. The rest of this section is history only (see D14 in `docs/decisions.md`).
 
 - **Purpose.** Prove the second factor after the password is right and before the person sees the Agents page.
 - **When.** After Log in (or Google sign-in) the app checks the assurance level. If `currentLevel` is `aal1` and `nextLevel` is `aal2`, it shows this screen. A `super_admin` who opens the Agents address with an aal1 session lands here too, and returns to Agents after success ("next" is kept in `sessionStorage`, never in the URL). The server enforces the same rule on every console call; the screen is the courtesy.
@@ -342,11 +342,11 @@ Every message is in the person's language, has no codes, never blames, and says 
 | Server unreachable or 5xx | Above the form | `auth.error.network` / `auth.error.generic` | Retry; `generic` also shows the support address (`auth.help.contact`) |
 | Link expired or used (`otp_expired`), confirm or reset | 4.9 | `auth.error.linkExpired.*` | Send a new link |
 | Sign-up code wrong, wrong length or expired (15 minutes) | Under the code field | `auth.checkEmail.code.invalid` | Field kept, focus stays; send a new code |
-| Authenticator code wrong (`mfa_verification_failed`) | Under the code field, 4.11 and 4.12 | `auth.mfa.error.invalid` (+ `auth.mfa.error.clock` after 3 in a row) | Field kept and selected, focus stays |
-| Authenticator code expired (`mfa_challenge_expired`, or an old 30-second code) | Under the code field | `auth.mfa.error.expired` | A fresh challenge is made at each submit; enter the new code |
-| Authenticator rate limited (`over_request_rate_limit`, 429, `mfa_verification_rejected`) | Under the code field | `auth.mfa.error.rateLimited` | Field and button disabled, entries kept, no "locked" wording |
-| Authenticator setup could not start (enroll failed) | Above the form, 4.11 | `auth.mfa.error.setupFailed` | Try again; the unverified factor from a failed attempt is removed first |
-| `super_admin` at aal1 calls a console route (`insufficient_aal` or the guard's 403 with a "verify your authenticator" code) | Redirect to 4.12 (or 4.11 with no factor) | none (the screen explains) | "next" kept; no console data shown |
+| ~~Authenticator code wrong (`mfa_verification_failed`)~~ (RETIRED (D14, 2026-12-12)) | Under the code field, 4.11 and 4.12 | `auth.mfa.error.invalid` (+ `auth.mfa.error.clock` after 3 in a row) | Field kept and selected, focus stays |
+| ~~Authenticator code expired (`mfa_challenge_expired`, or an old 30-second code)~~ (RETIRED (D14, 2026-12-12)) | Under the code field | `auth.mfa.error.expired` | A fresh challenge is made at each submit; enter the new code |
+| ~~Authenticator rate limited (`over_request_rate_limit`, 429, `mfa_verification_rejected`)~~ (RETIRED (D14, 2026-12-12)) | Under the code field | `auth.mfa.error.rateLimited` | Field and button disabled, entries kept, no "locked" wording |
+| ~~Authenticator setup could not start (enroll failed)~~ (RETIRED (D14, 2026-12-12)) | Above the form, 4.11 | `auth.mfa.error.setupFailed` | Try again; the unverified factor from a failed attempt is removed first |
+| ~~`super_admin` at aal1 calls a console route (`insufficient_aal`)~~ (RETIRED (D14, 2026-12-12)) | No longer an error: `aal1` is enough. The guard checks role, then the console cookie (D8) | none | A `super_admin` without a valid console cookie sees the console password gate, never an authenticator screen |
 | Reset link opened on another browser (`flow_state_not_found`, no stored verifier) | 4.9 variant | `auth.error.sameDevice.title`, `auth.error.sameDevice` | Explains, "Send a new link". No code alternative |
 | Google cancelled | Sign up or Log in | `auth.error.googleCancelled` | Back to the form, entries kept |
 | Google failed | Sign up or Log in | `auth.error.googleFailed` | Retry or use email |
@@ -419,7 +419,7 @@ Open for Vera and Piper (see hand-off): whether a link requested in the installe
 
 ## 7. Accessibility (WCAG 2.2 AA)
 
-- **3.3.8 Accessible Authentication.** Paste is allowed in every field, including the password and the code. Password managers work (correct `autocomplete`, real `<form>` with `<button type="submit">`, stable field names). No puzzles, no transcribing characters, no "pick the pictures". Turnstile runs in **managed mode** (it decides whether a check is needed, usually invisible). If it shows an interactive check, that check is Cloudflare's accessible one; we need to confirm it with VoiceOver and TalkBack (Argus asked for this) and keep a labeled region ("Security check") around it. The sign-up email code is something the person receives and pastes, not a cognitive test. Reset has no code at all. The authenticator code (4.11, 4.12) follows the same rule: the person copies it from another app or has it filled in (`one-time-code`), paste is allowed, there is no puzzle and no timer of ours, and enrollment offers a text key and an `otpauth:` link as alternatives to the QR image.
+- **3.3.8 Accessible Authentication.** Paste is allowed in every field, including the password and the code. Password managers work (correct `autocomplete`, real `<form>` with `<button type="submit">`, stable field names). No puzzles, no transcribing characters, no "pick the pictures". Turnstile runs in **managed mode** (it decides whether a check is needed, usually invisible). If it shows an interactive check, that check is Cloudflare's accessible one; we need to confirm it with VoiceOver and TalkBack (Argus asked for this) and keep a labeled region ("Security check") around it. The sign-up email code is something the person receives and pastes, not a cognitive test. Reset has no code at all. (Since D14 there is no authenticator code. If TOTP returns, 4.11 and 4.12 already follow the same rule.)
 - **3.3.7 Redundant Entry.** The email typed at sign-up is reused on Check your email, and on Log in after the iOS fallback. The email typed on Log in is carried to Forgot. Nothing is asked twice.
 - **autocomplete tokens.**
 
@@ -432,7 +432,7 @@ Open for Vera and Piper (see hand-off): whether a link requested in the installe
   | Forgot email | email | `email` | |
   | New password (reset) | password | `new-password` | |
   | Sign-up email code (only) | text | `one-time-code` | `inputmode="numeric"`, `pattern="[0-9]*"`, exactly `AUTH_EMAIL_CODE_LENGTH` digits (default 10; 6 and 8 tolerated), `maxlength="12"`, spaces and dashes stripped |
-  | Authenticator code (enroll and challenge) | text | `one-time-code` | `inputmode="numeric"`, `pattern="[0-9]*"`, exactly 6 digits, `maxlength="7"`, spaces stripped, no auto-submit |
+  | ~~Authenticator code (enroll and challenge)~~ (RETIRED (D14, 2026-12-12)) | text | `one-time-code` | No such field is live. History: exactly 6 digits, `maxlength="7"`, no auto-submit |
 
 - **Password show/hide.** Button after the field, `aria-pressed`, name toggles ("Show password" / "Hide password"). Changing the type must not move the cursor or lose the text. A polite status says "Password shown" or "Password hidden". The state is not remembered between screens. Under `prefers-reduced-motion` nothing animates.
 - **Targets.** Every control 44 x 44 px or more, including show/hide, links in the form ("Forgot password?" gets padding to 44 px), and the legal links. Never below 24 x 24 (2.5.8).
@@ -462,8 +462,8 @@ Rules:
 - The page **never says what it contains** (no "Agent Console", no list of agents) and **never names the role**. The same words work for a stranger and for a pro.
 - Non-admins do not see an Agents entry anywhere (tab bar, Account). The screen is only for people who typed the address or followed a link.
 - The decision is made by the server on every call. The screen is a courtesy, not the security control: a hidden screen proves nothing.
-- Order for a real `super_admin`: Log in, then the authenticator step (4.11 the first time, 4.12 every time after; **required**, lead decision 3), then the console password gate (D8), then Agents. The authenticator screens are specified here; the D8 gate is Linus's and uses the same layout and rules.
-- A `super_admin` at aal1 who calls the console is **not** shown the "not authorized" screen: they are sent to 4.12 (or 4.11 with no factor). The not-authorized screen is only for people who are not `super_admin`. Linus and Vera agree the guard's error code so the client can tell the two cases apart without showing the code.
+- Order for a real `super_admin`: Log in, then the console password gate (D8), then Agents. There is no authenticator step (RETIRED (D14, 2026-12-12); it was lead decision 3 before). The D8 gate is Linus's and uses the same layout and rules as the other auth screens.
+- A `super_admin` at `aal1` who calls the console is **not** sent to any authenticator screen (retired, D14). The not-authorized screen is only for people who are not `super_admin`.
 - Accessibility: same as every error screen (focus on the `h1`, 44 px button, no auto-redirect).
 - Keys: `auth.console.*`.
 
@@ -475,7 +475,7 @@ Conventions: placeholders in braces (`{email}`, `{seconds}`); the legal line use
 
 **Maria personally reviews and approves every Spanish sign-in string before launch** (lead decision 8). No Spanish auth, email-template or help string ships until she has signed off on it. This is a release gate for the auth feature: Tessa's go/no-go lists it, and Piper does not merge `es.json` auth keys as final until the sign-off table below is filled. Machine translation and my own drafts are starting points only.
 
-**What Maria reviews.** Section 9 (all subsections, including 9.12 authenticator strings), section 10 (email subjects and bodies, including 10.5 and 10.6), and any ES string added later under `auth.*`.
+**What Maria reviews.** Section 9 (all subsections, excluding 9.12, retired by D14), section 10 (email subjects and bodies, including 10.5; 10.6 is retired by D14), and any ES string added later under `auth.*`.
 
 **Review checklist (Maria ticks each item per section).**
 1. Meaning matches the English exactly. Nothing added, nothing softened (especially security and recovery wording).
@@ -483,7 +483,7 @@ Conventions: placeholders in braces (`{email}`, `{seconds}`); the legal line use
 3. Natural to a South Florida reader (Cuban, Colombian, Venezuelan, Puerto Rican, Mexican and other readers). No term that sounds foreign or Spain-only (for example "ordenador", "móvil", "vale"). Words used in the product are consistent: correo electrónico or correo, contraseña, iniciar sesión, cerrar sesión, enlace, código, aplicación de autenticación (authenticator app).
 4. Tone is warm, calm and never blames the person. Errors say what to do next.
 5. Accents, ¿ ¡, capitals and punctuation are correct. Buttons are verbs in the infinitive ("Crear cuenta", "Enviar enlace").
-6. Numbers and units are right: 12 caracteres, 15 minutos, 5 minutos, 30 segundos, and the 6-digit authenticator code. (The email code length is never printed.)
+6. Numbers and units are right: 12 caracteres, 15 minutos, 5 minutos, 30 segundos. (The email code length is never printed.)
 7. Placeholders `{email}`, `{seconds}`, `{terms}`, `{privacy}` and template variables `{{ ... }}` are untouched and in a grammatical position.
 8. Length fits: buttons wrap to two lines, nothing truncates at 200 percent text and 320 px. Maria flags any string that must be shortened.
 9. Reads well aloud: a screen reader says it clearly, with no ambiguous abbreviations. The email address and the code are not translated.
@@ -495,7 +495,7 @@ Conventions: placeholders in braces (`{email}`, `{seconds}`); the legal line use
 |---|---|---|---|---|
 | 9.1 to 9.9 (sign-up, check email, log in, forgot and reset, Google, errors) | all | pending Maria's approval | | |
 | 9.10 and 9.11 (log out, console, profile) | all | pending Maria's approval | | |
-| 9.12 (authenticator, support address) | all | pending Maria's approval | | |
+| ~~9.12 (authenticator, support address)~~ | RETIRED (D14, 2026-12-12): the authenticator strings need no review and must not ship; the support address strings are reviewed under 9.1 to 9.11 | n/a | | |
 | 10.1 to 10.6 (email templates) | all | pending Maria's approval | | |
 
 ### 9.1 Common
@@ -697,7 +697,9 @@ Removed with the reset code (Argus H3): the code field, its label and its button
 
 Removed: any key for full name, phone or preferred language. None existed in the first draft.
 
-### 9.12 Authenticator (super_admin) and help
+### 9.12 Authenticator (super_admin) and help — RETIRED (D14, 2026-12-12)
+
+> **Retired (D14).** These keys are not used by any live screen and must not be shipped or translated for release. Kept as history; to turn TOTP back on, see D14 in `docs/decisions.md`.
 
 The authenticator app is called "authenticator app" in EN and "app de autenticación" in ES. "Project lead" is "responsable del proyecto" in ES (Maria to confirm the term, checklist item 3). Strings stay in the first-person-free, calm register of the rest of the file.
 
@@ -828,7 +830,9 @@ Supabase sends this when an address on an account is changed. The app has no "ch
 
 This email has no `{{ .Token }}` (no code, same reasoning as reset).
 
-### 10.6 Authenticator added or removed (security notification, super_admin)
+### 10.6 Authenticator added or removed (security notification, super_admin) — RETIRED (D14, 2026-12-12)
+
+> **Retired (D14).** No authenticator is added or removed in normal use, so this email is not wired. Kept as history only. Authenticators enrolled before D14 may stay; nothing checks them.
 
 When a `super_admin` turns on or removes an authenticator, the account owner should hear about it, because a silent change is how a takeover hides. Supabase has security notifications for MFA factor changes; **Vera confirms the exact template types and variable names in the official docs and whether they are on the Free plan** (gap 12). If they are not available, the app does not send this email and the lead reviews factor changes in the audit log instead. No link, no code.
 
@@ -881,7 +885,7 @@ Every screen in section 4 gets an axe run (fail on serious or critical) and a ke
 6. Add the Spanish layout checks at 200 percent text.
 
 **supabase-auth-engineer (Vera)**
-1. Paste the templates in section 10 (subject and body, EN, ES and the bilingual fallback), including the two security notifications (10.3, 10.4), and turn those two notifications on. The reset template must not contain `{{ .Token }}`. Check whether `{{ .Data.locale }}` works for the language switch and how `{{ .Provider }}` renders. Set Email OTP expiration to **900 s (15 minutes)** and confirm the sign-up code and link share it. Set **email OTP length to 10** and limit **`/verify` to 10 per 5 minutes per IP** (lead-approved N1 for live and preview; Argus N1, docs/06-security.md section 6); these are what stop brute force of a recovery code, because the server still accepts one. Confirm the final length so Piper sets `AUTH_EMAIL_CODE_LENGTH` to match (default 10; the UI tolerates 6, 8 or 10). Also paste the support address into every template (sections 10.1 to 10.6) and add the two new templates (10.5 email change, 10.6 authenticator notices if available).
+1. Paste the templates in section 10 (subject and body, EN, ES and the bilingual fallback), including the two security notifications (10.3, 10.4), and turn those two notifications on. The reset template must not contain `{{ .Token }}`. Check whether `{{ .Data.locale }}` works for the language switch and how `{{ .Provider }}` renders. Set Email OTP expiration to **900 s (15 minutes)** and confirm the sign-up code and link share it. Set **email OTP length to 10** and limit **`/verify` to 10 per 5 minutes per IP** (lead-approved N1 for live and preview; Argus N1, docs/06-security.md section 6); these are what stop brute force of a recovery code, because the server still accepts one. Confirm the final length so Piper sets `AUTH_EMAIL_CODE_LENGTH` to match (default 10; the UI tolerates 6, 8 or 10). Also paste the support address into every template (sections 10.1 to 10.5) and add the two new templates (10.5 email change).
 2. Confirm and report: that `verifyOtp` with `type: 'signup'` creates a session in the installed app, and that the recovery link works only through the PKCE exchange; whether a reset link requested in the installed app can finish in Safari at all (section 6.4); that the email is confirmed on the server when the link is opened even when the code exchange fails in another browser; the exact errors for wrong code, expired code, used link, no verifier, unconfirmed email and weak password; that `email_not_confirmed` is returned only after a correct password.
 3. Confirm that CAPTCHA (Turnstile) covers sign-up, password sign-in, reset request and also **resend**, and that the server (not only the app) enforces the limit of 10 failed sign-up code attempts, or tell us what an attacker can still do without it.
 4. Set the password rule to 12 characters with lowercase, uppercase and digit (lead decision 6); confirm the `weak_password` response so the UI can send people to reset.
@@ -889,8 +893,8 @@ Every screen in section 4 gets an axe run (fail on serious or critical) and a ke
 6. Design the `booking_drafts` table (owner-only RLS, 7-day expiry, removed at payment) for section 6.2 C.
 7. Pass `options.data.locale` at sign-up (language only; the signup trigger must keep ignoring metadata for the role, and may copy it to `profiles.locale`). Confirm that `display_name` and `locale` are the only columns users can update (column grants).
 8. Check Google and password identity linking and tell us what the person sees (S5).
-9. **Authenticator for `super_admin` (lead decision 3):** with Linus, make the guard require aal2 on every console route and return a distinct 403 code ("verify your authenticator") for aal1 and for no enrolled factor, so the client can route to 4.12 or 4.11 without showing a code. Confirm: the enrollment calls (`mfa.enroll`, `challenge`, `verify`) work with the publishable key under RLS and need no secret key (D6); a `super_admin` with no factor can still enroll at aal1 while one who already has a factor cannot add a second without aal2; the error codes in section 5 (`mfa_verification_failed`, `mfa_challenge_expired`, `over_request_rate_limit`, `insufficient_aal`, `too_many_enrolled_mfa_factors`) and the verification rate limit for MFA; how an existing aal2 session behaves after the lead removes the factor (the docs call the JWT stale), and whether removing the factor should also revoke that person's sessions. Write and test the **SQL unenroll runbook** for the lead (run as the database owner in the SQL editor, never `service_role`), and the audit log entry for it.
-10. Check whether Supabase offers factor-added and factor-removed security notifications on the Free plan and the exact template variables (10.6).
+9. ~~**Authenticator for `super_admin` (lead decision 3)**~~ **RETIRED (D14, 2026-12-12).** No aal2 guard, no distinct "verify your authenticator" 403, no enroll or challenge work, no SQL unenroll runbook for the lead. The guard order is in D8 and `docs/decisions.md` (D14). The history of this item is in git.
+10. ~~Check whether Supabase offers factor-added and factor-removed security notifications~~ RETIRED (D14, 2026-12-12): not needed.
 
 **qa-engineer (Tessa)**
 1. Turn section 11 and Marco's Gherkin (S1 to S8) into Playwright tests for iPhone, Pixel and desktop, in EN and ES, with axe.
@@ -902,10 +906,10 @@ Every screen in section 4 gets an axe run (fail on serious or critical) and a ke
 - **Marco:** the 12-character rule is **decided by the lead** (no longer a question); update S1 and S4 to say 12 with the composition rule. Still open for Marco: the single password field, "usted", the sign-up code (and the link-only reset), and the `display_name` / `locale` profile; answer the legal-line question (a text-only notice is proposed instead of a checkbox). Note that the sign-up code is now 10 digits and valid for 15 minutes, and that support is `support@cleanconnect.com`.
 - **Argus:** confirm the revised reset (link only, no code), the sign-up code conditions as written in 4.2 (verifyOtp type `signup` only, copy without a digit count and a field that accepts exactly the configured length, default 10, 15 minutes, Turnstile on resend, rate-limited state after 10 failures), the two notification emails (10.3, 10.4), the sign-out copy, and the neutral wording of the unconfirmed screen.
 - **Sable:** auth screen visuals, Google button per Google's branding rules, the 44 px targets and focus ring.
-- **Linus (with Vera):** the TOTP screens are now specified here (4.11, 4.12); build the guard side (aal2 required, distinct 403 code) and the console-password gate (D8) after them, using the same rules as section 8.
-- **Piper:** set `AUTH_EMAIL_CODE_LENGTH` (default 10, tolerated 6, 8, 10) and validate it at build; build 4.11 and 4.12 (QR as an `<img>` from the enroll SVG data URL with the alt text, manual key, `otpauth:` link, one-time-code field, no-store and no-referrer headers); keep the ES auth strings flagged "pending Maria's approval" until the sign-off table (9.0) is filled.
-- **Tessa:** add the Spanish sign-off and the authenticator, password-12 and support-address checks (section 11) to the go/no-go.
-- **The lead:** (1) create and configure the `support@cleanconnect.com` mailbox before launch; (2) own the SQL unenroll recovery for a lost authenticator (the runbook is Vera's); (3) who owns the Google Cloud project and a verified consent screen; (4) make sure **Maria** reviews and approves every Spanish string in sections 9 and 10 using the checklist in 9.0 (release gate).
+- **Linus (with Vera):** build the console-password gate (D8) with the guard order in D8 (kill switch, `getUser()`, role read fresh, console cookie, CSRF), using the same rules as section 8. No `aal2` check, no TOTP screens (4.11 and 4.12 are retired, D14).
+- **Piper:** set `AUTH_EMAIL_CODE_LENGTH` (default 10, tolerated 6, 8, 10) and validate it at build; do not build 4.11 and 4.12 (retired, D14); keep the ES auth strings flagged "pending Maria's approval" until the sign-off table (9.0) is filled.
+- **Tessa:** add the Spanish sign-off and password-12 and support-address checks (section 11) to the go/no-go.
+- **The lead:** (1) create and configure the `support@cleanconnect.com` mailbox before launch; (2) decide when to revisit TOTP (D14 suggests before payments go live, phase 5); (3) who owns the Google Cloud project and a verified consent screen; (4) make sure **Maria** reviews and approves every Spanish string in sections 9 and 10 using the checklist in 9.0 (release gate).
 
 ## 13. Sources and gaps
 
@@ -922,9 +926,9 @@ Gaps (not verified here, so they are assumptions or tasks):
 4. That iOS opens email links in Safari rather than in the installed app, and that a Google full-page redirect returns to the installed app with its storage; both need a real-device test.
 5. Google's button branding rules (developers.google.com is blocked here).
 6. Turnstile's accessibility with VoiceOver and TalkBack in managed mode; Cloudflare's interactive check was not tested.
-7. The Spanish copy has not had Maria's review. **All ES strings are pending Maria's approval** (release gate, 9.0). "Responsable del proyecto" for "project lead" and "app de autenticación" for "authenticator app" are my choices and need her confirmation.
+7. The Spanish copy has not had Maria's review. **All ES strings are pending Maria's approval** (release gate, 9.0). "Responsable del proyecto" for "project lead" (the "app de autenticación" term is retired with 9.12, D14) are my choices and need her confirmation.
 8. The support address is decided (`support@cleanconnect.com`), but the mailbox does not exist yet; it must be created and configured before launch (lead decision 7), or the strings and templates point to nothing.
 9. Whether a reset requested in the installed iPhone app can finish in Safari (6.4); the iPhone note on Forgot depends on the answer.
 10. The three N1 server controls (`mailer_otp_length=10`, `mailer_otp_exp=900`, `rate_limit_verify` 10 per 5 minutes per IP) are approved by the lead for live and preview. Still to verify against the official docs before implementation (the lead asked for this): that each is available on the Free plan and in the Dashboard (else the Management API, `PATCH /v1/projects/{ref}/config/auth`), and whether the 10-attempt sign-up limit is enforced on the server and not only by the app counter.
-11. TOTP behavior is checked against Supabase's "Multi-Factor Authentication (TOTP)" guide (read 2026-12-08, raw: https://raw.githubusercontent.com/supabase/supabase/master/apps/docs/content/guides/auth/auth-mfa/totp.mdx): TOTP MFA is free on all projects; the QR code comes back as an SVG for an `<img>` data URL, with the secret in plain text for manual entry; enroll, then challenge, then verify; `getAuthenticatorAssuranceLevel()` returns `aal1`/`aal2` current and next level; each code is valid for one 30-second interval with one interval of clock skew. The error code names `mfa_verification_failed`, `mfa_challenge_expired`, `insufficient_aal`, `too_many_enrolled_mfa_factors` and `over_request_rate_limit` match the official list (https://supabase.com/docs/guides/auth/debugging/error-codes). Not verified: the exact MFA verification rate limit, the `otpauth:` URI field name on the enroll response, behavior of an aal2 JWT after the factor is removed, and the SQL unenroll statement (Vera).
-12. Whether Supabase sends security notifications when an MFA factor is added or removed, on the Free plan, and with which variables (10.6).
+11. ~~TOTP behavior is checked against Supabase's TOTP guide~~ RETIRED (D14, 2026-12-12): history. Kept for the day TOTP is turned back on (see D14). The notes were read on 2026-12-08 from https://raw.githubusercontent.com/supabase/supabase/master/apps/docs/content/guides/auth/auth-mfa/totp.mdx and should be re-checked then.
+12. ~~Whether Supabase sends security notifications when an MFA factor is added or removed~~ RETIRED (D14, 2026-12-12): not needed.
